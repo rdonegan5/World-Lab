@@ -1,0 +1,15 @@
+[package]
+name = "worldsim-core"
+version = "0.1.0"
+edition = "2021"
+description = "WorldSim heat-conduction solver core (native + WASM): method of lines, implicit adaptive time stepping, sparse PCG."
+license = "MIT"
+
+[lib]
+name = "worldsim_core"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

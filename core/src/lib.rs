@@ -1,0 +1,20 @@
+//! WorldSim solver core.
+//!
+//! Heat conduction on a 2D cell grid (1D = one row), discretised in space with a
+//! cell-centred finite-volume method (second order) and integrated in time by the
+//! method of lines with implicit, L-stable schemes: backward Euler, BDF2 and
+//! SDIRK2/SDIRK3 with embedded error estimates and adaptive step control.
+//! Linear systems (C + s K) x = r are symmetric positive definite and solved with
+//! conjugate gradients preconditioned by incomplete Cholesky IC(0).
+//! Everything is f64. The same code compiles natively and to wasm32.
+
+pub mod analytic;
+pub mod bench;
+pub mod cases;
+pub mod ffi;
+pub mod grid;
+pub mod integrate;
+pub mod sparse;
+
+pub use grid::{Bc, Grid, System};
+pub use integrate::{Method, Solver, Stats};
