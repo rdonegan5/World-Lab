@@ -1,4 +1,6 @@
-# WorldSim
+# WorldSim (World-Lab)
+
+Live: https://rdonegan5.github.io/World-Lab/ · License: GPL-3.0
 
 An engineering simulator that doubles as a learning tool. Heat conduction first;
 accuracy first: every simulation can show its error against a known analytic or

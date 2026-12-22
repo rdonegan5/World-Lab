@@ -3,7 +3,8 @@ name = "worldsim-core"
 version = "0.1.0"
 edition = "2021"
 description = "WorldSim heat-conduction solver core (native + WASM): method of lines, implicit adaptive time stepping, sparse PCG."
-license = "MIT"
+license = "GPL-3.0-only"
+repository = "https://github.com/rdonegan5/World-Lab"
 
 [lib]
 name = "worldsim_core"
