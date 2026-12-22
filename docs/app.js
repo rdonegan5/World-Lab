@@ -34,6 +34,17 @@ const MBC = [
   { name: 'Force', col: '#338ced', p: [['a', 'Fx', 'N/m', 'Total force per metre of depth, spread evenly over the edge'], ['b', 'Fy', 'N/m', 'Total force per metre of depth']], def: () => ({ t: 4, a: 0, b: -1000 }) },
   { name: 'Moment', col: '#00a888', p: [['a', 'M', 'N·m/m', 'Bending moment per metre of depth, applied as a linear stress across the edge']], def: () => ({ t: 5, a: 100, b: 0 }) },
 ];
+// air-flow conditions on the box sides (FFI codes 0..4)
+const FBC = [
+  { name: 'Wall', col: '#9c9c9c', def: () => ({ t: 0, a: 0 }) },
+  { name: 'Inflow', col: '#338ced', p: [['a', 'U', 'm/s', 'Uniform speed into the box']], def: () => ({ t: 1, a: 0.05 }) },
+  { name: 'Outflow', col: '#e76624', def: () => ({ t: 2, a: 0 }) },
+  { name: 'Moving wall', col: '#00a888', p: [['a', 'U', 'm/s', 'Speed of the wall along itself: +x on the bottom and top, +y on the left and right']], def: () => ({ t: 3, a: 0.02 }) },
+  { name: 'Slip', col: '#d28e05', def: () => ({ t: 4, a: 0 }) },
+];
+// kinematic viscosity and density near 300 K (Incropera A.4, A.6)
+const FLUIDS = { air: { name: 'air', nu: 15.89e-6, rho: 1.1614 }, water: { name: 'water', nu: 0.858e-6, rho: 997 } };
+const SIDE_NAMES = ['left', 'right', 'bottom', 'top']; // FFI order: XM, XP, YM, YP
 const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23']; // dark-mode categorical order
 const CHROME = { surface: '#191919', ink: '#efefef', ink2: '#9c9c9c', grid: '#303030', axis: '#474747' };
 
@@ -52,8 +63,11 @@ const S = {
   tool: 'select', snap: true, sel: null, draft: null, running: false, brush: null,
   speed: 10, tol: 1e-3, view: 'field', smooth: false, fit: false, preset: '',
   solid: { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20 },
-  touched: { material: false, edges: false },
+  flow: null,
+  touched: { material: false, edges: false, fluid: false },
 };
+const defaultFlow = () => ({ fluid: 'air', view: 'speed', tracers: true, sides: [{ t: 1, a: 0.05 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] });
+S.flow = defaultFlow();
 const newEdge = () => ({ t: 3, a: 10, b: 20, m: { t: 0, a: 0, b: 0 } });
 const cloneEdge = e => ({ t: e.t, a: e.a, b: e.b, m: { ...e.m } });
 
@@ -170,6 +184,7 @@ function apply(keep) {
   const restarted = !(keep && same) || (tBefore > 0 && get(0) === 0);
   if (restarted) { steadied = false; study = null; $('studyBody').innerHTML = ''; resetHistory(); } else E0 = get(6) - get(7);
   solveSolid();
+  if (S.physics === 'flow') setupFlow(keep); else flowDirty = true;
   updateRange();
   renderAll(); saveHash();
 }
@@ -258,6 +273,184 @@ function solidValues() { // per cell, for the selected view
 }
 // drawing magnification: at the slider's middle the largest displacement is drawn as 8% of the domain
 const defFactor = () => dmax > 0 ? S.solid.scale * 2 * 0.08 * Math.max(S.W, S.H) / dmax : 0;
+
+// ---------------------------------------------------------------- air flow
+let flow = 0, fA = null, flowDirty = true, FB = { n: -1 }, ffield = new Float64Array(0), fu = null, fv = null;
+let frange = [0, 1], flowCase = null, fhist = { t: [], probes: [], wake: [] }, flowFF = false;
+const fluidNow = () => FLUIDS[S.flow.fluid] || FLUIDS.air;
+const fget = what => flow ? W.ws_flow_get(flow, what) : 0;
+const isObstacle = s => !MAT[s.mat].fluid;
+function driverSpeed() { return Math.max(1e-9, ...S.flow.sides.map(s => s.t === 1 || s.t === 3 ? Math.abs(s.a) : 0)); }
+function setupFlow(keep) {
+  const A = cur;
+  const same = flow && fA && fA.g.nx === A.g.nx && fA.g.ny === A.g.ny;
+  if (!same && flow) { W.ws_flow_free(flow); flow = 0; }
+  if (!flow) flow = W.ws_flow_new(A.g.nx, A.g.ny, A.g.dx, A.g.dy);
+  const solid = new Float64Array(A.n);
+  for (let c = 0; c < A.n; c++) if (A.inside[c] && isObstacle(S.shapes[A.owner[c]])) solid[c] = 1;
+  const st = Float64Array.from(S.flow.sides.map(s => s.t)), sa = Float64Array.from(S.flow.sides.map(s => s.a));
+  withBufs([solid, st, sa], (ps, pt, pa) => W.ws_flow_setup(flow, ps, pt, pa, fluidNow().nu, keep && same ? 1 : 0));
+  fA = A; fA.solid = solid; flowDirty = false;
+  flowCase = detectFlowCase();
+  if (!(keep && same)) { fhist = { t: [], probes: S.probes.map(() => []), wake: [] }; initTracers(); flowFF = false; }
+  readFlow(); sampleFlow(true);
+}
+function flowBufs(A) {
+  const nu = (A.g.nx + 1) * A.g.ny, nv = A.g.nx * (A.g.ny + 1);
+  if (FB.n === A.n && FB.nu === nu) return;
+  if (FB.n >= 0) { W.ws_free(FB.pc, FB.n); W.ws_free(FB.pu, FB.nu); W.ws_free(FB.pv, FB.nv); }
+  FB = { n: A.n, nu, nv, pc: W.ws_alloc(A.n), pu: W.ws_alloc(nu), pv: W.ws_alloc(nv) };
+}
+function readFlow() {
+  if (!flow) return;
+  flowBufs(fA);
+  const code = { u: 0, v: 1, p: 2, vort: 3, speed: 4 }[S.flow.view];
+  W.ws_flow_field(flow, code, FB.pc); ffield = Float64Array.from(f64(FB.pc, fA.n));
+  if (code === 2) { const rho = fluidNow().rho; for (let c = 0; c < ffield.length; c++) ffield[c] *= rho; }
+  W.ws_flow_field(flow, 5, FB.pu); fu = Float64Array.from(f64(FB.pu, FB.nu));
+  W.ws_flow_field(flow, 6, FB.pv); fv = Float64Array.from(f64(FB.pv, FB.nv));
+  flowRange();
+}
+function percentileAbs(a, q) {
+  const v = []; const step = Math.max(1, Math.floor(a.length / 4000));
+  for (let i = 0; i < a.length; i += step) if (Number.isFinite(a[i])) v.push(Math.abs(a[i]));
+  if (!v.length) return 0; v.sort((x, y) => x - y); return v[Math.min(v.length - 1, Math.floor(q * v.length))];
+}
+function flowRange() {
+  if (S.flow.view === 'speed') frange = [0, Math.max(percentileAbs(ffield, 1), driverSpeed() * 1e-3, 1e-12)];
+  else { const m = Math.max(percentileAbs(ffield, S.flow.view === 'vort' ? 0.98 : 0.995), 1e-12); frange = [-m, m]; }
+}
+// velocity at a point, bilinear on the staggered faces
+function velAt(x, y) {
+  const { nx, ny, dx, dy } = fA.g;
+  const bil = (arr, w, fx, fy, imax, jmax) => {
+    const i = Math.max(0, Math.min(imax - 1, Math.floor(fx))), j = Math.max(0, Math.min(jmax - 1, Math.floor(fy)));
+    const a = Math.max(0, Math.min(1, fx - i)), b = Math.max(0, Math.min(1, fy - j));
+    return (1 - a) * (1 - b) * arr[j * w + i] + a * (1 - b) * arr[j * w + i + 1] + (1 - a) * b * arr[(j + 1) * w + i] + a * b * arr[(j + 1) * w + i + 1];
+  };
+  return [bil(fu, nx + 1, x / dx, y / dy - 0.5, nx, ny - 1), bil(fv, nx, x / dx - 0.5, y / dy, nx - 1, ny)];
+}
+const fluidAt = (x, y) => x > 0 && y > 0 && x < S.W && y < S.H && !fA.solid[cellAt(fA, x, y)];
+// tracer particles
+const NTR = 1600, TR_LIFE = 5;
+let tr = null;
+function spawn(k) {
+  for (let n = 0; n < 30; n++) {
+    const x = Math.random() * S.W, y = Math.random() * S.H;
+    if (fluidAt(x, y)) { tr.x[k] = tr.px[k] = x; tr.y[k] = tr.py[k] = y; tr.age[k] = 0; return; }
+  }
+  tr.x[k] = tr.px[k] = -1;
+}
+function initTracers() {
+  tr = { x: new Float64Array(NTR), y: new Float64Array(NTR), px: new Float64Array(NTR), py: new Float64Array(NTR), age: new Float64Array(NTR) };
+  for (let k = 0; k < NTR; k++) { spawn(k); tr.age[k] = Math.random() * TR_LIFE; }
+}
+function moveTracers(dtSim, dtReal) {
+  if (!tr || !fu) return;
+  const um = Math.max(fget(7), 1e-12), h = Math.min(fA.g.dx, fA.g.dy);
+  const n = Math.min(6, Math.max(1, Math.ceil(dtSim * um / h)));
+  const d = dtSim / n;
+  for (let k = 0; k < NTR; k++) {
+    let x = tr.x[k], y = tr.y[k];
+    tr.px[k] = x; tr.py[k] = y; tr.age[k] += dtReal;
+    if (x < 0 || tr.age[k] > TR_LIFE) { spawn(k); continue; }
+    for (let s = 0; s < n; s++) { const [u1, v1] = velAt(x, y), [u2, v2] = velAt(x + 0.5 * d * u1, y + 0.5 * d * v1); x += d * u2; y += d * v2; }
+    if (!fluidAt(x, y)) { spawn(k); continue; }
+    tr.x[k] = x; tr.y[k] = y;
+  }
+}
+function advanceFlow(dtReal) {
+  if (!flow) return;
+  const t = fget(0), s0 = fget(2), t0 = performance.now();
+  const target = flowFF ? t + 1e9 : t + S.speed * dtReal;
+  const st = W.ws_flow_advance(flow, target, Math.max(1, Math.floor(35 / msPerFlowStep)));
+  const ms = performance.now() - t0, n = fget(2) - s0;
+  if (n > 0) msPerFlowStep = 0.7 * msPerFlowStep + 0.3 * ms / n;
+  lagging = st === 2; achieved = dtReal > 0 ? (fget(0) - t) / dtReal : 0;
+  if (st === 0) { S.running = false; flowFF = false; setPlay(); flash('The flow solver became unstable and stopped.'); }
+  readFlow(); moveTracers(fget(0) - t, dtReal); sampleFlow();
+  if (flowFF) {
+    const U = driverSpeed(), L = Math.max(S.W, S.H);
+    if (fget(6) * L / (U * U) < 1e-5) { flowFF = false; S.running = false; setPlay(); flash('Steady state: the flow no longer changes.'); }
+    else if (fget(0) > 300 * L / U) { flowFF = false; S.running = false; setPlay(); flash('No steady state: this flow keeps changing (it is unsteady).'); }
+  }
+}
+let msPerFlowStep = 2;
+function sampleFlow(force) {
+  const t = fget(0);
+  if (!force && fhist.t.length && t === fhist.t[fhist.t.length - 1]) return;
+  fhist.t.push(t);
+  S.probes.forEach((p, k) => { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; (fhist.probes[k] ||= []).push(Math.hypot(u, v)); });
+  if (flowCase && flowCase.kind === 'cylinder') { const [, v] = velAt(Math.min(S.W * 0.999, flowCase.cx + 2 * flowCase.D), flowCase.cy); fhist.wake.push(v); } else fhist.wake.push(NaN);
+  if (fhist.t.length > 6000) { const keep = (_, i) => i % 2 === 0 || i === fhist.t.length - 1; fhist.t = fhist.t.filter(keep); fhist.wake = fhist.wake.filter(keep); fhist.probes = fhist.probes.map(a => a.filter(keep)); }
+}
+function detectFlowCase() {
+  const obst = S.shapes.filter(isObstacle), [L, R, B, T] = S.flow.sides, nu = fluidNow().nu;
+  if (!obst.length && Math.abs(S.W - S.H) < 1e-9 * S.W && L.t === 0 && R.t === 0 && B.t === 0 && T.t === 3 && T.a !== 0) {
+    const Re = Math.abs(T.a) * S.W / nu, U100 = 100 * nu / S.W;
+    if (Math.abs(Re / 100 - 1) <= 0.02) return { kind: 'cavity', badge: 'ref', Re, U: T.a, name: 'Lid-driven cavity at Re = 100 vs Ghia, Ghia & Shin (1982)', formula: 'benchmark centreline velocities (fine-grid multigrid solution); compare once the flow is steady' };
+    return { kind: 'hint', Re, name: 'Lid-driven cavity', text: `Benchmark data exist for Re = 100. Now Re = ${Re.toPrecision(3)}: set the lid speed to ${fmtSpeed(U100)} to compare.`, fix: () => { S.flow.sides[3].a = Math.sign(T.a) * U100; setupFlow(false); renderAll(); saveHash(); } };
+  }
+  if (!obst.length && L.t === 1 && L.a > 0 && R.t === 2 && B.t === 0 && T.t === 0) {
+    const Re = L.a * S.H / nu, Le = 0.05 * Re * S.H;
+    return { kind: 'channel', badge: 'exact', Re, U: L.a, Le, name: 'Channel flow: the plane Poiseuille profile', formula: 'fully developed: u = 6U·(y/H)(1 − y/H); compared one channel height before the outlet' };
+  }
+  if (obst.length === 1 && L.t === 1 && L.a > 0 && R.t === 2 && (B.t === 0 || B.t === 4) && (T.t === 0 || T.t === 4)) {
+    const p = obst[0].pts, cx = p.reduce((s, q) => s + q[0], 0) / p.length, cy = p.reduce((s, q) => s + q[1], 0) / p.length;
+    const r = p.map(q => Math.hypot(q[0] - cx, q[1] - cy)), rm = r.reduce((a, b) => a + b, 0) / r.length;
+    if (p.length >= 16 && r.every(x => Math.abs(x / rm - 1) < 0.03)) {
+      const D = 2 * rm, Re = L.a * D / nu;
+      if (Re >= 47 && Re <= 180) return { kind: 'cylinder', badge: 'ref', Re, U: L.a, D, cx, cy, St: W.ws_strouhal(Re), name: 'Vortex street behind a cylinder', formula: `Strouhal number St = fD/U vs St = 0.2731 − 1.1129/√Re + 0.4821/Re (Williamson & Brown 1998, unconfined) = ${W.ws_strouhal(Re).toFixed(3)}` };
+      return { kind: 'hint', Re, name: 'Cylinder in a stream', text: `Vortex shedding starts near Re = 47; the reference covers 47–180. Now Re = UD/ν = ${Re.toPrecision(3)}.` };
+    }
+  }
+  return null;
+}
+// comparison for the detected flow case
+function flowCheck() {
+  const cs = flowCase; if (!cs || !fu || fget(0) <= 0) return null;
+  const { nx, ny, dx, dy } = fA.g;
+  if (cs.kind === 'cavity') {
+    const col = j => nx % 2 === 0 ? fu[j * (nx + 1) + nx / 2] : 0.5 * (fu[j * (nx + 1) + (nx - 1) / 2] + fu[j * (nx + 1) + (nx + 1) / 2]);
+    const row = i => ny % 2 === 0 ? fv[(ny / 2) * nx + i] : 0.5 * (fv[((ny - 1) / 2) * nx + i] + fv[((ny + 1) / 2) * nx + i]);
+    const up = [[0, 0], ...Array.from({ length: ny }, (_, j) => [(j + 0.5) / ny, col(j) / cs.U]), [1, 1]];
+    const vp = [[0, 0], ...Array.from({ length: nx }, (_, i) => [(i + 0.5) / nx, row(i) / cs.U]), [1, 0]];
+    const gu = [], gv = [];
+    for (let k = 0; k < 17; k++) { gu.push([W.ws_ghia(0, k, 0), W.ws_ghia(0, k, 1)]); gv.push([W.ws_ghia(1, k, 0), W.ws_ghia(1, k, 1)]); }
+    const eu = Math.max(...gu.map(([y, g]) => Math.abs(interp(up, y) - g))), ev = Math.max(...gv.map(([x, g]) => Math.abs(interp(vp, x) - g)));
+    return { main: Math.max(eu, ev), label: 'max deviation / lid speed', extra: `u on the vertical centreline ${eu.toFixed(4)}, v on the horizontal ${ev.toFixed(4)}`,
+      chart: { xlabel: 'position along the centreline (y/H for u, x/W for v)', ylabel: 'velocity / lid speed', series: [
+        { name: 'u(y) sim', color: SERIES[0], pts: up }, { name: 'u Ghia', color: SERIES[0], pts: gu, dots: true },
+        { name: 'v(x) sim', color: SERIES[1], pts: vp }, { name: 'v Ghia', color: SERIES[1], pts: gv, dots: true }] } };
+  }
+  if (cs.kind === 'channel') {
+    const i = Math.max(1, nx - Math.round(S.H / dx));
+    const sim = Array.from({ length: ny }, (_, j) => [(j + 0.5) / ny, fu[j * (nx + 1) + i] / cs.U]);
+    const ex = Array.from({ length: 41 }, (_, k) => { const e = k / 40; return [e, 6 * e * (1 - e)]; });
+    const e = Math.max(...sim.map(([y, u]) => Math.abs(u - 6 * y * (1 - y)))) / 1.5;
+    const short = S.W - S.H < cs.Le;
+    return { main: e, label: 'max deviation / centreline speed', extra: `at x = ${fmtLen(i * dx)}; entrance length ≈ 0.05·Re·H = ${fmtLen(cs.Le)}${short ? ': the channel is too short to be fully developed' : ''}`,
+      chart: { xlabel: 'y/H', ylabel: 'u / mean inflow speed', series: [{ name: 'exact', color: SERIES[1], pts: ex }, { name: 'sim', color: SERIES[0], pts: sim, dots: true }] } };
+  }
+  if (cs.kind === 'cylinder') {
+    const ts = fhist.t, vs = fhist.wake, n = ts.length;
+    const t0 = ts[n - 1] * 0.5, idx = []; for (let k = 0; k < n; k++) if (ts[k] >= t0 && Number.isFinite(vs[k])) idx.push(k);
+    const mean = idx.reduce((s, k) => s + vs[k], 0) / Math.max(1, idx.length);
+    const amp = Math.max(0, ...idx.map(k => Math.abs(vs[k] - mean)));
+    const cross = [];
+    for (let m = 1; m < idx.length; m++) { const a = vs[idx[m - 1]] - mean, b = vs[idx[m]] - mean; if (a < 0 && b >= 0) cross.push(ts[idx[m - 1]] + (ts[idx[m]] - ts[idx[m - 1]]) * (-a) / (b - a)); }
+    const chart = { time: true, ylabel: 'v behind the cylinder (m/s)', series: [{ name: 'v at 2D downstream', color: SERIES[0], xs: ts, ys: vs }] };
+    if (cross.length < 3 || amp < 1e-3 * cs.U) return { main: NaN, label: '', extra: amp < 1e-3 * cs.U ? 'Waiting for the wake to start shedding vortices (it begins symmetric and takes a while to tip over)…' : 'Measuring the shedding period…', chart };
+    const f = (cross.length - 1) / (cross[cross.length - 1] - cross[0]), St = f * cs.D / cs.U;
+    return { main: Math.abs(St - cs.St) / cs.St, St, label: 'Strouhal number difference', extra: `measured St = ${St.toFixed(3)} (f = ${f.toPrecision(3)} Hz over ${cross.length - 1} periods) vs reference ${cs.St.toFixed(3)}. Walls ${fmtLen(S.H)} apart (blockage D/H = ${(cs.D / S.H).toFixed(2)}) raise St a little; ${Math.round(cs.D / fA.g.dx)} cells across the cylinder.`, chart };
+  }
+  return null;
+}
+function interp(tab, x) {
+  for (let k = 1; k < tab.length; k++) if (x <= tab[k][0]) { const [a, b] = [tab[k - 1], tab[k]]; return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0] || 1); }
+  return tab[tab.length - 1][1];
+}
+const fmtSpeed = v => { const a = Math.abs(v); return a === 0 ? '0 m/s' : a < 0.01 ? (v * 1000).toPrecision(3) + ' mm/s' : a < 1 ? (v * 100).toPrecision(3) + ' cm/s' : v.toPrecision(3) + ' m/s'; };
 
 // ---------------------------------------------------------------- analytic cases: heat
 let caseInfo = null, study = null, studying = false, steadied = false;
@@ -455,7 +648,8 @@ function draw() {
   ctx.fillStyle = CHROME.ink2; ctx.font = '11px system-ui'; ctx.textAlign = 'left';
   ctx.fillText(`${fmtLen(S.W)} × ${fmtLen(S.H)} · grid lines every ${fmtLen(step)}`, x0, y0 - 8);
 
-  if (cur && cur.nb > 0) {
+  if (S.physics === 'flow' && fA && fu) drawFlow(x0, y0, wpx, hpx);
+  else if (cur && cur.nb > 0) {
     if (showSolidField()) drawSolid();
     else {
       const { nx, ny } = cur.g;
@@ -482,13 +676,13 @@ function draw() {
       ctx.drawImage(off, x0, y0, wpx, hpx);
     }
   }
-  // edges, coloured by the condition of the current physics
-  const COLS = S.physics === 'solid' ? MBC : HBC;
+  // edges, coloured by the condition of the current physics (in air flow obstacle edges are walls)
+  const COLS = S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : HBC;
   S.shapes.forEach((sh, s) => {
     sh.pts.forEach((p, e) => {
       const q = sh.pts[(e + 1) % sh.pts.length], sel = S.sel && S.sel.s === s && S.sel.e === e;
       const [ax, ay] = toPx(...p), [bx, by] = toPx(...q);
-      const bc = S.physics === 'solid' ? sh.edges[e].m : sh.edges[e];
+      const bc = S.physics === 'solid' ? sh.edges[e].m : S.physics === 'flow' ? { t: 0 } : sh.edges[e];
       if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
       ctx.strokeStyle = COLS[bc.t].col; ctx.lineWidth = sel ? 4 : bc.t ? 3 : 1.5;
       if (showSolidField()) ctx.setLineDash([5, 4]); // undeformed outline
@@ -502,6 +696,7 @@ function draw() {
       ctx.setLineDash([]);
     }
   });
+  if (S.physics === 'flow') drawSides();
   if (S.draft) {
     const pts = S.draft.preview || S.draft.pts;
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
@@ -556,27 +751,84 @@ function drawSolid() {
     ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.lineTo(...cc); ctx.lineTo(...dd); ctx.closePath(); ctx.fill(); ctx.stroke();
   }
 }
+const SEQ_AIR = lut(['#123034', '#14505a', '#137a85', '#1fa6a8', '#5fcfc4', '#a8ecdf', '#effffb']); // speed (one hue, dark → light)
+const flowLut = () => S.flow.view === 'speed' ? SEQ_AIR : DIVERGING;
+function drawFlow(x0, y0, wpx, hpx) {
+  const { nx, ny } = fA.g, L = flowLut(), [lo, hi] = frange, inv = 255 / (hi - lo);
+  off.width = nx; off.height = ny;
+  const img = offCtx.createImageData(nx, ny), px = img.data;
+  for (let r2 = 0; r2 < ny; r2++) {
+    const j = ny - 1 - r2;
+    for (let i = 0; i < nx; i++) {
+      const c = j * nx + i, o = 4 * (r2 * nx + i);
+      if (fA.solid[c]) { const col = MAT[S.shapes[fA.owner[c]].mat].col; px[o] = parseInt(col.slice(1, 3), 16) * 0.55; px[o + 1] = parseInt(col.slice(3, 5), 16) * 0.55; px[o + 2] = parseInt(col.slice(5, 7), 16) * 0.55; px[o + 3] = 255; continue; }
+      const q = Math.max(0, Math.min(255, Math.round((ffield[c] - lo) * inv)));
+      px[o] = L[3 * q]; px[o + 1] = L[3 * q + 1]; px[o + 2] = L[3 * q + 2]; px[o + 3] = 255;
+    }
+  }
+  offCtx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = S.smooth;
+  ctx.drawImage(off, x0, y0, wpx, hpx);
+  if (S.flow.tracers && tr) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let k = 0; k < NTR; k++) {
+      if (tr.x[k] < 0) continue;
+      const [ax, ay] = toPx(tr.x[k], tr.y[k]), [bx, by] = toPx(tr.px[k], tr.py[k]);
+      if (Math.abs(ax - bx) + Math.abs(ay - by) < 1.2) { ctx.rect(ax - 0.7, ay - 0.7, 1.4, 1.4); continue; }
+      ctx.moveTo(bx, by); ctx.lineTo(ax, ay);
+    }
+    ctx.stroke(); ctx.fill();
+  }
+}
+const sideEnds = k => [[[0, 0], [0, S.H]], [[S.W, 0], [S.W, S.H]], [[0, 0], [S.W, 0]], [[0, S.H], [S.W, S.H]]][k];
+function drawSides() {
+  for (let k = 0; k < 4; k++) {
+    const [P0, Q0] = sideEnds(k), [ax, ay] = toPx(...P0), [bx, by] = toPx(...Q0), sd = S.flow.sides[k], col = FBC[sd.t].col;
+    const sel = S.sel && S.sel.side === k;
+    if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
+    ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash(sd.t === 4 ? [8, 5] : []);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
+    // inward normal on screen (y down) and the side's direction
+    const n = [[1, 0], [-1, 0], [0, -1], [0, 1]][k], tdir = k < 2 ? [0, -1] : [1, 0];
+    ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 1.6;
+    for (let m = 0; m < 6; m++) {
+      const f = (m + 0.5) / 6, x = ax + (bx - ax) * f, y = ay + (by - ay) * f;
+      let d = null, sx = x, sy = y, len = 14;
+      if (sd.t === 1) { d = n; sx = x - n[0] * 16; sy = y - n[1] * 16; }
+      else if (sd.t === 2) { d = [-n[0], -n[1]]; sx = x + 2 * d[0]; sy = y + 2 * d[1]; }
+      else if (sd.t === 3) { const sg = Math.sign(sd.a || 1); d = [tdir[0] * sg, tdir[1] * sg]; sx = x - d[0] * 7 - n[0] * 7; sy = y - d[1] * 7 - n[1] * 7; }
+      else if (sd.t === 0) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 8 * n[0] + 5 * n[1], y - 8 * n[1] - 5 * n[0]); ctx.stroke(); continue; }
+      if (!d) continue;
+      const ex = sx + d[0] * len, ey = sy + d[1] * len;
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - 5 * d[0] + 3 * d[1], ey - 5 * d[1] - 3 * d[0]); ctx.lineTo(ex - 5 * d[0] - 3 * d[1], ey - 5 * d[1] + 3 * d[0]); ctx.fill();
+    }
+  }
+}
 function niceStep(raw) { const p = 10 ** Math.floor(Math.log10(raw)), f = raw / p; return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p; }
 function drawLegend() {
   const lb = $('legendBar'), c2 = lb.getContext('2d'), h = lb.height, w = lb.width, cr = cv.getBoundingClientRect();
   c2.clearRect(0, 0, w, h);
-  if (!S.shapes.length) return;
-  const matLegend = S.view === 'mat' || (S.physics === 'solid' && !solid);
+  if (!S.shapes.length && S.physics !== 'flow') return;
+  const matLegend = S.physics !== 'flow' && (S.view === 'mat' || (S.physics === 'solid' && !solid));
   if (matLegend) {
     const used = [...new Set(S.shapes.map(s => s.mat))];
     ctx.font = '12px system-ui'; ctx.textAlign = 'right';
     used.forEach((m, i) => { const y = 18 + i * 18, x = cr.width - 12; ctx.fillStyle = MAT[m].col; ctx.fillRect(x - 12, y - 9, 12, 12); ctx.fillStyle = CHROME.ink; ctx.fillText(MAT[m].name + (S.physics === 'solid' && MAT[m].fluid ? ' (not solid)' : ''), x - 18, y + 1); });
     return;
   }
-  const L = curLut(), rg = S.physics === 'solid' ? srange : range;
+  const fl = S.physics === 'flow';
+  const L = fl ? flowLut() : curLut(), rg = fl ? frange : S.physics === 'solid' ? srange : range;
   for (let y = 0; y < h; y++) { const q = Math.round(255 * (1 - y / (h - 1))); c2.fillStyle = `rgb(${L[3 * q]},${L[3 * q + 1]},${L[3 * q + 2]})`; c2.fillRect(0, y, w, 1); }
   const r = lb.getBoundingClientRect();
   ctx.fillStyle = CHROME.ink2; ctx.font = '11px system-ui'; ctx.textAlign = 'right';
   const lx = r.left - cr.left - 4;
-  const fmt = S.physics === 'solid' ? (S.solid.view === 'disp' ? fmtLen : fmtPa) : v => v.toPrecision(4) + ' °C';
+  const fmt = fl ? ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s' }[S.flow.view] || fmtSpeed)
+    : S.physics === 'solid' ? (S.solid.view === 'disp' ? fmtLen : fmtPa) : v => v.toPrecision(4) + ' °C';
   for (let k = 0; k <= 4; k++) { const v = rg[1] - (rg[1] - rg[0]) * k / 4, y = r.top - cr.top + r.height * k / 4; ctx.fillText(fmt(v), lx, y + 4); }
   ctx.fillStyle = CHROME.ink;
-  ctx.fillText(S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
+  ctx.fillText(fl ? $('flowView').selectedOptions[0].text : S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
 }
 
 // ---------------------------------------------------------------- charts
@@ -638,7 +890,48 @@ for (const id of ['probeChart', 'errChart']) {
   el.addEventListener('pointermove', e => { chartHover[id] = e.clientX - el.getBoundingClientRect().left; });
   el.addEventListener('pointerleave', () => { chartHover[id] = null; });
 }
+// profile chart: lines and reference dots against a position axis
+function drawXY(canvas, { series, xlabel, ylabel }) {
+  const d = window.devicePixelRatio || 1, r = canvas.getBoundingClientRect();
+  if (!r.width) return;
+  canvas.width = Math.round(r.width * d); canvas.height = Math.round(r.height * d);
+  const c = canvas.getContext('2d'); c.setTransform(d, 0, 0, d, 0, 0);
+  c.fillStyle = CHROME.surface; c.fillRect(0, 0, r.width, r.height);
+  const all = series.flatMap(s => s.pts).filter(([x, y]) => isFinite(x) && isFinite(y));
+  if (all.length < 2) return;
+  let [x0, x1] = [Math.min(...all.map(p => p[0])), Math.max(...all.map(p => p[0]))];
+  let [y0, y1] = [Math.min(...all.map(p => p[1])), Math.max(...all.map(p => p[1]))];
+  if (x1 <= x0) x1 = x0 + 1; const pad = (y1 - y0 || 1) * 0.08; y0 -= pad; y1 += pad;
+  const L = 46, R = 64, T = 8, B = 32, pw = r.width - L - R, ph = r.height - T - B;
+  const X = x => L + (x - x0) / (x1 - x0) * pw, Y = y => T + (1 - (y - y0) / (y1 - y0)) * ph;
+  c.font = '11px system-ui'; c.strokeStyle = CHROME.grid; c.fillStyle = CHROME.ink2; c.lineWidth = 1; c.textAlign = 'right';
+  for (const v of ticks(y0, y1, 4)) { c.beginPath(); c.moveTo(L, Y(v)); c.lineTo(L + pw, Y(v)); c.stroke(); c.fillText(fmtTick(v), L - 6, Y(v) + 4); }
+  c.textAlign = 'center';
+  for (const v of ticks(x0, x1, 4)) c.fillText(fmtTick(v), X(v), T + ph + 14);
+  c.fillText(xlabel, L + pw / 2, T + ph + 28);
+  c.save(); c.translate(11, T + ph / 2); c.rotate(-Math.PI / 2); c.fillText(ylabel, 0, 0); c.restore();
+  for (const s of series) {
+    c.strokeStyle = c.fillStyle = s.color;
+    if (s.dots) { for (const [x, y] of s.pts) { c.beginPath(); c.arc(X(x), Y(y), 4, 0, 7); c.lineWidth = 2; c.strokeStyle = CHROME.surface; c.fill(); c.stroke(); } }
+    else { c.lineWidth = 2; c.beginPath(); s.pts.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.stroke(); }
+  }
+  // legend (identity never by colour alone: dots = reference, lines = simulation)
+  c.textAlign = 'left';
+  series.forEach((s, i) => {
+    const y = T + 10 + i * 15; c.fillStyle = s.color;
+    if (s.dots) { c.beginPath(); c.arc(L + pw + 10, y - 4, 4, 0, 7); c.fill(); } else c.fillRect(L + pw + 5, y - 5, 10, 2);
+    c.fillStyle = CHROME.ink; c.fillText(s.name, L + pw + 18, y);
+  });
+}
+let lastFlowCheck = null;
 function drawCharts() {
+  if (S.physics === 'flow') {
+    drawChart($('probeChart'), { series: S.probes.map((p, k) => ({ name: `P${k + 1}`, color: SERIES[k], xs: fhist.t, ys: fhist.probes[k] || [] })), ylabel: 'speed (m/s)', hover: chartHover.probeChart, empty: 'Place a probe, then run' });
+    const ch = lastFlowCheck && lastFlowCheck.chart;
+    if (ch && !ch.time) drawXY($('errChart'), ch);
+    else drawChart($('errChart'), { series: ch ? ch.series : [], ylabel: ch ? ch.ylabel : '', hover: chartHover.errChart, empty: flowCase && flowCase.kind !== 'hint' ? 'Run to compare' : 'No reference solution for this setup' });
+    return;
+  }
   if (S.physics !== 'heat') return;
   drawChart($('probeChart'), { series: S.probes.map((p, k) => ({ name: `P${k + 1}`, color: SERIES[k], xs: hist.t, ys: hist.probes[k] || [] })), ylabel: 'T (°C)', hover: chartHover.probeChart, empty: 'Place a probe, then run' });
   drawChart($('errChart'), { series: [{ name: 'max error', color: SERIES[0], xs: hist.t, ys: hist.err }], ylabel: 'max error (K)', logY: true, hover: chartHover.errChart, empty: caseInfo ? 'Run to see the error over time' : 'No exact solution for this setup' });
@@ -675,11 +968,23 @@ function advance(dtReal) {
 function frame() {
   const now = performance.now(), dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
   if (S.running && S.physics === 'heat') { advance(dt); renderVal(); renderGuide(); }
+  if (S.running && S.physics === 'flow') { advanceFlow(dt); renderVal(); renderGuide(); renderProbes(); }
   draw(); drawCharts(); renderStatus();
   requestAnimationFrame(frame);
 }
 function renderStatus() {
   if (!cur) return;
+  if (S.physics === 'flow') {
+    if (!flow) { $('status').innerHTML = ''; return; }
+    const qi = fget(8), qo = fget(9), mis = Math.abs(qi - qo) / Math.max(qi, qo, 1e-30);
+    const U = driverSpeed(), L = Math.max(S.W, S.H), steady = fget(6) * L / (U * U);
+    const rt = S.running ? (flowFF ? '<b>fast-forward to steady state</b>' : lagging ? `<b>${fmtE(achieved)}×</b> real time (asked ${fmtE(S.speed)}×)` : `${fmtE(S.speed)}× real time`) : 'paused';
+    $('status').innerHTML = [`t = <b>${fmtTime(fget(0))}</b>`, rt, `step ${fmtTime(fget(1))}`, `steps ${fget(2)}`,
+      `CG ${fget(4) ? (fget(3) / fget(4)).toFixed(1) : 0} it/solve`, `max speed <b>${fmtSpeed(fget(7))}</b>`,
+      `flow in ${fmtE(qi)} m²/s vs out ${fmtE(qo)} m²/s${qi + qo > 0 ? ` (mismatch ${mis.toExponential(1)})` : ''}`,
+      `max divergence ${fmtE(fget(5))} 1/s`, `change rate ${fmtE(steady)} (→ 0 when steady)`].map(s => `<span>${s}</span>`).join('');
+    return;
+  }
   if (S.physics === 'solid') {
     if (!solid) { $('status').innerHTML = ''; return; }
     const i = solid.info, F = Math.hypot(i.fx, i.fy), bal = Math.hypot(i.rx + i.fx, i.ry + i.fy) / Math.max(F, 1e-30);
@@ -709,7 +1014,24 @@ function setHint() {
 }
 
 // ---------------------------------------------------------------- guide (steps + next)
+function flowGuide() {
+  const sd = S.flow.sides, driven = sd.some(s => (s.t === 1 || s.t === 3) && s.a !== 0);
+  const inflow = sd.some(s => s.t === 1 && s.a !== 0), out = sd.some(s => s.t === 2);
+  const chk = lastFlowCheck && Number.isFinite(lastFlowCheck.main);
+  const st = { shape: true, material: S.touched.fluid, edges: driven && (!inflow || out), run: fget(0) > 0, check: !!(flowCase && flowCase.kind !== 'hint' && chk) };
+  let next;
+  if (!st.material) next = { step: 'material', txt: `The whole box is ${fluidNow().name}; shapes you draw become obstacles. Pick the fluid in the bar below the canvas, or keep ${fluidNow().name}.`, act: [`Keep ${fluidNow().name}`, () => { S.touched.fluid = true; renderGuide(); }] };
+  else if (!driven) next = { step: 'edges', txt: 'Make the fluid move: pick Inflow (or Moving wall) below and click a side of the box.', act: ['Inflow', () => armBrush(1)] };
+  else if (inflow && !out) next = { step: 'edges', txt: 'Fluid coming in needs a way out: pick Outflow and click the opposite side.', act: ['Outflow', () => armBrush(2)] };
+  else if (!st.run) next = { step: 'run', txt: 'Press Run and watch the tracer particles. Draw shapes to put obstacles in the flow.', act: ['Run', toggleRun] };
+  else if (flowCase && flowCase.kind === 'hint') next = { step: 'check', txt: flowCase.text, act: flowCase.fix ? ['Set it', flowCase.fix] : null };
+  else if (!flowCase) next = { step: 'check', txt: 'No reference solution matches this setup: the mass balance in the status bar is still checked. Examples marked "exact" or "reference" compare with known results.', act: ['Examples', openExamples] };
+  else if (!st.check) next = { step: 'check', txt: flowCase.kind === 'cylinder' ? 'Keep running: once the wake sheds vortices the Strouhal number is measured.' : 'Keep running (or press Steady state): the comparison is meaningful once the flow has settled.', act: flowCase.kind === 'cylinder' ? null : ['Steady state', () => $('steadyBtn').click()] };
+  else next = { step: 'check', txt: 'Compare with the reference in Check. Try a finer grid and watch the difference shrink.', act: null };
+  return { st, next };
+}
 function guideState() {
+  if (S.physics === 'flow') return flowGuide();
   const heat = S.physics === 'heat', hasShape = S.shapes.length > 0;
   const loaded = S.shapes.some(s => s.edges.some(e => e.m.t >= 3)) || S.solid.gravity || S.solid.thermal !== 'none';
   const supported = S.shapes.some(s => s.edges.some(e => e.m.t === 1 || e.m.t === 2));
@@ -735,23 +1057,25 @@ function guideState() {
 function renderGuide() {
   const { st, next } = guideState();
   document.querySelectorAll('#steps button').forEach(b => { b.classList.toggle('done', !!st[b.dataset.step]); b.classList.toggle('cur', next.step === b.dataset.step); });
-  $('runStepName').textContent = S.physics === 'heat' ? 'Run' : 'Solve';
+  $('runStepName').textContent = S.physics === 'solid' ? 'Solve' : 'Run';
   if ($('nextTxt').textContent !== next.txt) {
     $('nextTxt').textContent = next.txt;
     $('nextAct').innerHTML = '';
     if (next.act) { const b = document.createElement('button'); b.className = 'primary'; b.textContent = next.act[0]; b.onclick = next.act[1]; $('nextAct').appendChild(b); }
   }
-  $('empty').style.display = S.shapes.length ? 'none' : 'grid';
+  $('empty').style.display = S.shapes.length || S.physics === 'flow' ? 'none' : 'grid';
 }
 document.querySelectorAll('#steps button').forEach(b => b.onclick = () => {
   ({ shape: () => setTool('rect'), material: () => { setTool('select'); if (S.shapes.length) { S.sel = { s: 0 }; renderSel(); } }, edges: () => armBrush(1),
-    run: () => { if (S.physics === 'heat') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
+    run: () => { if (S.physics !== 'solid') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
 });
 
 // ---------------------------------------------------------------- brush (edge condition palette)
+const bcList = () => S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : HBC;
 function renderBrush() {
-  const L = S.physics === 'solid' ? MBC : HBC;
-  $('brushChips').innerHTML = L.map((b, i) => `<button class="chip ${S.brush && S.brush.t === i ? 'on' : ''}" data-b="${i}" title="Paint edges: ${b.name}"><i style="background:${b.col}"></i>${b.name}</button>`).join(' ');
+  const L = bcList();
+  $('brush').firstElementChild.textContent = S.physics === 'flow' ? 'Box sides: pick a condition, then click a side of the box (obstacles are always walls)' : 'Edge conditions: pick one, then click edges to apply it';
+  $('brushChips').innerHTML = L.map((b, i) => `<button class="chip ${S.brush && S.brush.t === i ? 'on' : ''}" data-b="${i}" title="Paint: ${b.name}"><i style="background:${b.col}"></i>${b.name}</button>`).join(' ');
   $('brushChips').querySelectorAll('[data-b]').forEach(el => el.onclick = () => armBrush(+el.dataset.b));
   const p = $('brushParams');
   if (!S.brush) { p.innerHTML = ''; return; }
@@ -762,10 +1086,16 @@ function renderBrush() {
 }
 function armBrush(t) {
   if (t == null || (S.brush && S.brush.t === t)) S.brush = null;
-  else { setTool('select'); S.brush = (S.physics === 'solid' ? MBC : HBC)[t].def(); }
+  else { setTool('select'); S.brush = bcList()[t].def(); }
   cv.classList.toggle('brush', !!S.brush);
   renderBrush(); setHint();
 }
+function paintSide(k) {
+  S.flow.sides[k] = { t: S.brush.t, a: S.brush.a };
+  S.touched.edges = true; S.sel = { side: k };
+  setupFlow(true); renderAll(); saveHash();
+}
+function setFlowSide(k, obj) { S.flow.sides[k] = obj; S.touched.edges = true; setupFlow(true); renderAll(); saveHash(); }
 function paintEdge(s, e) {
   const ed = S.shapes[s].edges[e];
   if (S.physics === 'solid') ed.m = { ...S.brush }; else Object.assign(ed, { t: S.brush.t, a: S.brush.a, b: S.brush.b });
@@ -774,13 +1104,23 @@ function paintEdge(s, e) {
 }
 
 // ---------------------------------------------------------------- panels
-function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); }
+function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); syncFlowControls(); }
 function bcForm(list, e, idp) {
   const v = ([key, n, unit, title]) => `<label class="row">${n} <span><input type="number" step="any" id="${idp}${key}" value="${e[key]}" title="${title}"> ${unit}</span></label>`;
-  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
+  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : S.physics === 'flow' ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
 }
 function renderSel() {
   const b = $('selBody'), sel = S.sel;
+  if (sel && sel.side != null && S.physics === 'flow') {
+    const k = sel.side, sd = S.flow.sides[k];
+    const U = sd.t === 1 || sd.t === 3 ? Math.abs(sd.a) : 0, Lr = k < 2 ? S.H : S.W;
+    b.className = 'small';
+    b.innerHTML = `<div class="muted">The ${SIDE_NAMES[k]} side of the box, length ${fmtLen(Lr)}</div>` + bcForm(FBC, sd, 'f_') +
+      (U ? `<div class="muted">Re = U·L/ν = ${(U * Lr / fluidNow().nu).toPrecision(3)} with L = this side's length (${fluidNow().name})</div>` : '');
+    $('f_t').onchange = () => setFlowSide(k, FBC[+$('f_t').value].def());
+    if ($('f_a')) $('f_a').onchange = () => setFlowSide(k, { t: sd.t, a: +$('f_a').value });
+    return;
+  }
   if (!sel || !S.shapes[sel.s]) { b.className = 'small muted'; b.innerHTML = S.shapes.length ? 'Click a shape to edit its material, or an edge to edit its condition.' : 'Nothing yet: draw a shape or open an example.'; return; }
   b.className = 'small';
   const sh = S.shapes[sel.s];
@@ -794,7 +1134,7 @@ function renderSel() {
     $('bcAll').onclick = () => { sh.edges = sh.edges.map(old => solidMode ? { ...old, m: { ...ed.m } } : { ...cloneEdge(ed), m: { ...old.m } }); S.touched.edges = true; apply(true); };
   } else {
     const m = MAT[sh.mat];
-    const props = S.physics === 'solid' ? (m.fluid ? 'A fluid: it is left out of the deformation solve.' : `E = ${fmtPa(m.E)}, ν = ${m.nu}, thermal expansion ${(m.at * 1e6).toFixed(1)}×10⁻⁶/K, ρ = ${m.rho} kg/m³`)
+    const props = S.physics === 'flow' ? (m.fluid ? 'Fluid: flows like the rest of the box.' : 'Obstacle: the fluid flows around it and sticks to its surface (no-slip).') : S.physics === 'solid' ? (m.fluid ? 'A fluid: it is left out of the deformation solve.' : `E = ${fmtPa(m.E)}, ν = ${m.nu}, thermal expansion ${(m.at * 1e6).toFixed(1)}×10⁻⁶/K, ρ = ${m.rho} kg/m³`)
       : `k = ${m.k} W/mK, ρ = ${m.rho} kg/m³, c = ${m.c} J/kgK, α = ${alphaOf(sh.mat).toExponential(2)} m²/s`;
     b.innerHTML = `<div class="muted">Shape ${sel.s + 1}: ${sh.pts.length} edges</div>
       <label class="row">Material <select id="s_mat">${Object.entries(MAT).map(([k, mm]) => `<option value="${k}" ${k === sh.mat ? 'selected' : ''}>${mm.name}</option>`).join('')}</select></label>
@@ -811,6 +1151,20 @@ function renderSel() {
 }
 function renderVal() {
   const b = $('valBody');
+  if (S.physics === 'flow') {
+    $('studyBody').innerHTML = '';
+    const cs = flowCase;
+    if (!cs) { lastFlowCheck = null; b.innerHTML = `<div class="small muted">No reference solution matches this setup. The mass balance (flow in vs out) and the divergence are still checked in the status bar. Examples marked <span class="badge ok">exact</span> or <span class="badge ref">reference</span> compare with known results.</div>`; return; }
+    if (cs.kind === 'hint') { lastFlowCheck = null; b.innerHTML = `<div class="small"><span class="badge warn">almost</span> ${cs.name}</div><div class="small" style="margin-top:4px">${cs.text}</div>` + (cs.fix ? '<div style="margin-top:6px"><button id="hintFix" class="primary">Set it</button></div>' : ''); if (cs.fix) $('hintFix').onclick = cs.fix; return; }
+    const e = lastFlowCheck = flowCheck();
+    const steady = fget(6) * Math.max(S.W, S.H) / driverSpeed() ** 2;
+    const val = !e ? '<span class="muted small">Press Run to compare.</span>' : !Number.isFinite(e.main) ? `<div class="small">${e.extra}</div>` :
+      `<div class="big">${e.main < 1e-3 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>` +
+      (cs.kind !== 'cylinder' && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
+    b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} (Re = ${cs.Re.toPrecision(3)})</div>
+      <div class="small muted" style="margin:4px 0">${cs.formula}</div>${val}`;
+    return;
+  }
   if (S.physics === 'solid') {
     const cs = solid && solid.case, e = solid && solid.err;
     if (!cs) { b.innerHTML = `<div class="small muted">No textbook solution matches this setup. Equilibrium (loads vs reactions) is still checked in the status bar. Open an example marked <span class="badge ok">exact</span> or <span class="badge ref">reference</span> to compare.</div>`; $('studyBody').innerHTML = ''; return; }
@@ -875,11 +1229,12 @@ function renderProbes() {
   $('probeList').innerHTML = S.probes.length ? S.probes.map((p, k) => {
     let val = '';
     if (solidMode && solid) { const c = cellAt(solid.A, p.x, p.y), s = solid.stress; val = Number.isFinite(s[4 * c]) ? `: von Mises ${fmtPa(s[4 * c + 3])}, σx ${fmtPa(s[4 * c])}, σy ${fmtPa(s[4 * c + 1])}` : ': outside the solid'; }
+    if (S.physics === 'flow' && fu) { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; val = Number.isFinite(u) ? `: speed ${fmtSpeed(Math.hypot(u, v))} (u ${fmtSpeed(u)}, v ${fmtSpeed(v)})` : ': inside an obstacle'; }
     return `<div class="probe-row"><span class="dot" style="background:${SERIES[k]}"></span><span>P${k + 1} at (${fmtLen(p.x)}, ${fmtLen(p.y)})${val}</span><button data-rm="${k}" style="margin-left:auto">remove</button></div>`;
   }).join('') : 'Use the Probe tool to place up to 6 probes.';
   $('probeList').querySelectorAll('[data-rm]').forEach(bt => bt.onclick = () => removeProbe(+bt.dataset.rm));
 }
-function removeProbe(k) { S.probes.splice(k, 1); hist.probes.splice(k, 1); renderProbes(); saveHash(); }
+function removeProbe(k) { S.probes.splice(k, 1); hist.probes.splice(k, 1); fhist.probes.splice(k, 1); renderProbes(); saveHash(); }
 $('matTable').innerHTML = `<table><tr><th>material</th><th>k</th><th>ρ</th><th>c</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k]; return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : m.E / 1e9}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : (m.at * 1e6).toFixed(1)}</td></tr>`; }).join('')}</table>`;
 $('newMat').innerHTML = Object.entries(MAT).map(([k, m]) => `<option value="${k}">${m.name}</option>`).join('');
 $('newMat').value = 'steel';
@@ -902,6 +1257,16 @@ function addShape(pts) {
 function finishPoly() { if (S.draft && S.draft.kind === 'poly' && S.draft.pts.length >= 3) addShape(S.draft.pts); S.draft = null; }
 function pick(px, py) {
   let best = 9, hit = null;
+  if (S.physics === 'flow') { // box sides first; obstacle edges select their shape
+    for (let k = 0; k < 4; k++) { const [P0, Q0] = sideEnds(k), d = segDist(px, py, toPx(...P0), toPx(...Q0)); if (d < best) { best = d; hit = { side: k }; } }
+    if (hit) return hit;
+    const [x, y] = fromPx(px, py);
+    for (let s = S.shapes.length - 1; s >= 0; s--) {
+      const sh = S.shapes[s];
+      if (pip(x, y, sh.pts) || sh.pts.some((p, e) => segDist(px, py, toPx(...p), toPx(...sh.pts[(e + 1) % sh.pts.length])) < 9)) return { s };
+    }
+    return null;
+  }
   S.shapes.forEach((sh, s) => sh.pts.forEach((p, e) => { const d = segDist(px, py, toPx(...p), toPx(...sh.pts[(e + 1) % sh.pts.length])); if (d < best) { best = d; hit = { s, e }; } }));
   if (hit) return hit;
   const [x, y] = fromPx(px, py);
@@ -912,6 +1277,8 @@ cv.addEventListener('pointerdown', e => {
   const { px, py } = evtPt(e), w = fromPx(px, py), p = snapPt(w);
   if (S.tool === 'select') {
     const hit = pick(px, py);
+    if (S.brush && hit && hit.side != null) { paintSide(hit.side); return; }
+    if (S.brush && S.physics === 'flow' && hit) flash('Obstacle edges are always walls: paint the sides of the box.');
     if (S.brush && hit && hit.e != null) { paintEdge(hit.s, hit.e); return; }
     S.sel = hit; if (hit && hit.e == null) S.touched.material = true;
     renderSel(); renderGuide(); return;
@@ -921,7 +1288,7 @@ cv.addEventListener('pointerdown', e => {
     if (k >= 0) { removeProbe(k); return; }
     if (S.probes.length >= 6) { flash('Up to 6 probes.'); return; }
     const [x, y] = clampPt(w);
-    S.probes.push({ x, y }); hist.probes.push(hist.t.map(() => NaN)); if (hist.t.length) hist.probes[S.probes.length - 1][hist.t.length - 1] = probeValue({ x, y });
+    S.probes.push({ x, y }); hist.probes.push(hist.t.map(() => NaN)); fhist.probes.push(fhist.t.map(() => NaN)); if (hist.t.length) hist.probes[S.probes.length - 1][hist.t.length - 1] = probeValue({ x, y });
     renderProbes(); saveHash(); return;
   }
   if (S.tool === 'poly') {
@@ -939,10 +1306,15 @@ cv.addEventListener('pointermove', e => {
     let val = '';
     if (own >= 0) {
       if (S.physics === 'solid' && solid) { const s = solid.stress; val = Number.isFinite(s[4 * c]) ? `von Mises ${fmtPa(s[4 * c + 3])} · σx ${fmtPa(s[4 * c])} · σy ${fmtPa(s[4 * c + 1])} · ` : ''; }
-      else val = fmtT(field[c]) + ' · ';
+      else if (S.physics !== 'flow') val = fmtT(field[c]) + ' · ';
+    }
+    if (S.physics === 'flow' && fu && fluidAt(w[0], w[1])) {
+      const [u, v] = velAt(w[0], w[1]), pc = cellAt(fA, w[0], w[1]);
+      val = `speed ${fmtSpeed(Math.hypot(u, v))} · (${fmtSpeed(u)}, ${fmtSpeed(v)}) · `;
+      void pc;
     }
     hv.style.display = 'block'; hv.style.left = (px + 14) + 'px'; hv.style.top = (py + 14) + 'px';
-    hv.textContent = own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
+    hv.textContent = S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
   } else hv.style.display = 'none';
   if (!S.draft) return;
   if (S.draft.kind === 'poly') { S.draft.preview = [...S.draft.pts, p]; return; }
@@ -961,7 +1333,7 @@ window.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (e.key === 'Escape') { S.draft = null; if (S.brush) armBrush(null); }
   else if (e.key === 'Enter') finishPoly();
-  else if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel && S.sel.e == null) { S.shapes.splice(S.sel.s, 1); S.sel = null; apply(false); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel && S.sel.s != null && S.sel.e == null) { S.shapes.splice(S.sel.s, 1); S.sel = null; apply(false); }
   else if (e.key === ' ') { e.preventDefault(); toggleRun(); }
   else { const t = { s: 'select', r: 'rect', c: 'circle', p: 'poly', t: 'probe' }[e.key.toLowerCase()]; if (t) setTool(t); }
 });
@@ -984,21 +1356,30 @@ function setTabs() {
   document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', b.dataset.phys === S.physics));
 }
 function setPhysics(p) {
+  const was = S.physics;
   S.physics = p; setTabs();
-  if (p === 'solid') { S.running = false; setPlay(); }
+  if (p !== was) { S.running = false; flowFF = false; setPlay(); }
   S.brush = null; cv.classList.remove('brush'); study = null; $('studyBody').innerHTML = '';
-  solveSolid(); renderAll(); setHint(); saveHash();
+  if (S.sel && S.sel.side != null && p !== 'flow') S.sel = null;
+  if (p === 'flow' && (flowDirty || !flow)) setupFlow(false);
+  if (p === 'flow' && was !== 'flow') autoSpeed(S.preset);
+  solveSolid(); syncFlowControls(); renderAll(); setHint(); saveHash();
   requestAnimationFrame(layout);
 }
 document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.onclick = () => setPhysics(b.dataset.phys));
 
 // ---------------------------------------------------------------- run controls (heat)
 function setPlay() { $('playBtn').textContent = S.running ? 'Pause' : 'Run'; }
-function toggleRun() { if (studying || S.physics !== 'heat') return; S.running = !S.running; lastFrame = performance.now(); setPlay(); }
+function toggleRun() { if (studying || S.physics === 'solid') return; S.running = !S.running; if (!S.running) flowFF = false; lastFrame = performance.now(); setPlay(); }
 $('playBtn').onclick = toggleRun;
-$('stepBtn').onclick = () => { if (!studying) { advance(0.1); renderVal(); renderGuide(); } };
-$('resetBtn').onclick = () => { S.running = false; setPlay(); apply(false); };
+$('stepBtn').onclick = () => { if (studying) return; if (S.physics === 'flow') advanceFlow(0.1); else advance(0.1); renderVal(); renderGuide(); };
+$('resetBtn').onclick = () => { S.running = false; flowFF = false; setPlay(); apply(false); };
 $('steadyBtn').onclick = () => {
+  if (S.physics === 'flow') {
+    if (!S.flow.sides.some(s => (s.t === 1 || s.t === 3) && s.a !== 0)) { flash('Nothing drives the flow: add an inflow or a moving wall first.'); return; }
+    flowFF = true; S.running = true; lastFrame = performance.now(); setPlay();
+    flash('Running as fast as possible until the flow stops changing…'); return;
+  }
   if (!cur || cur.nb === 0) return;
   if (!S.shapes.some(s => s.edges.some(e => e.t === 1 || (e.t === 3 && e.a > 0)))) { flash('No steady state: with only insulated or flux edges the temperature never settles.'); return; }
   W.ws_sim_steady(sim); field = readField(sim, cur); updateRange();
@@ -1009,7 +1390,22 @@ function setSpeed(v) { S.speed = v; $('speed').value = Math.log10(v); $('speedTx
 $('speed').oninput = () => setSpeed(10 ** +$('speed').value);
 $('res').onchange = () => { S.N = +$('res').value; apply(false); };
 $('tol').onchange = () => { S.tol = +$('tol').value; W.ws_sim_set_tol(sim, S.tol, 3); };
+// air-flow controls
+function syncFlowControls() {
+  $('fluid').value = S.flow.fluid; $('flowView').value = S.flow.view; $('tracers').checked = S.flow.tracers;
+  const cyl = flowCase && flowCase.kind === 'cylinder', U = driverSpeed(), L = cyl ? flowCase.D : Math.min(S.W, S.H), nu = fluidNow().nu;
+  $('reTxt').innerHTML = U > 1e-9 ? `Re = U·${cyl ? 'D' : 'L'}/ν ≈ <b>${(U * L / nu).toPrecision(3)}</b> <span class="muted">(U = ${fmtSpeed(U)}, ${cyl ? 'D = cylinder diameter' : 'L'} = ${fmtLen(L)})</span>` : '<span class="muted">nothing drives the flow yet</span>';
+}
+$('fluid').onchange = () => { S.flow.fluid = $('fluid').value; S.touched.fluid = true; setupFlow(true); syncFlowControls(); renderAll(); saveHash(); };
+$('flowView').onchange = () => { S.flow.view = $('flowView').value; readFlow(); saveHash(); };
+$('tracers').onchange = () => { S.flow.tracers = $('tracers').checked; };
 $('csvBtn').onclick = () => {
+  if (S.physics === 'flow') {
+    const rows = [['t_s', ...S.probes.map((_, k) => `P${k + 1}_speed_m_s`), 'wake_v_m_s'].join(',')];
+    fhist.t.forEach((t, i) => rows.push([t, ...S.probes.map((_, k) => fhist.probes[k][i]), fhist.wake[i]].join(',')));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' })); a.download = 'worldsim-flow-probes.csv'; a.click();
+    return;
+  }
   const rows = [['t_s', ...S.probes.map((_, k) => `P${k + 1}_C`), 'max_error_K'].join(',')];
   hist.t.forEach((t, i) => rows.push([t, ...S.probes.map((_, k) => hist.probes[k][i]), hist.err[i]].join(',')));
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' })); a.download = 'worldsim-probes.csv'; a.click();
@@ -1102,6 +1498,23 @@ const EXAMPLES = [
   { id: 'bimetal', phys: 'solid', badge: null, title: 'Bimetal strip heated', desc: 'Copper bonded to steel, 100 K warmer: copper expands more, so the strip curls, as in a thermostat.',
     make: () => ({ W: 0.2, H: 0.02, N: 160, solid: { thermal: 'uniform', dT: 100 }, shapes: [{ pts: [[0, 0], [0.2, 0], [0.2, 0.01], [0, 0.01]], mat: 'steel', T0: 20, edges: [Mx(0), Mx(0), Mx(0), Mx(0)] },
       { pts: [[0, 0.01], [0.2, 0.01], [0.2, 0.02], [0, 0.02]], mat: 'copper', T0: 20, edges: [Mx(0), Mx(0), Mx(0), Mx(0)] }], probes: [] }) },
+  { id: 'cavity', phys: 'flow', badge: 'ref', title: 'Lid-driven cavity', desc: 'A box of air whose lid slides at Re = 100: one big eddy. Compared with the Ghia et al. benchmark.',
+    make: () => ({ W: 0.1, H: 0.1, shapes: [], probes: [{ x: 0.05, y: 0.05 }, { x: 0.05, y: 0.09 }], flow: { sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }, { t: 3, a: 100 * FLUIDS.air.nu / 0.1 }] } }) },
+  { id: 'channel', phys: 'flow', badge: 'exact', title: 'Flow into a channel', desc: 'Uniform inflow between two walls develops the parabolic Poiseuille profile, compared with the exact solution.',
+    make: () => ({ W: 0.2, H: 0.02, N: 160, shapes: [], probes: [{ x: 0.18, y: 0.01 }, { x: 0.01, y: 0.01 }], flow: { sides: [{ t: 1, a: 20 * FLUIDS.air.nu / 0.02 }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'cylinder', phys: 'flow', badge: 'ref', title: 'Vortex street', desc: 'Air past a cylinder at Re = 100 sheds vortices alternately: the shedding frequency vs experiments (Strouhal number).',
+    make: () => { const D = 0.01, cx = 0.05, cy = 0.0503, pts = Array.from({ length: 48 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 48), cy + D / 2 * Math.sin(2 * Math.PI * k / 48)]);
+      return { W: 0.2, H: 0.1, N: 120, shapes: [{ pts, mat: 'aluminium', T0: 20, edges: pts.map(() => E(0)) }], probes: [{ x: 0.07, y: 0.05 }], flow: { sides: [{ t: 1, a: 100 * FLUIDS.air.nu / D }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] } }; } },
+  { id: 'wing', phys: 'flow', badge: null, title: 'Wing section', desc: 'A NACA 0012 profile at 8° in a slow air stream (Re ≈ 300): watch the flow turn and the pressure differ above and below.',
+    make: () => {
+      const c = 0.08, a = -8 * Math.PI / 180, x0 = 0.06, y0 = 0.05, up = [], lo = [];
+      for (let k = 0; k <= 24; k++) { const x = (1 - Math.cos(Math.PI * k / 24)) / 2, t = 0.6 * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1036 * x ** 4); up.push([x, t]); lo.push([x, -t]); }
+      const raw = [...lo, ...up.reverse().slice(1, -1)].map(([x, y]) => [x - 0.25, y]);
+      const pts = raw.map(([x, y]) => [x0 + c * (x * Math.cos(a) - y * Math.sin(a)), y0 + c * (x * Math.sin(a) + y * Math.cos(a))]);
+      return { W: 0.3, H: 0.1, N: 160, shapes: [{ pts, mat: 'aluminium', T0: 20, edges: pts.map(() => E(0)) }], probes: [{ x: 0.06, y: 0.065 }, { x: 0.06, y: 0.035 }], flow: { view: 'p', sides: [{ t: 1, a: 0.06 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] } };
+    } },
+  { id: 'step', phys: 'flow', badge: null, title: 'Backward-facing step', desc: 'Flow over a sudden step separates and forms a recirculation bubble behind it; its length grows with Re.',
+    make: () => ({ W: 0.3, H: 0.04, N: 240, shapes: [{ pts: [[0, 0], [0.05, 0], [0.05, 0.02], [0, 0.02]], mat: 'steel', T0: 20, edges: [E(0), E(0), E(0), E(0)] }], probes: [{ x: 0.08, y: 0.005 }], flow: { view: 'u', sides: [{ t: 1, a: 0.03 }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
 ];
 function preset(id) {
   const ex = EXAMPLES.find(e => e.id === id) || (id === 'blank' ? { id, phys: S.physics, make: () => ({ W: 0.1, H: 0.1, shapes: [], probes: [] }) } : null);
@@ -1110,14 +1523,17 @@ function preset(id) {
   p.shapes.forEach(s => { s.q = s.q || 0; });
   Object.assign(S, { W: p.W, H: p.H, N: p.N || 80, shapes: p.shapes, probes: p.probes, sel: null, draft: null, running: false, preset: id, brush: null, physics: ex.phys });
   S.solid = { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20, ...(p.solid || {}) };
-  S.touched = { material: id !== 'blank', edges: id !== 'blank' };
+  S.flow = { ...defaultFlow(), ...(p.flow || {}) };
+  S.touched = { material: id !== 'blank', edges: id !== 'blank', fluid: id !== 'blank' };
   S.fit = !!p.fit; $('fitRange').checked = S.fit;
-  $('res').value = String(S.N); setPlay(); setTabs(); layout(); syncSolidControls();
+  flowFF = false;
+  $('res').value = String(S.N); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls();
   cv.classList.remove('brush');
   apply(false);
   autoSpeed(id);
 }
 function autoSpeed(name) {
+  if (S.physics === 'flow') { setSpeed(Math.max(1e-3, +(S.W / driverSpeed() / 3).toPrecision(1))); return; }
   if (!S.shapes.length) { setSpeed(10); return; }
   const a = alphaOf(S.shapes[0].mat);
   const L = { semi: S.W / 4, sink: 0.2, slab: S.W, wall: S.W, insert: S.W }[name] || Math.min(S.W, S.H);
@@ -1125,7 +1541,7 @@ function autoSpeed(name) {
 }
 function openExamples() {
   const card = e => `<button class="ex" data-ex="${e.id}"><b>${e.title}</b><span class="small muted">${e.desc}</span>
-    <span class="tags"><span class="tag ${e.phys}">${e.phys === 'heat' ? 'Heat' : 'Deformation'}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : 'reference formula'}</span>` : '<span class="tag">explore</span>'}</span></button>`;
+    <span class="tags"><span class="tag ${e.phys}">${{ heat: 'Heat', solid: 'Deformation', flow: 'Air flow' }[e.phys]}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : e.phys === 'flow' ? 'reference data' : 'reference formula'}</span>` : '<span class="tag">explore</span>'}</span></button>`;
   $('exGrid').innerHTML = EXAMPLES.map(card).join('') + `<button class="ex" data-ex="blank"><b>Empty canvas</b><span class="small muted">Draw your own part.</span></button>`;
   $('exGrid').querySelectorAll('[data-ex]').forEach(b => b.onclick = () => { $('exDlg').close(); preset(b.dataset.ex); });
   if (!$('exDlg').open) $('exDlg').showModal();
@@ -1135,7 +1551,7 @@ $('exClose').onclick = () => $('exDlg').close();
 
 // ---------------------------------------------------------------- share link
 function saveHash() {
-  const st = { v: 2, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid,
+  const st = { v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, fl: S.flow,
     sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, e: s.edges.map(e => [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) };
   history.replaceState(null, '', location.search + '#s=' + btoa(unescape(encodeURIComponent(JSON.stringify(st)))));
 }
@@ -1145,15 +1561,25 @@ function loadHash() {
     const st = JSON.parse(decodeURIComponent(escape(atob(m[1]))));
     Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0]) => ({ t, a, b, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
-    S.touched = { material: true, edges: true };
-    S.physics = st.ph === 'solid' ? 'solid' : 'heat'; setTabs();
-    $('res').value = String(S.N); layout(); syncSolidControls(); apply(false); setSpeed(st.sp || 10);
+    S.flow = { ...defaultFlow(), ...(st.fl || {}) };
+    S.touched = { material: true, edges: true, fluid: true };
+    S.physics = ['solid', 'flow'].includes(st.ph) ? st.ph : 'heat'; setTabs();
+    $('res').value = String(S.N); layout(); syncSolidControls(); syncFlowControls(); apply(false); setSpeed(st.sp || 10);
     return true;
   } catch { return false; }
 }
 $('shareBtn').onclick = async () => { saveHash(); try { await navigator.clipboard.writeText(location.href); flash('Link copied: it reopens this exact setup.'); } catch { flash('Copy the address bar: it holds this setup.'); } };
 
 // ---------------------------------------------------------------- start
+// advance the flow synchronously (URL ?t=, self-test), sampling along the way
+function flowAdvanceTo(t, slices = 400) {
+  const t0 = fget(0);
+  for (let k = 1; k <= slices; k++) {
+    const tk = t0 + (t - t0) * k / slices, before = fget(0);
+    W.ws_flow_advance(flow, tk, 1e8); readFlow(); moveTracers(fget(0) - before, 0); sampleFlow();
+  }
+  renderAll();
+}
 window.addEventListener('resize', layout);
 layout(); setTool('select');
 const q = new URLSearchParams(location.search);
@@ -1164,14 +1590,16 @@ if (+q.get('t') > 0 && cur && cur.nb && S.physics === 'heat') {
   for (const f of [0.25, 0.5, 0.75, 1]) { W.ws_sim_advance(sim, f * +q.get('t'), 1e7); field = readField(sim, cur); sample(); }
   updateRange(); renderVal(); renderGuide();
 }
-if (q.get('phys') === 'solid' && S.physics !== 'solid') setPhysics('solid');
+if (['solid', 'flow'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
+if (+q.get('t') > 0 && S.physics === 'flow') flowAdvanceTo(+q.get('t'));
 if (q.get('examples')) openExamples();
 if (q.get('study')) await runStudy();
 if (q.get('run')) { S.running = true; setPlay(); }
 renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
-  S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge,
+  S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, flowAdvanceTo,
+  flowState: () => ({ t: fget(0), case: flowCase, check: flowCheck(), qin: fget(8), qout: fget(9), div: fget(5), resid: fget(6), steps: fget(2) }),
   state: () => ({ t: get(0), err: lastErr, caseInfo, field, cells: cur ? cur.nb : 0, study, range, sel: S.sel, solid, guide: guideState() }),
   advanceTo(t) { W.ws_sim_advance(sim, t, 1e7); field = readField(sim, cur); updateRange(); sample(); renderVal(); renderGuide(); },
 };

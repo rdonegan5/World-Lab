@@ -144,13 +144,95 @@ impl Ic0 {
     }
 }
 
+/// A preconditioner M ≈ A: z = M⁻¹ r.
+pub trait Precond {
+    fn apply(&self, r: &[f64], z: &mut [f64]);
+}
+impl Precond for Ic0 {
+    fn apply(&self, r: &[f64], z: &mut [f64]) {
+        Ic0::apply(self, r, z)
+    }
+}
+
+/// Modified incomplete Cholesky, MIC(0), for symmetric M-matrices such as 5-point
+/// Laplacians: like IC(0), but the fill that IC(0) drops is moved onto the diagonal
+/// (scaled by `tau`), so M keeps A's row sums. Iterations grow like √n instead of n.
+/// Factor: A ≈ (D⁻¹ + L) D (D⁻¹ + Lᵀ) with L the strict lower part of A and D = p².
+#[derive(Clone, Debug)]
+pub struct Mic0 {
+    a: Csr,
+    p: Vec<f64>,
+}
+impl Mic0 {
+    pub fn new(a: &Csr, tau: f64, sigma: f64) -> Mic0 {
+        let n = a.n;
+        let mut p = vec![0.0; n];
+        let has = |i: usize, m: usize| (a.ptr[i]..a.ptr[i + 1]).any(|q| a.col[q] == m);
+        for i in 0..n {
+            let mut aii = 0.0;
+            for q in a.ptr[i]..a.ptr[i + 1] {
+                if a.col[q] == i {
+                    aii = a.val[q];
+                }
+            }
+            let mut e = aii;
+            for q in a.ptr[i]..a.ptr[i + 1] {
+                let k = a.col[q];
+                if k >= i {
+                    continue;
+                }
+                let aik = a.val[q];
+                e -= (aik * p[k]).powi(2);
+                let mut s = 0.0;
+                for t in a.ptr[k]..a.ptr[k + 1] {
+                    let m = a.col[t];
+                    if m > k && m != i && !has(i, m) {
+                        s += a.val[t];
+                    }
+                }
+                e -= tau * aik * s * p[k] * p[k];
+            }
+            if !(e >= sigma * aii) || e <= 0.0 {
+                e = aii.abs().max(1e-300);
+            }
+            p[i] = 1.0 / e.sqrt();
+        }
+        Mic0 { a: a.clone(), p }
+    }
+}
+impl Precond for Mic0 {
+    fn apply(&self, r: &[f64], z: &mut [f64]) {
+        let (a, p) = (&self.a, &self.p);
+        for i in 0..a.n {
+            let mut s = r[i];
+            for q in a.ptr[i]..a.ptr[i + 1] {
+                let k = a.col[q];
+                if k < i {
+                    s -= a.val[q] * p[k] * z[k];
+                }
+            }
+            z[i] = s * p[i];
+        }
+        for i in (0..a.n).rev() {
+            let mut s = z[i];
+            for q in a.ptr[i]..a.ptr[i + 1] {
+                let m = a.col[q];
+                if m > i {
+                    s -= a.val[q] * p[i] * z[m];
+                }
+            }
+            z[i] = s * p[i];
+        }
+    }
+}
+
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 /// Preconditioned conjugate gradients. `x` holds the initial guess and the result.
 /// Stops when ‖r‖₂ ≤ rtol·‖b‖₂. Returns (iterations, final relative residual).
-pub fn pcg(a: &Csr, m: &Ic0, b: &[f64], x: &mut [f64], rtol: f64, max_it: usize) -> (usize, f64) {
+pub fn pcg<P: Precond>(a: &Csr, m: &P, b: &[f64], x: &mut [f64], rtol: f64, max_it: usize) -> (usize, f64) {
     let n = a.n;
     let bn = dot(b, b).sqrt();
     if bn == 0.0 {

@@ -110,6 +110,31 @@
     WS.preset('cantilever'); WS.saveHash(); const link2 = location.hash;
     WS.preset('plate'); history.replaceState(null, '', link2); WS.loadHash(); await tick();
     check('share link restores deformation setup', S.physics === 'solid' && S.shapes[0].edges[1].m.t === 4 && S.shapes[0].edges[1].m.b === -1000);
+    // 19. air flow: paint box sides with the brush, put an obstacle in, check mass balance
+    WS.setPhysics('flow'); WS.preset('blank'); await tick();
+    check('air-flow tab active on a blank box', document.body.className === 'flow' && S.physics === 'flow' && $('empty').style.display === 'none');
+    WS.armBrush(1); S.brush.a = 0.02; click(0, 0.05); WS.armBrush(2); click(0.1, 0.05); WS.armBrush(0); click(0.05, 0); click(0.05, 0.1); WS.armBrush(null); await tick();
+    check('brush paints inflow, outflow and walls', JSON.stringify(S.flow.sides.map(s => s.t)) === '[1,2,0,0]', JSON.stringify(S.flow.sides));
+    check('plain channel detected (Poiseuille)', WS.flowState().case && WS.flowState().case.kind === 'channel');
+    WS.setTool('rect'); drag(0.04, 0.04, 0.06, 0.06); await tick();
+    check('rectangle becomes an obstacle', S.shapes.length === 1 && !WS.flowState().case);
+    WS.flowAdvanceTo(2, 20);
+    let fs = WS.flowState();
+    check('flow runs around the obstacle', fs.t === 2 && fs.steps > 10, `${fs.t} s, ${fs.steps} steps`);
+    check('mass balance: flow in = flow out', fs.qin > 0 && Math.abs(fs.qin - fs.qout) < 1e-8 * fs.qin, `${fs.qin} vs ${fs.qout}`);
+    check('divergence-free', fs.div * 0.1 / 0.02 < 1e-6, fs.div);
+    check('status shows the mass balance', /flow in/.test($('status').textContent));
+    // 20. validated flows
+    WS.preset('cavity'); S.N = 40; WS.apply(false); WS.flowAdvanceTo(150, 30); fs = WS.flowState();
+    check('cavity: Re = 100 vs Ghia within 0.03 U on a 40² grid', fs.case.kind === 'cavity' && fs.check && fs.check.main < 0.03, fs.check && fs.check.extra);
+    WS.preset('channel'); WS.flowAdvanceTo(80, 20); fs = WS.flowState();
+    check('channel: Poiseuille profile within 1%', fs.case.kind === 'channel' && fs.check && fs.check.main < 0.01, fs.check && fs.check.main);
+    S.flow.sides[3].a = 0; S.flow.sides[3].t = 3; WS.apply(true);
+    check('cavity hint when Re ≠ 100', (() => { WS.preset('cavity'); S.flow.sides[3].a *= 2; WS.apply(true); return WS.flowState().case.kind === 'hint'; })());
+    // 21. share link keeps the flow setup
+    WS.preset('cylinder'); WS.saveHash(); const link3 = location.hash;
+    WS.preset('plate'); history.replaceState(null, '', link3); WS.loadHash(); await tick();
+    check('share link restores the air-flow setup', S.physics === 'flow' && S.flow.sides[0].t === 1 && WS.flowState().case && WS.flowState().case.kind === 'cylinder');
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);

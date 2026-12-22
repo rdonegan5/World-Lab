@@ -90,9 +90,11 @@ details p, details li { color: #cfcfcf; }
 .probe-row .dot { width: 10px; height: 10px; border-radius: 50%; }
 kbd { border: 1px solid var(--axis); border-radius: 4px; padding: 0 4px; font-size: 11px; }
 code { font-size: 12px; }
-.only-heat, .only-solid { display: none; }
-body.heat .only-heat, body.solid .only-solid { display: revert; }
-body.heat .bar.only-heat, body.solid .bar.only-solid { display: flex; }
+.only-heat, .only-solid, .only-flow, .only-run { display: none; }
+body.heat .only-heat, body.solid .only-solid, body.flow .only-flow, body.heat .only-run, body.flow .only-run { display: revert; }
+body.heat .bar.only-heat, body.solid .bar.only-solid, body.flow .bar.only-flow, body.heat .bar.only-run, body.flow .bar.only-run { display: flex; }
+body.heat canvas.chart.only-run, body.flow canvas.chart.only-run { display: block; }
+.tag.flow { border-color: var(--air); color: var(--air); }
 /* examples */
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--ring); border-radius: 12px; padding: 16px; max-width: 920px; width: 92vw; }
 dialog::backdrop { background: rgba(0,0,0,.6); }
@@ -111,7 +113,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
   <div class="tabs" id="physTabs">
     <button data-phys="heat" class="on" title="Heat conduction: temperatures over time"><span class="dot" style="background:var(--heat)"></span>Heat</button>
     <button data-phys="solid" title="Deformation: stresses and displacements under loads"><span class="dot" style="background:var(--solid)"></span>Deformation</button>
-    <button disabled title="Incompressible air flow around shapes: coming next"><span class="dot" style="background:var(--air)"></span>Air flow <small>next</small></button>
+    <button data-phys="flow" title="Air flow: incompressible flow around the shapes, with tracer particles"><span class="dot" style="background:var(--air)"></span>Air flow</button>
   </div>
   <span class="right">
     <button id="exBtn" class="primary">Examples</button>
@@ -167,17 +169,25 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </div></div>
     </div>
     <div class="panel">
-      <div class="bar only-heat">
+      <div class="bar only-run">
         <button id="playBtn" class="primary" title="Run / pause (Space)">Run</button>
         <button id="stepBtn" title="Advance one frame of simulated time">Step</button>
-        <button id="resetBtn" title="Back to t = 0 with the initial temperatures">Reset</button>
-        <button id="steadyBtn" title="Jump straight to the steady state (t → ∞)">Steady state</button>
+        <button id="resetBtn" title="Back to t = 0 with the initial state">Reset</button>
+        <button id="steadyBtn" title="Go straight to the steady state (t → ∞)">Steady state</button>
         <span class="sep"></span>
-        <label class="small">speed <input type="range" id="speed" min="-2" max="6" step="0.05" value="1"></label>
+        <label class="small">speed <input type="range" id="speed" min="-3" max="6" step="0.05" value="1"></label>
         <span id="speedTxt" class="small muted"></span>
-        <span class="sep"></span>
-        <label class="small">time tolerance
+        <span class="sep only-heat"></span>
+        <label class="small only-heat">time tolerance
           <select id="tol"><option value="1e-1">0.1 K</option><option value="1e-2">0.01 K</option><option value="1e-3" selected>0.001 K</option><option value="1e-4">0.0001 K</option><option value="1e-5">0.00001 K</option></select></label>
+      </div>
+      <div class="bar only-flow">
+        <label class="small">show <select id="flowView">
+          <option value="speed">speed</option><option value="vort">vorticity (spin)</option><option value="p">pressure</option><option value="u">u (x velocity)</option><option value="v">v (y velocity)</option></select></label>
+        <label class="small"><input type="checkbox" id="tracers" checked> tracer particles</label>
+        <span class="sep"></span>
+        <label class="small">fluid <select id="fluid"><option value="air">air (ν = 1.59×10⁻⁵ m²/s)</option><option value="water">water (ν = 8.6×10⁻⁷ m²/s)</option></select></label>
+        <span id="reTxt" class="small"></span>
       </div>
       <div class="bar only-solid">
         <label class="small">show <select id="solidView">
@@ -191,7 +201,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </div>
       <div class="bar small">
         <label>grid
-          <select id="res"><option>20</option><option>40</option><option>60</option><option selected>80</option><option>120</option><option>160</option><option>200</option></select>
+          <select id="res"><option>20</option><option>40</option><option>60</option><option selected>80</option><option>120</option><option>160</option><option>200</option><option>240</option></select>
           cells across</label>
       </div>
       <div id="status"></div>
@@ -205,14 +215,14 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     <section class="panel">
       <h2>Check</h2>
       <div id="valBody"></div>
-      <canvas class="chart only-heat" id="errChart"></canvas>
+      <canvas class="chart only-run" id="errChart"></canvas>
       <div id="studyBody"></div>
     </section>
     <section class="panel">
       <h2>Probes</h2>
       <div id="probeList" class="small muted"></div>
-      <canvas class="chart only-heat" id="probeChart"></canvas>
-      <div style="margin-top:6px" class="only-heat"><button id="csvBtn" class="small">Download probe data (CSV)</button></div>
+      <canvas class="chart only-run" id="probeChart"></canvas>
+      <div style="margin-top:6px" class="only-run"><button id="csvBtn" class="small">Download probe data (CSV)</button></div>
     </section>
     <section class="panel">
       <h2>How it works</h2>
@@ -252,6 +262,23 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </details>
       <details><summary>Equilibrium check</summary>
         <p>The support reactions must cancel the applied loads exactly. The status bar shows both totals; the mismatch checks the linear solver.</p>
+      </details>
+      </div>
+      <div class="only-flow">
+      <details open><summary>What is being solved</summary>
+        <p>The incompressible Navier–Stokes equations: <code>∂u/∂t + (u·∇)u = −∇p/ρ + ν∇²u</code> with <code>∇·u = 0</code>. The whole box is fluid; shapes made of a solid material are obstacles the fluid flows around and sticks to (no-slip). Shapes made of air or water are just more fluid. Each side of the box is a wall, an inflow, an outflow, a moving wall or a slip (symmetry) side.</p>
+      </details>
+      <details><summary>Reynolds number</summary>
+        <p><code>Re = U·L/ν</code> compares inertia with viscosity. Below about 1 the flow creeps and is symmetric; at tens it forms steady eddies; above about 47 the wake behind a cylinder starts to shed vortices (a von Kármán street); at thousands the flow turns turbulent, which a 2D grid can only hint at.</p>
+      </details>
+      <details><summary>How a step works</summary>
+        <p>Velocities live on cell faces and pressure in cells (a staggered "MAC" grid). Each step moves momentum with the flow (upwind-biased, limited second-order reconstruction, so no wiggles) and spreads it by viscosity, then solves a pressure equation (conjugate gradients) that removes any compression: the projection method. Two such stages per step (Heun) give second order in time; the step size follows the fastest cells (Courant number).</p>
+      </details>
+      <details><summary>Checks</summary>
+        <p>The status bar shows the volume flowing in and out (must match) and the largest remaining divergence. The lid-driven cavity at Re = 100 is compared with the benchmark of Ghia, Ghia &amp; Shin (1982); a straight channel with the exact parabolic (Poiseuille) profile; the cylinder's shedding frequency with Williamson's fit of experiments.</p>
+      </details>
+      <details><summary>Tracer particles</summary>
+        <p>The dots are massless particles carried by the computed velocity, like smoke or dye in a wind tunnel. Their streaks show the direction and speed of the flow; they live a few seconds and are then reborn somewhere else.</p>
       </details>
       </div>
       <details><summary>Materials</summary>

@@ -121,6 +121,28 @@ test('solid API: cantilever matches beam theory within 1%', () => {
   assert.ok(Math.abs(tip / beam - 1) < 0.01, `${tip} vs ${beam}`);
 });
 
+test('air flow: channel with an obstacle keeps mass and stays divergence-free', () => {
+  const nx = 60, ny = 12, H = 0.02, dx = H / ny, n = nx * ny, nu = 15.89e-6, U = 20 * nu / H;
+  const h = W.ws_flow_new(nx, ny, dx, dx), solid = W.ws_alloc(n), st = W.ws_alloc(4), sa = W.ws_alloc(4);
+  const s = f64(solid, n); s.fill(0);
+  for (let j = 4; j < 8; j++) for (let i = 15; i < 19; i++) s[j * nx + i] = 1;
+  f64(st, 4).set([1, 2, 0, 0]); f64(sa, 4).set([U, 0, 0, 0]);
+  W.ws_flow_setup(h, solid, st, sa, nu, 0);
+  assert.equal(W.ws_flow_advance(h, 0.5 * nx * dx / U, 100000), 1);
+  const qin = W.ws_flow_get(h, 8), qout = W.ws_flow_get(h, 9);
+  assert.ok(Math.abs(qin - U * H) / (U * H) < 1e-12, `in ${qin}`);
+  assert.ok(Math.abs(qout - qin) / qin < 1e-8, `in ${qin} out ${qout}`);
+  assert.ok(W.ws_flow_get(h, 5) < 1e-6 * U / dx, `div ${W.ws_flow_get(h, 5)}`);
+  const sp = W.ws_alloc(n); W.ws_flow_field(h, 4, sp);
+  assert.ok(Number.isNaN(f64(sp, n)[5 * nx + 16]) && f64(sp, n)[2 * nx + 16] > U, 'obstacle NaN, flow speeds up beside it');
+  for (const [p, len] of [[solid, n], [st, 4], [sa, 4], [sp, n]]) W.ws_free(p, len);
+  W.ws_flow_free(h);
+  // reference helpers: Ghia table ends, Williamson–Brown fit at Re 100
+  assert.equal(W.ws_ghia(0, 0, 0), 1); assert.equal(W.ws_ghia(0, 0, 1), 1); assert.equal(W.ws_ghia(0, 16, 0), 0);
+  assert.ok(Number.isNaN(W.ws_ghia(1, 17, 0)));
+  assert.ok(Math.abs(W.ws_strouhal(100) - (0.2731 - 1.1129 / 10 + 0.004821)) < 1e-12);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));

@@ -11,7 +11,7 @@
 //! (uniform normal speed), outflow (zero gradient, p = 0), moving wall (tangential
 //! speed) and slip (symmetry plane).
 
-use crate::sparse::{pcg, Csr, Ic0};
+use crate::sparse::{pcg, Csr, Mic0};
 
 pub const XM: usize = 0;
 pub const XP: usize = 1;
@@ -65,7 +65,7 @@ pub struct Flow {
     vfix: Vec<f64>,
     row: Vec<usize>,
     cells: Vec<usize>,
-    sys: Option<(Csr, Ic0)>,
+    sys: Option<(Csr, Mic0)>,
     comp: Vec<usize>,
     comp_closed: Vec<bool>,
 }
@@ -327,7 +327,7 @@ impl Flow {
             None
         } else {
             let a = Csr::from_rows(rows);
-            let ic = Ic0::new(&a);
+            let ic = Mic0::new(&a, 0.97, 0.25);
             Some((a, ic))
         };
         self.row = row;
