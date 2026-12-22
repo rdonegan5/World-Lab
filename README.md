@@ -2,9 +2,9 @@
 
 Live: https://rdonegan5.github.io/World-Lab/ · License: GPL-3.0
 
-An engineering simulator that doubles as a learning tool. Heat conduction first;
-accuracy first: every simulation can show its error against a known analytic or
-reference solution.
+An engineering simulator that doubles as a learning tool. Heat conduction and
+deformation (2D linear elasticity) today, air flow next; accuracy first: every
+simulation can show its error against a known analytic or reference solution.
 
 ## Layout
 
@@ -18,8 +18,13 @@ reference solution.
   - `sparse.rs` CSR, IC(0) incomplete Cholesky, preconditioned CG
   - `analytic.rs` reference solutions (slab series, plate product series,
     semi-infinite erf, plane wall with convection, steady sine plate)
+  - `elastic.rs` plane stress / plane strain on the same grid: bilinear
+    elements with Wilson–Taylor incompatible modes (no shear locking in bending),
+    fixed and roller supports, edge tractions, gravity, thermal strain; reactions
+    and strain energy for equilibrium checks
   - `cases.rs` validation cases; `bench.rs` timed workloads; `ffi.rs` WASM exports
-  - `src/bin/spike.rs` convergence/timing report, `tests/validation.rs`
+  - `src/bin/spike.rs` convergence/timing report, `tests/validation.rs`,
+    `tests/solid.rs` (patch tests, pure bending, cantilever vs Timoshenko)
 - `tools/wasm_check.mjs` runs the WASM build in Node: cross-check against the
   Heat Transfer JS core, validation cases, timing.
 
@@ -35,26 +40,46 @@ status, steady-state jump. When the setup matches a textbook case (2D plate,
 shows the error against the exact solution live, and a convergence study
 (N/2, N, 2N) shows the second-order space convergence.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|blank`, `&t=<seconds>`
-(open already advanced), `&run=1`, `&study=1`, `&view=mat`. "Copy link to setup"
-stores the whole setup in the `#s=` hash.
+The page is guided: tabs pick the physics (Heat, Deformation; Air flow is
+next), a step bar (Shape → Material → Edges → Run/Solve → Check) ticks off as
+you go and a "Next" banner says what to do, with a button that does it. Edge
+conditions are painted with a brush: pick a chip, click edges. Examples open
+from a gallery; cards marked "exact" or "reference" have a textbook comparison.
+
+Deformation: edges can be free, fixed, on rollers, or carry a pressure, a total
+force or a bending moment (sloped edges are scaled so the total load is right).
+Plane stress or plane strain, gravity, and thermal load (uniform ΔT, or the
+temperatures from the Heat tab: thermal stress). The deformed shape is drawn
+magnified and coloured by von Mises, σx, σy, τxy or displacement; the status bar
+shows loads vs reactions. A part with no supports is solved as a free body.
+Detected cases: uniform tension / free thermal expansion (exact, patch test),
+pure bending (exact, measured in the middle half), cantilever (Timoshenko beam
+theory, ≈1%), each with a convergence study.
+
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|blank`,
+`&t=<seconds>` (heat: open already advanced), `&phys=solid`, `&run=1`, `&study=1`,
+`&view=mat`, `&examples=1`. "Copy link" stores the whole setup in the `#s=` hash.
 
 Run locally: `sh build.sh` then `node tools/serve.mjs 8080` and open http://127.0.0.1:8080/.
-Screenshots: `shots/`.
+Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 8 tests (space/time convergence orders, adaptive
-  tolerance, energy balance).
-- `node --test tests/wasm.test.mjs`: 6 tests of the WASM build (validation cases
+- `cargo test --release`: 12 tests (heat: space/time convergence orders, adaptive
+  tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
+  cantilever).
+- `node --test tests/wasm.test.mjs`: 8 tests of the WASM build (solid API: exact
+  tension, cantilever vs beam theory; validation cases
   match native, analytic helpers, exact steady linear profile, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
   Heat Transfer JS core when that folder sits next to this one).
 - `node tools/page_test.mjs`: opens `docs/?selftest=1` in headless Edge/Chrome;
   `docs/selftest.js` draws with the tools, edits edges and materials, places a
   probe, runs, imports an SVG, round-trips a share link, checks the four
-  validated cases and a convergence study (27 checks).
+  validated cases and a convergence study, then the guide, the edge brush, the
+  deformation solve and its validated cases, thermal stress from the heat field
+  and a deformation share link (42 checks).
 
 ## Build and check
 
