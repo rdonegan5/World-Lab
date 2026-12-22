@@ -225,6 +225,114 @@ pub unsafe extern "C" fn ws_solid_get(h: *mut SolidResult, what: u32) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
+// Air flow (incompressible Navier–Stokes).
+// ---------------------------------------------------------------------------
+
+use crate::fluid::{self, Flow, Side};
+
+/// New flow on an nx×ny grid with cell size dx×dy (m): all fluid, walls all round.
+#[no_mangle]
+pub extern "C" fn ws_flow_new(nx: u32, ny: u32, dx: f64, dy: f64) -> *mut Flow {
+    Box::into_raw(Box::new(Flow::new(nx.max(2) as usize, ny.max(2) as usize, dx, dy)))
+}
+
+/// # Safety
+/// `h` must come from `ws_flow_new` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_free(h: *mut Flow) {
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
+}
+
+/// `solid`: one value per cell (> 0.5 = obstacle). `st`, `sa`: four values for the
+/// sides left, right, bottom, top: 0 wall, 1 inflow at speed a (m/s, into the
+/// domain), 2 outflow, 3 moving wall at speed a (+x on bottom/top, +y on left/right),
+/// 4 slip. `nu` kinematic viscosity m²/s. `keep` = 1 keeps velocities and time.
+///
+/// # Safety
+/// Pointers must hold nx·ny and 4 values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_setup(h: *mut Flow, solid: *const f64, st: *const f64, sa: *const f64, nu: f64, keep: u32) {
+    let f = &mut *h;
+    let n = f.nx * f.ny;
+    let s: Vec<bool> = sl(solid, n).iter().map(|&x| x > 0.5).collect();
+    let (t, a) = (sl(st, 4), sl(sa, 4));
+    let mut side = [Side::Wall; 4];
+    for k in 0..4 {
+        side[k] = match t[k] as u32 {
+            1 => Side::Inflow(a[k]),
+            2 => Side::Outflow,
+            3 => Side::Moving(a[k]),
+            4 => Side::Slip,
+            _ => Side::Wall,
+        };
+    }
+    f.configure(s, side, if nu.is_finite() { nu } else { 1e-6 }, keep != 0);
+}
+
+/// Advance to t_end (s) with at most max_steps steps: 1 reached, 2 budget used, 0 blew up.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_advance(h: *mut Flow, t_end: f64, max_steps: u32) -> u32 {
+    (*h).advance_to(t_end, max_steps)
+}
+
+/// 0 t, 1 last dt, 2 steps, 3 CG iterations, 4 pressure solves, 5 max |∇·u| (1/s),
+/// 6 max |Δu/Δt| (m/s², steadiness), 7 max speed, 8 volume flux in, 9 flux out (m²/s).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_get(h: *mut Flow, what: u32) -> f64 {
+    let f = &*h;
+    match what {
+        0 => f.t,
+        1 => f.dt,
+        2 => f.steps as f64,
+        3 => f.cg_iters as f64,
+        4 => f.solves as f64,
+        5 => f.max_div,
+        6 => f.resid,
+        7 => f.max_speed(),
+        8 => f.side_flux().0,
+        9 => f.side_flux().1,
+        _ => f64::NAN,
+    }
+}
+
+/// Fields into `out`: 0 u, 1 v (cell centres), 2 kinematic pressure, 3 vorticity,
+/// 4 speed (nx·ny values, NaN in obstacles); 5 u faces ((nx+1)·ny); 6 v faces (nx·(ny+1)).
+///
+/// # Safety
+/// `out` must hold enough values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_field(h: *mut Flow, what: u32, out: *mut f64) {
+    let f = &*h;
+    match what {
+        5 => std::slice::from_raw_parts_mut(out, f.u.len()).copy_from_slice(&f.u),
+        6 => std::slice::from_raw_parts_mut(out, f.v.len()).copy_from_slice(&f.v),
+        _ => f.field(what, std::slice::from_raw_parts_mut(out, f.nx * f.ny)),
+    }
+}
+
+/// Ghia et al. Re = 100 cavity data: which 0 = u(y) on the vertical centreline,
+/// 1 = v(x) on the horizontal one; col 0 position, 1 value. NaN past the end.
+#[no_mangle]
+pub extern "C" fn ws_ghia(which: u32, k: u32, col: u32) -> f64 {
+    let t = if which == 0 { &fluid::GHIA_RE100_U } else { &fluid::GHIA_RE100_V };
+    t.get(k as usize).map(|r| if col == 0 { r.0 } else { r.1 }).unwrap_or(f64::NAN)
+}
+
+/// Reference Strouhal number of the laminar cylinder wake at Reynolds number `re`.
+#[no_mangle]
+pub extern "C" fn ws_strouhal(re: f64) -> f64 {
+    fluid::strouhal_cylinder(re)
+}
+
+// ---------------------------------------------------------------------------
 // Live simulation API used by the web page.
 // ---------------------------------------------------------------------------
 

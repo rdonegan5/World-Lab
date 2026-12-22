@@ -6,6 +6,8 @@
 //! SDIRK2/SDIRK3 with embedded error estimates and adaptive step control.
 //! Linear systems (C + s K) x = r are symmetric positive definite and solved with
 //! conjugate gradients preconditioned by incomplete Cholesky IC(0).
+//! Deformation: 2D linear elasticity (`elastic`). Air flow: incompressible
+//! Navier–Stokes with a projection method (`fluid`).
 //! Everything is f64. The same code compiles natively and to wasm32.
 
 pub mod analytic;
@@ -13,6 +15,7 @@ pub mod bench;
 pub mod cases;
 pub mod elastic;
 pub mod ffi;
+pub mod fluid;
 pub mod grid;
 pub mod integrate;
 pub mod sparse;

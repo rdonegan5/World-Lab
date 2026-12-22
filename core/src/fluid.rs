@@ -1,0 +1,771 @@
+//! Incompressible Navier–Stokes on the cell grid:
+//! ∂u/∂t + ∇·(u u) = −∇p + ν∇²u, ∇·u = 0 (p is pressure / density).
+//!
+//! MAC staggering: u on vertical faces, v on horizontal faces, p in cells. Advection is
+//! conservative with MUSCL reconstruction (van Leer limiter: second order where the
+//! flow is smooth, no wiggles at fronts); diffusion is the 5-point Laplacian. Time:
+//! Heun (SSP-RK2) with a pressure projection at each stage; the pressure Poisson
+//! equation is solved with IC(0)-preconditioned CG, warm-started from the last pressure.
+//!
+//! Cells marked solid are obstacles (no-slip, staircase). Domain sides: wall, inflow
+//! (uniform normal speed), outflow (zero gradient, p = 0), moving wall (tangential
+//! speed) and slip (symmetry plane).
+
+use crate::sparse::{pcg, Csr, Ic0};
+
+pub const XM: usize = 0;
+pub const XP: usize = 1;
+pub const YM: usize = 2;
+pub const YP: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Wall,
+    /// Uniform speed into the domain.
+    Inflow(f64),
+    Outflow,
+    /// Wall sliding along itself: +x on bottom/top, +y on left/right.
+    Moving(f64),
+    Slip,
+}
+
+const ACTIVE: u8 = 0;
+const FIXED: u8 = 1;
+const OUT: u8 = 2;
+const HALF: u8 = 3; // fluid on one side, obstacle on the other: zero normal velocity on the face
+const BURIED: u8 = 4; // inside an obstacle: mirrored (no-slip) when a fluid face needs it
+
+pub struct Flow {
+    pub nx: usize,
+    pub ny: usize,
+    pub dx: f64,
+    pub dy: f64,
+    pub nu: f64,
+    pub solid: Vec<bool>,
+    pub side: [Side; 4],
+    /// u on vertical faces, index j·(nx+1)+i
+    pub u: Vec<f64>,
+    /// v on horizontal faces, index j·nx+i
+    pub v: Vec<f64>,
+    /// kinematic pressure in cells
+    pub p: Vec<f64>,
+    pub t: f64,
+    pub dt: f64,
+    pub steps: u64,
+    pub cg_iters: u64,
+    pub solves: u64,
+    pub max_div: f64,
+    /// max |Δu|/Δt of the last step: how far from steady
+    pub resid: f64,
+    /// Courant number used for the time step
+    pub cfl: f64,
+    uk: Vec<u8>,
+    vk: Vec<u8>,
+    ufix: Vec<f64>,
+    vfix: Vec<f64>,
+    row: Vec<usize>,
+    cells: Vec<usize>,
+    sys: Option<(Csr, Ic0)>,
+    comp: Vec<usize>,
+    comp_closed: Vec<bool>,
+}
+
+#[inline]
+fn vl(a: f64, b: f64) -> f64 {
+    if a * b <= 0.0 {
+        0.0
+    } else {
+        2.0 * a * b / (a + b)
+    }
+}
+/// Value on the face between q0 and q1, upwinded by the transport velocity w.
+#[inline]
+fn face(qm: f64, q0: f64, q1: f64, q2: f64, w: f64) -> f64 {
+    if w >= 0.0 {
+        q0 + 0.5 * vl(q0 - qm, q1 - q0)
+    } else {
+        q1 - 0.5 * vl(q1 - q0, q2 - q1)
+    }
+}
+
+impl Flow {
+    pub fn new(nx: usize, ny: usize, dx: f64, dy: f64) -> Flow {
+        let mut f = Flow {
+            nx,
+            ny,
+            dx,
+            dy,
+            nu: 1e-6,
+            solid: vec![false; nx * ny],
+            side: [Side::Wall; 4],
+            u: vec![0.0; (nx + 1) * ny],
+            v: vec![0.0; nx * (ny + 1)],
+            p: vec![0.0; nx * ny],
+            t: 0.0,
+            dt: 0.0,
+            steps: 0,
+            cg_iters: 0,
+            solves: 0,
+            max_div: 0.0,
+            resid: 0.0,
+            cfl: 0.8,
+            uk: vec![],
+            vk: vec![],
+            ufix: vec![],
+            vfix: vec![],
+            row: vec![],
+            cells: vec![],
+            sys: None,
+            comp: vec![],
+            comp_closed: vec![],
+        };
+        f.configure(vec![false; nx * ny], [Side::Wall; 4], 1e-6, false);
+        f
+    }
+
+    #[inline]
+    fn ui(&self, i: usize, j: usize) -> usize {
+        j * (self.nx + 1) + i
+    }
+    #[inline]
+    fn vi(&self, i: usize, j: usize) -> usize {
+        j * self.nx + i
+    }
+
+    /// Set obstacles, sides and viscosity. `keep` keeps the velocity and time.
+    pub fn configure(&mut self, solid: Vec<bool>, side: [Side; 4], nu: f64, keep: bool) {
+        let (nx, ny) = (self.nx, self.ny);
+        assert_eq!(solid.len(), nx * ny);
+        let mut uk = vec![ACTIVE; (nx + 1) * ny];
+        let mut ufix = vec![0.0; (nx + 1) * ny];
+        for j in 0..ny {
+            for i in 0..=nx {
+                let k = j * (nx + 1) + i;
+                let l = (i > 0).then(|| solid[j * nx + i - 1]);
+                let r = (i < nx).then(|| solid[j * nx + i]);
+                uk[k] = match (l, r) {
+                    (Some(a), Some(b)) => {
+                        if a && b {
+                            BURIED
+                        } else if a || b {
+                            HALF
+                        } else {
+                            ACTIVE
+                        }
+                    }
+                    (None, Some(true)) | (Some(true), None) => BURIED,
+                    (None, _) => match side[XM] {
+                        Side::Inflow(w) => {
+                            ufix[k] = w;
+                            FIXED
+                        }
+                        Side::Outflow => OUT,
+                        _ => FIXED,
+                    },
+                    (Some(_), None) => match side[XP] {
+                        Side::Inflow(w) => {
+                            ufix[k] = -w;
+                            FIXED
+                        }
+                        Side::Outflow => OUT,
+                        _ => FIXED,
+                    },
+                };
+            }
+        }
+        let mut vk = vec![ACTIVE; nx * (ny + 1)];
+        let mut vfix = vec![0.0; nx * (ny + 1)];
+        for j in 0..=ny {
+            for i in 0..nx {
+                let k = j * nx + i;
+                let b = (j > 0).then(|| solid[(j - 1) * nx + i]);
+                let t = (j < ny).then(|| solid[j * nx + i]);
+                vk[k] = match (b, t) {
+                    (Some(a), Some(c)) => {
+                        if a && c {
+                            BURIED
+                        } else if a || c {
+                            HALF
+                        } else {
+                            ACTIVE
+                        }
+                    }
+                    (None, Some(true)) | (Some(true), None) => BURIED,
+                    (None, _) => match side[YM] {
+                        Side::Inflow(w) => {
+                            vfix[k] = w;
+                            FIXED
+                        }
+                        Side::Outflow => OUT,
+                        _ => FIXED,
+                    },
+                    (Some(_), None) => match side[YP] {
+                        Side::Inflow(w) => {
+                            vfix[k] = -w;
+                            FIXED
+                        }
+                        Side::Outflow => OUT,
+                        _ => FIXED,
+                    },
+                };
+            }
+        }
+        if !keep {
+            self.u = vec![0.0; uk.len()];
+            self.v = vec![0.0; vk.len()];
+            self.p = vec![0.0; nx * ny];
+            self.t = 0.0;
+            self.steps = 0;
+            self.cg_iters = 0;
+            self.solves = 0;
+            self.resid = 0.0;
+            self.max_div = 0.0;
+        }
+        for k in 0..uk.len() {
+            if uk[k] != ACTIVE && uk[k] != OUT {
+                self.u[k] = ufix[k];
+            }
+        }
+        for k in 0..vk.len() {
+            if vk[k] != ACTIVE && vk[k] != OUT {
+                self.v[k] = vfix[k];
+            }
+        }
+        for c in 0..nx * ny {
+            if solid[c] {
+                self.p[c] = 0.0;
+            }
+        }
+        self.solid = solid;
+        self.side = side;
+        self.nu = nu.max(0.0);
+        self.uk = uk;
+        self.vk = vk;
+        self.ufix = ufix;
+        self.vfix = vfix;
+        self.build_pressure();
+    }
+
+    /// −∇² for the pressure on fluid cells: Neumann on walls/obstacles/inflow,
+    /// p = 0 on outflow faces. Closed regions (no outflow) get one cell pinned.
+    fn build_pressure(&mut self) {
+        let (nx, ny) = (self.nx, self.ny);
+        let n = nx * ny;
+        let mut row = vec![usize::MAX; n];
+        let mut cells = vec![];
+        for c in 0..n {
+            if !self.solid[c] {
+                row[c] = cells.len();
+                cells.push(c);
+            }
+        }
+        let fluid = |i: isize, j: isize| i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny && !self.solid[j as usize * nx + i as usize];
+        // connected regions of fluid
+        let mut comp = vec![usize::MAX; cells.len()];
+        let mut closed = vec![];
+        let mut first = vec![];
+        for r0 in 0..cells.len() {
+            if comp[r0] != usize::MAX {
+                continue;
+            }
+            let id = closed.len();
+            let mut open = false;
+            let mut stack = vec![r0];
+            comp[r0] = id;
+            while let Some(r) = stack.pop() {
+                let c = cells[r];
+                let (i, j) = ((c % nx) as isize, (c / nx) as isize);
+                if (i == 0 && self.uk[self.ui(0, j as usize)] == OUT)
+                    || (i as usize == nx - 1 && self.uk[self.ui(nx, j as usize)] == OUT)
+                    || (j == 0 && self.vk[self.vi(i as usize, 0)] == OUT)
+                    || (j as usize == ny - 1 && self.vk[self.vi(i as usize, ny)] == OUT)
+                {
+                    open = true;
+                }
+                for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    if fluid(i + di, j + dj) {
+                        let rr = row[((j + dj) as usize) * nx + (i + di) as usize];
+                        if comp[rr] == usize::MAX {
+                            comp[rr] = id;
+                            stack.push(rr);
+                        }
+                    }
+                }
+            }
+            closed.push(!open);
+            first.push(r0);
+        }
+        let (ax, ay) = (1.0 / (self.dx * self.dx), 1.0 / (self.dy * self.dy));
+        let mut rows = Vec::with_capacity(cells.len());
+        for (r, &c) in cells.iter().enumerate() {
+            let (i, j) = ((c % nx) as isize, (c / nx) as isize);
+            let mut e = vec![];
+            let mut d = 0.0;
+            for (di, dj, a) in [(-1, 0, ax), (1, 0, ax), (0, -1, ay), (0, 1, ay)] {
+                if fluid(i + di, j + dj) {
+                    d += a;
+                    e.push((row[((j + dj) as usize) * nx + (i + di) as usize], -a));
+                } else {
+                    let out = match (di, dj) {
+                        (-1, _) => i == 0 && self.uk[self.ui(0, j as usize)] == OUT,
+                        (1, _) => i as usize == nx - 1 && self.uk[self.ui(nx, j as usize)] == OUT,
+                        (_, -1) => j == 0 && self.vk[self.vi(i as usize, 0)] == OUT,
+                        _ => j as usize == ny - 1 && self.vk[self.vi(i as usize, ny)] == OUT,
+                    };
+                    if out {
+                        d += 2.0 * a;
+                    }
+                }
+            }
+            if closed[comp[r]] && first[comp[r]] == r {
+                d += ax;
+            }
+            e.push((r, d));
+            rows.push(e);
+        }
+        self.sys = if cells.is_empty() {
+            None
+        } else {
+            let a = Csr::from_rows(rows);
+            let ic = Ic0::new(&a);
+            Some((a, ic))
+        };
+        self.row = row;
+        self.cells = cells;
+        self.comp = comp;
+        self.comp_closed = closed;
+    }
+
+    /// u at face (i, j), with ghost values outside the domain and in obstacles.
+    /// `r` is the value at the face that asks (buried faces mirror it: no-slip).
+    fn ug(&self, u: &[f64], i: isize, j: isize, r: f64) -> f64 {
+        let (nx, ny) = (self.nx as isize, self.ny as isize);
+        if j < 0 || j >= ny {
+            let (s, jm) = if j < 0 { (YM, -1 - j) } else { (YP, 2 * ny - 1 - j) };
+            let inner = self.ug(u, i, jm.clamp(0, ny - 1), r);
+            return match self.side[s] {
+                Side::Moving(w) => 2.0 * w - inner,
+                Side::Slip | Side::Outflow => inner,
+                _ => -inner,
+            };
+        }
+        if i < 0 || i > nx {
+            let (s, b) = if i < 0 { (XM, 0) } else { (XP, nx) };
+            return match self.side[s] {
+                Side::Inflow(_) | Side::Outflow => u[self.ui(b as usize, j as usize)],
+                _ => -u[self.ui((2 * b - i).clamp(0, nx) as usize, j as usize)],
+            };
+        }
+        let k = self.ui(i as usize, j as usize);
+        if self.uk[k] == BURIED {
+            -r
+        } else {
+            u[k]
+        }
+    }
+    fn vg(&self, v: &[f64], i: isize, j: isize, r: f64) -> f64 {
+        let (nx, ny) = (self.nx as isize, self.ny as isize);
+        if i < 0 || i >= nx {
+            let (s, im) = if i < 0 { (XM, -1 - i) } else { (XP, 2 * nx - 1 - i) };
+            let inner = self.vg(v, im.clamp(0, nx - 1), j, r);
+            return match self.side[s] {
+                Side::Moving(w) => 2.0 * w - inner,
+                Side::Slip | Side::Outflow => inner,
+                _ => -inner,
+            };
+        }
+        if j < 0 || j > ny {
+            let (s, b) = if j < 0 { (YM, 0) } else { (YP, ny) };
+            return match self.side[s] {
+                Side::Inflow(_) | Side::Outflow => v[self.vi(i as usize, b as usize)],
+                _ => -v[self.vi(i as usize, (2 * b - j).clamp(0, ny) as usize)],
+            };
+        }
+        let k = self.vi(i as usize, j as usize);
+        if self.vk[k] == BURIED {
+            -r
+        } else {
+            v[k]
+        }
+    }
+
+    /// Right-hand side −∇·(u u) + ν∇²u on the active faces (zero elsewhere).
+    fn rhs(&self, u: &[f64], v: &[f64], fu: &mut [f64], fv: &mut [f64]) {
+        let (nx, ny, dx, dy, nu) = (self.nx, self.ny, self.dx, self.dy, self.nu);
+        let (ax, ay) = (1.0 / (dx * dx), 1.0 / (dy * dy));
+        fu.iter_mut().for_each(|x| *x = 0.0);
+        fv.iter_mut().for_each(|x| *x = 0.0);
+        for j in 0..ny {
+            for i in 1..nx {
+                let k = self.ui(i, j);
+                if self.uk[k] != ACTIVE {
+                    continue;
+                }
+                let (ii, jj, c) = (i as isize, j as isize, u[k]);
+                let g = |a: isize, b: isize| self.ug(u, a, b, c);
+                let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
+                let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
+                let ue = 0.5 * (c + e1);
+                let uw = 0.5 * (w1 + c);
+                let vn = 0.5 * (v[self.vi(i - 1, j + 1)] + v[self.vi(i, j + 1)]);
+                let vs = 0.5 * (v[self.vi(i - 1, j)] + v[self.vi(i, j)]);
+                let adv = (ue * face(w1, c, e1, e2, ue) - uw * face(w2, w1, c, e1, uw)) / dx
+                    + (vn * face(s1, c, n1, n2, vn) - vs * face(s2, s1, c, n1, vs)) / dy;
+                fu[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay);
+            }
+        }
+        for j in 1..ny {
+            for i in 0..nx {
+                let k = self.vi(i, j);
+                if self.vk[k] != ACTIVE {
+                    continue;
+                }
+                let (ii, jj, c) = (i as isize, j as isize, v[k]);
+                let g = |a: isize, b: isize| self.vg(v, a, b, c);
+                let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
+                let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
+                let vn = 0.5 * (c + n1);
+                let vs = 0.5 * (s1 + c);
+                let ue = 0.5 * (u[self.ui(i + 1, j - 1)] + u[self.ui(i + 1, j)]);
+                let uw = 0.5 * (u[self.ui(i, j - 1)] + u[self.ui(i, j)]);
+                let adv = (vn * face(s1, c, n1, n2, vn) - vs * face(s2, s1, c, n1, vs)) / dy
+                    + (ue * face(w1, c, e1, e2, ue) - uw * face(w2, w1, c, e1, uw)) / dx;
+                fv[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay);
+            }
+        }
+    }
+
+    /// Make (u, v) divergence-free: solve −∇²p = −∇·u*/s, then u = u* − s∇p.
+    fn project(&mut self, u: &mut [f64], v: &mut [f64], s: f64) {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
+        // outflow faces: zero normal gradient before the correction
+        for j in 0..ny {
+            for (b, inner) in [(0, 1), (nx, nx - 1)] {
+                let (k, ki) = (self.ui(b, j), self.ui(inner, j));
+                if self.uk[k] == OUT && self.uk[ki] == ACTIVE {
+                    u[k] = u[ki];
+                }
+            }
+        }
+        for i in 0..nx {
+            for (b, inner) in [(0, 1), (ny, ny - 1)] {
+                let (k, ki) = (self.vi(i, b), self.vi(i, inner));
+                if self.vk[k] == OUT && self.vk[ki] == ACTIVE {
+                    v[k] = v[ki];
+                }
+            }
+        }
+        let Some((a, ic)) = &self.sys else { return };
+        let m = self.cells.len();
+        let mut b = vec![0.0; m];
+        for (r, &c) in self.cells.iter().enumerate() {
+            let (i, j) = (c % nx, c / nx);
+            let div = (u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy;
+            b[r] = -div / s;
+        }
+        // closed regions: the right-hand side must sum to zero
+        let nc = self.comp_closed.len();
+        let (mut sum, mut cnt) = (vec![0.0; nc], vec![0usize; nc]);
+        for r in 0..m {
+            if self.comp_closed[self.comp[r]] {
+                sum[self.comp[r]] += b[r];
+                cnt[self.comp[r]] += 1;
+            }
+        }
+        for r in 0..m {
+            let k = self.comp[r];
+            if self.comp_closed[k] {
+                b[r] -= sum[k] / cnt[k] as f64;
+            }
+        }
+        let mut x: Vec<f64> = self.cells.iter().map(|&c| self.p[c]).collect();
+        let (it, _) = pcg(a, ic, &b, &mut x, 1e-9, 4 * m + 100);
+        self.cg_iters += it as u64;
+        self.solves += 1;
+        for (r, &c) in self.cells.iter().enumerate() {
+            self.p[c] = x[r];
+        }
+        let p = &self.p;
+        for j in 0..ny {
+            for i in 0..=nx {
+                let k = self.ui(i, j);
+                match self.uk[k] {
+                    ACTIVE => u[k] -= s * (p[j * nx + i] - p[j * nx + i - 1]) / dx,
+                    OUT if i == 0 => u[k] -= s * 2.0 * p[j * nx] / dx,
+                    OUT => u[k] += s * 2.0 * p[j * nx + nx - 1] / dx,
+                    _ => {}
+                }
+            }
+        }
+        for j in 0..=ny {
+            for i in 0..nx {
+                let k = self.vi(i, j);
+                match self.vk[k] {
+                    ACTIVE => v[k] -= s * (p[j * nx + i] - p[(j - 1) * nx + i]) / dy,
+                    OUT if j == 0 => v[k] -= s * 2.0 * p[i] / dy,
+                    OUT => v[k] += s * 2.0 * p[(ny - 1) * nx + i] / dy,
+                    _ => {}
+                }
+            }
+        }
+        let mut md = 0.0f64;
+        for &c in &self.cells {
+            let (i, j) = (c % nx, c / nx);
+            md = md.max(((u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy).abs());
+        }
+        self.max_div = md;
+    }
+
+    pub fn max_speed(&self) -> f64 {
+        let mut m = self.u.iter().chain(self.v.iter()).fold(0.0f64, |m, x| m.max(x.abs()));
+        for s in self.side {
+            if let Side::Inflow(w) | Side::Moving(w) = s {
+                m = m.max(w.abs());
+            }
+        }
+        m
+    }
+
+    /// Largest stable step: advection (Courant number `cfl`) and explicit diffusion combined.
+    pub fn stable_dt(&self) -> f64 {
+        let um = self.max_speed();
+        let ic = um / self.dx + um / self.dy; // 1/dt from advection, per unit Courant number
+        let iv = self.nu * (1.0 / (self.dx * self.dx) + 1.0 / (self.dy * self.dy)) / 0.4;
+        let inv = ic / self.cfl + iv;
+        if inv > 0.0 {
+            1.0 / inv
+        } else {
+            1.0
+        }
+    }
+
+    /// One Heun step of size dt.
+    pub fn step(&mut self, dt: f64) {
+        let (u0, v0) = (self.u.clone(), self.v.clone());
+        let mut fu = vec![0.0; u0.len()];
+        let mut fv = vec![0.0; v0.len()];
+        self.rhs(&u0, &v0, &mut fu, &mut fv);
+        let mut u1: Vec<f64> = u0.iter().zip(&fu).map(|(a, f)| a + dt * f).collect();
+        let mut v1: Vec<f64> = v0.iter().zip(&fv).map(|(a, f)| a + dt * f).collect();
+        self.project(&mut u1, &mut v1, dt);
+        self.rhs(&u1, &v1, &mut fu, &mut fv);
+        let mut u2: Vec<f64> = (0..u0.len()).map(|k| 0.5 * (u0[k] + u1[k] + dt * fu[k])).collect();
+        let mut v2: Vec<f64> = (0..v0.len()).map(|k| 0.5 * (v0[k] + v1[k] + dt * fv[k])).collect();
+        self.project(&mut u2, &mut v2, 0.5 * dt);
+        let mut r = 0.0f64;
+        for k in 0..u2.len() {
+            r = r.max((u2[k] - u0[k]).abs());
+        }
+        for k in 0..v2.len() {
+            r = r.max((v2[k] - v0[k]).abs());
+        }
+        self.resid = r / dt;
+        self.u = u2;
+        self.v = v2;
+        self.t += dt;
+        self.dt = dt;
+        self.steps += 1;
+    }
+
+    /// Advance to t_end in stable steps. 1 = reached, 2 = step budget used, 0 = blew up.
+    pub fn advance_to(&mut self, t_end: f64, max_steps: u32) -> u32 {
+        let mut n = 0;
+        while self.t < t_end * (1.0 - 1e-13) {
+            if n >= max_steps {
+                return 2;
+            }
+            let mut dt = self.stable_dt();
+            let room = t_end - self.t;
+            if dt >= room {
+                dt = room;
+            } else if dt > 0.5 * room {
+                dt = 0.5 * room;
+            }
+            self.step(dt);
+            n += 1;
+            if !self.resid.is_finite() {
+                return 0;
+            }
+        }
+        1
+    }
+
+    /// Run until max |Δu/Δt| < tol (or t_max). Returns the time reached.
+    pub fn run_to_steady(&mut self, tol: f64, t_max: f64) -> f64 {
+        while self.t < t_max {
+            let dt = self.stable_dt();
+            self.step(dt);
+            if self.steps > 20 && self.resid < tol {
+                break;
+            }
+            if !self.resid.is_finite() {
+                break;
+            }
+        }
+        self.t
+    }
+
+    /// Volume flux through the domain sides per metre of depth: (in, out), both ≥ 0.
+    pub fn side_flux(&self) -> (f64, f64) {
+        let (nx, ny) = (self.nx, self.ny);
+        let (mut qi, mut qo) = (0.0, 0.0);
+        let mut add = |q: f64| if q >= 0.0 { qi += q } else { qo -= q };
+        for j in 0..ny {
+            add(self.u[self.ui(0, j)] * self.dy);
+            add(-self.u[self.ui(nx, j)] * self.dy);
+        }
+        for i in 0..nx {
+            add(self.v[self.vi(i, 0)] * self.dx);
+            add(-self.v[self.vi(i, ny)] * self.dx);
+        }
+        (qi, qo)
+    }
+
+    /// u at a vertical face, read from the solution (for profiles).
+    pub fn u_face(&self, i: usize, j: usize) -> f64 {
+        self.u[self.ui(i, j)]
+    }
+    pub fn v_face(&self, i: usize, j: usize) -> f64 {
+        self.v[self.vi(i, j)]
+    }
+
+    /// Cell fields: 0 u, 1 v (cell centre), 2 kinematic pressure, 3 vorticity, 4 speed.
+    /// NaN in obstacles.
+    pub fn field(&self, what: u32, out: &mut [f64]) {
+        let (nx, ny) = (self.nx, self.ny);
+        for j in 0..ny {
+            for i in 0..nx {
+                let c = j * nx + i;
+                if self.solid[c] {
+                    out[c] = f64::NAN;
+                    continue;
+                }
+                let uc = 0.5 * (self.u[self.ui(i, j)] + self.u[self.ui(i + 1, j)]);
+                let vc = 0.5 * (self.v[self.vi(i, j)] + self.v[self.vi(i, j + 1)]);
+                out[c] = match what {
+                    0 => uc,
+                    1 => vc,
+                    2 => self.p[c],
+                    3 => {
+                        let mut w = 0.0;
+                        for (ci, cj) in [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)] {
+                            w += self.corner_vorticity(ci as isize, cj as isize);
+                        }
+                        0.25 * w
+                    }
+                    _ => uc.hypot(vc),
+                };
+            }
+        }
+    }
+
+    fn corner_vorticity(&self, i: isize, j: isize) -> f64 {
+        let (u, v) = (&self.u, &self.v);
+        let a = self.vg(v, i - 1, j, 0.0);
+        let b = self.vg(v, i, j, a);
+        let a = self.vg(v, i - 1, j, b);
+        let c = self.ug(u, i, j - 1, 0.0);
+        let d = self.ug(u, i, j, c);
+        let c = self.ug(u, i, j - 1, d);
+        (b - a) / self.dx - (d - c) / self.dy
+    }
+}
+
+/// Ghia, Ghia & Shin (1982), lid-driven cavity at Re = 100: u along the vertical
+/// centreline (y, u/U) and v along the horizontal centreline (x, v/U).
+pub const GHIA_RE100_U: [(f64, f64); 17] = [
+    (1.0000, 1.00000),
+    (0.9766, 0.84123),
+    (0.9688, 0.78871),
+    (0.9609, 0.73722),
+    (0.9531, 0.68717),
+    (0.8516, 0.23151),
+    (0.7344, 0.00332),
+    (0.6172, -0.13641),
+    (0.5000, -0.20581),
+    (0.4531, -0.21090),
+    (0.2813, -0.15662),
+    (0.1719, -0.10150),
+    (0.1016, -0.06434),
+    (0.0703, -0.04775),
+    (0.0625, -0.04192),
+    (0.0547, -0.03717),
+    (0.0000, 0.00000),
+];
+pub const GHIA_RE100_V: [(f64, f64); 17] = [
+    (1.0000, 0.00000),
+    (0.9688, -0.05906),
+    (0.9609, -0.07391),
+    (0.9531, -0.08864),
+    (0.9453, -0.10313),
+    (0.9063, -0.16914),
+    (0.8594, -0.22445),
+    (0.8047, -0.24533),
+    (0.5000, 0.05454),
+    (0.2344, 0.17527),
+    (0.2266, 0.17507),
+    (0.1563, 0.16077),
+    (0.0938, 0.12317),
+    (0.0781, 0.10890),
+    (0.0703, 0.10091),
+    (0.0625, 0.09233),
+    (0.0000, 0.00000),
+];
+
+/// Strouhal number of the laminar cylinder wake, Williamson & Brown (1998) fit,
+/// unconfined cylinder, roughly 50 < Re < 180.
+pub fn strouhal_cylinder(re: f64) -> f64 {
+    0.2731 - 1.1129 / re.sqrt() + 0.4821 / re
+}
+
+/// Centreline profiles of a square cavity solution (unit lid speed scaling):
+/// u(y) at x = W/2 and v(x) at y = H/2, linearly interpolated, normalised by `lid`.
+pub fn cavity_profiles(f: &Flow, lid: f64) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    let (nx, ny) = (f.nx, f.ny);
+    let (w, h) = (nx as f64 * f.dx, ny as f64 * f.dy);
+    // u along x = W/2: u faces at x = i dx; average the two nearest columns if nx is odd
+    let col = |j: usize| {
+        if nx % 2 == 0 {
+            f.u_face(nx / 2, j)
+        } else {
+            0.5 * (f.u_face(nx / 2, j) + f.u_face(nx / 2 + 1, j))
+        }
+    };
+    let mut up = vec![(0.0, 0.0)];
+    for j in 0..ny {
+        up.push(((j as f64 + 0.5) * f.dy / h, col(j) / lid));
+    }
+    up.push((1.0, 1.0));
+    let row = |i: usize| {
+        if ny % 2 == 0 {
+            f.v_face(i, ny / 2)
+        } else {
+            0.5 * (f.v_face(i, ny / 2) + f.v_face(i, ny / 2 + 1))
+        }
+    };
+    let mut vp = vec![(0.0, 0.0)];
+    for i in 0..nx {
+        vp.push(((i as f64 + 0.5) * f.dx / w, row(i) / lid));
+    }
+    vp.push((1.0, 0.0));
+    (up, vp)
+}
+
+/// Linear interpolation in a sorted (x, y) table.
+pub fn interp(tab: &[(f64, f64)], x: f64) -> f64 {
+    for k in 1..tab.len() {
+        if x <= tab[k].0 {
+            let (a, b) = (tab[k - 1], tab[k]);
+            return a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0);
+        }
+    }
+    tab[tab.len() - 1].1
+}
+
+/// Max deviation from Ghia's Re = 100 data: (u on the vertical centreline, v on the horizontal).
+pub fn ghia_error(f: &Flow, lid: f64) -> (f64, f64) {
+    let (up, vp) = cavity_profiles(f, lid);
+    let eu = GHIA_RE100_U.iter().map(|&(y, g)| (interp(&up, y) - g).abs()).fold(0.0, f64::max);
+    let ev = GHIA_RE100_V.iter().map(|&(x, g)| (interp(&vp, x) - g).abs()).fold(0.0, f64::max);
+    (eu, ev)
+}
