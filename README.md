@@ -75,7 +75,17 @@ URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantileve
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
 `&view=mat`, `&examples=1`. "Copy link" stores the whole setup in the `#s=` hash.
 
-Run locally: `sh build.sh` then `node tools/serve.mjs 8080` and open http://127.0.0.1:8080/.
+## Start it on your PC
+
+Double-click **`Start WorldSim.bat`**. It serves `docs/` on http://127.0.0.1:5179/ and
+opens WorldSim in its own Edge (or Chrome) app window. Keep the small console
+window open while you use it; closing it stops WorldSim. Starting it again while it
+runs just opens another window. It needs Node.js 18+. If `docs/worldsim_core.wasm`
+is missing it builds it with Rust; without Node it opens the online version.
+For desktop and Start-menu icons, run once:
+`powershell -ExecutionPolicy Bypass -File tools\shortcut.ps1`.
+
+By hand: `sh build.sh` then `node tools/serve.mjs 8080 [--open]` and open http://127.0.0.1:8080/.
 Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 
 ## Tests
