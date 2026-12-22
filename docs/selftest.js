@@ -68,12 +68,48 @@
       check(`${name}: error vs exact < ${tolK} K`, s2.err && s2.err.valid && s2.err.max < tolK, s2.err && s2.err.max);
     }
     // 12. editing a validated case switches the comparison off
-    WS.preset('plate'); S.shapes[0].edges[0] = { t: 3, a: 10, b: 20 }; WS.apply(true);
+    WS.preset('plate'); S.shapes[0].edges[0] = { t: 3, a: 10, b: 20, m: { t: 0, a: 0, b: 0 } }; WS.apply(true);
     check('edited plate is no longer a known case', !WS.state().caseInfo);
     // 13. convergence study in the browser
     WS.preset('wall'); S.N = 40; WS.apply(false); WS.advanceTo(30); await WS.runStudy();
     const rows = WS.state().study.rows, p = Math.log2(rows[1].max / rows[2].max);
     check('convergence study order ≈ 2', Math.abs(p - 2) < 0.15, p.toFixed(3));
+    // 14. guide: an empty canvas asks for a shape; a fresh rectangle asks for edges
+    WS.preset('blank'); await tick();
+    check('guide asks for a shape first', WS.state().guide.next.step === 'shape' && $('empty').style.display !== 'none');
+    // 15. deformation: draw a bar, paint supports and a load with the brush, solve
+    WS.setPhysics('solid'); WS.setTool('rect'); drag(0, 0.04, 0.1, 0.06); await tick();
+    check('deformation tab active', document.body.className === 'solid' && S.physics === 'solid');
+    WS.armBrush(1); click(0, 0.05); await tick();
+    check('brush paints a fixed support', S.shapes[0].edges[3].m.t === 1, JSON.stringify(S.shapes[0].edges.map(e => e.m.t)));
+    WS.armBrush(4); S.brush.a = 0; S.brush.b = -500; click(0.1, 0.05); WS.armBrush(null); await tick();
+    const so = WS.state().solid;
+    check('end load painted and solved', S.shapes[0].edges[1].m.t === 4 && so && so.info.ok === 1, so && JSON.stringify(so.info));
+    check('reactions balance the load', so && Math.abs(so.info.ry + so.info.fy) < 1e-6 * Math.abs(so.info.fy) && Math.abs(so.info.fy + 500) < 1e-6, so && `${so.info.ry} vs ${so.info.fy}`);
+    check('status shows equilibrium', /reactions/.test($('status').textContent));
+    // 16. validated deformation examples
+    WS.preset('tension'); let s3 = WS.state().solid;
+    check('tension: exact patch test', s3.case && s3.case.kind === 'patch' && s3.err.main < 1e-8, s3.err && s3.err.main);
+    S.solid.thermal = 'uniform'; S.solid.dT = 50; S.solid.plane = 'strain'; WS.apply(true); s3 = WS.state().solid;
+    check('tension + heating, plane strain: still exact', s3.case && s3.case.kind === 'patch' && s3.err.main < 1e-8, s3.err && s3.err.main);
+    WS.preset('bending'); s3 = WS.state().solid;
+    check('pure bending: σx within 1% of M·y/I', s3.case && s3.case.kind === 'bending' && s3.err.main < 0.01, s3.err && s3.err.main);
+    await WS.runStudy();
+    const br = WS.state().study.rows, pb = Math.log2(br[1].max / br[2].max);
+    check('pure bending converges at order ≈ 2', pb > 1.7 && pb < 2.3, pb.toFixed(3));
+    WS.preset('cantilever'); s3 = WS.state().solid;
+    check('cantilever within 2% of beam theory', s3.case && s3.case.kind === 'cantilever' && s3.err.main < 0.02, s3.err && s3.err.main);
+    WS.preset('bimetal'); s3 = WS.state().solid;
+    check('bimetal strip: free body solves and bends', s3.info.ok === 1 && s3.info.freeBody && s3.vmax > 1e6, s3.vmax);
+    WS.preset('bracket'); s3 = WS.state().solid;
+    check('L-bracket solves', s3.info.ok === 1 && !s3.case, s3.vmax);
+    // 17. thermal stress from the heat result
+    WS.preset('insert'); WS.advanceTo(2000); WS.setPhysics('solid'); s3 = WS.state().solid;
+    check('thermal stress from the heat field', S.solid.thermal === 'heat' && s3.info.ok === 1 && s3.vmax > 1e6, s3.vmax);
+    // 18. share link keeps physics and mechanical conditions
+    WS.preset('cantilever'); WS.saveHash(); const link2 = location.hash;
+    WS.preset('plate'); history.replaceState(null, '', link2); WS.loadHash(); await tick();
+    check('share link restores deformation setup', S.physics === 'solid' && S.shapes[0].edges[1].m.t === 4 && S.shapes[0].edges[1].m.b === -1000);
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);

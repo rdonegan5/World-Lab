@@ -106,6 +106,125 @@ pub extern "C" fn ws_wall_theta(xi: f64, bi: f64, fo: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
+// Solid mechanics (static). One call solves; the result lives behind a handle.
+// ---------------------------------------------------------------------------
+
+use crate::elastic::{self, MBc, SolidInput, SolidResult};
+
+/// Solve a static elasticity problem. Per-cell arrays (n = nx*ny): inside 0/1, E (Pa),
+/// ν, ρ (kg/m³), α (1/K), ΔT (K). Per-face arrays (4n, faces -x,+x,-y,+y): type
+/// 0 free, 1 fixed, 2 roller, 3 traction (a = tx, b = ty, Pa). flags: bit0 plane strain,
+/// bit1 free body (pin rigid-body motion). Returns a handle for the result.
+///
+/// # Safety
+/// Pointers must reference arrays of the sizes above.
+#[no_mangle]
+pub unsafe extern "C" fn ws_solid_solve(
+    nx: u32,
+    ny: u32,
+    dx: f64,
+    dy: f64,
+    inside: *const f64,
+    e: *const f64,
+    nu: *const f64,
+    rho: *const f64,
+    alpha: *const f64,
+    dtemp: *const f64,
+    bct: *const f64,
+    bca: *const f64,
+    bcb: *const f64,
+    gx: f64,
+    gy: f64,
+    flags: u32,
+) -> *mut SolidResult {
+    let (nx, ny) = (nx as usize, ny as usize);
+    let n = nx * ny;
+    let mut s = SolidInput::new(nx, ny, dx, dy);
+    let (ins, ee, nn, rr, aa, dt) = (sl(inside, n), sl(e, n), sl(nu, n), sl(rho, n), sl(alpha, n), sl(dtemp, n));
+    let (bt, ba, bb) = (sl(bct, 4 * n), sl(bca, 4 * n), sl(bcb, 4 * n));
+    for c in 0..n {
+        s.inside[c] = ins[c] > 0.5;
+        s.e[c] = ee[c].max(1.0);
+        s.nu[c] = nn[c].clamp(0.0, 0.49);
+        s.rho[c] = rr[c];
+        s.alpha[c] = aa[c];
+        s.dtemp[c] = if dt[c].is_finite() { dt[c] } else { 0.0 };
+        for d in 0..4 {
+            let i = 4 * c + d;
+            s.bc[c][d] = match bt[i] as i32 {
+                1 => MBc::Fixed,
+                2 => MBc::Roller,
+                3 => MBc::Traction(ba[i], bb[i]),
+                _ => MBc::Free,
+            };
+        }
+    }
+    s.g = (gx, gy);
+    s.plane_strain = flags & 1 != 0;
+    s.free_body = flags & 2 != 0;
+    Box::into_raw(Box::new(elastic::solve(&s)))
+}
+
+/// # Safety
+/// `h` must come from `ws_solid_solve`.
+#[no_mangle]
+pub unsafe extern "C" fn ws_solid_free(h: *mut SolidResult) {
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
+}
+
+/// Node displacements, 2 per grid node ((nx+1)(ny+1)), NaN off the body.
+///
+/// # Safety
+/// `out` must hold 2*(nx+1)*(ny+1) f64.
+#[no_mangle]
+pub unsafe extern "C" fn ws_solid_disp(h: *mut SolidResult, out: *mut f64) {
+    let r = &*h;
+    let o = std::slice::from_raw_parts_mut(out, 2 * r.disp.len());
+    for (k, d) in r.disp.iter().enumerate() {
+        o[2 * k] = d[0];
+        o[2 * k + 1] = d[1];
+    }
+}
+
+/// Cell stresses, 4 per cell: σx, σy, τxy, von Mises (Pa), NaN outside.
+///
+/// # Safety
+/// `out` must hold 4*nx*ny f64.
+#[no_mangle]
+pub unsafe extern "C" fn ws_solid_stress(h: *mut SolidResult, out: *mut f64) {
+    let r = &*h;
+    let o = std::slice::from_raw_parts_mut(out, 4 * r.stress.len());
+    for (k, s) in r.stress.iter().enumerate() {
+        o[4 * k..4 * k + 4].copy_from_slice(s);
+    }
+}
+
+/// 0 ok (1/0), 1 CG iterations, 2 relative residual, 3/4 reaction Fx/Fy (N/m),
+/// 5/6 applied Fx/Fy, 7 strain energy (J/m), 8 DOFs, 9 constrained DOFs.
+///
+/// # Safety
+/// `h` must come from `ws_solid_solve`.
+#[no_mangle]
+pub unsafe extern "C" fn ws_solid_get(h: *mut SolidResult, what: u32) -> f64 {
+    let r = &*h;
+    match what {
+        0 => r.ok as u32 as f64,
+        1 => r.cg_iters as f64,
+        2 => r.rel_res,
+        3 => r.reaction.0,
+        4 => r.reaction.1,
+        5 => r.applied.0,
+        6 => r.applied.1,
+        7 => r.energy,
+        8 => r.ndof as f64,
+        9 => r.constrained as f64,
+        _ => f64::NAN,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Live simulation API used by the web page.
 // ---------------------------------------------------------------------------
 

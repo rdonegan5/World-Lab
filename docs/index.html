@@ -3,40 +3,67 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WorldSim · Heat</title>
-<meta name="description" content="Draw a shape, pick materials and boundary conditions, and watch heat spread, with the error against the exact solution shown live.">
+<title>WorldSim</title>
+<meta name="description" content="Draw a part, choose materials and edge conditions, and simulate heat flow and deformation, with the error against exact solutions shown live.">
 <style>
 :root {
   color-scheme: dark;
-  --page: #0b0b0b; --surface: #191919; --surface-2: #222; --ink: #efefef; --ink-2: #9c9c9c;
+  --page: #0b0b0b; --surface: #191919; --surface-2: #222; --surface-3: #2a2a2a; --ink: #efefef; --ink-2: #9c9c9c;
   --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --accent: #338ced;
+  --heat: #e76624; --solid: #9887ef; --air: #00a888;
   --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); }
-header { display: flex; align-items: baseline; gap: 14px; padding: 10px 16px; border-bottom: 1px solid var(--ring); flex-wrap: wrap; }
-header h1 { font-size: 18px; margin: 0; }
-header .sub { color: var(--ink-2); }
+header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-bottom: 1px solid var(--ring); flex-wrap: wrap; }
+header h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
+.tabs { display: flex; gap: 4px; background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 3px; }
+.tabs button { border: 0; background: transparent; padding: 6px 14px; border-radius: 8px; display: flex; align-items: center; gap: 8px; }
+.tabs button .dot { width: 9px; height: 9px; border-radius: 50%; }
+.tabs button.on { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--axis); }
+.tabs button:disabled { opacity: .45; cursor: default; }
+.tabs small { color: var(--ink-2); }
 header .right { margin-left: auto; display: flex; gap: 8px; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 12px; padding: 12px; height: calc(100vh - 50px); }
-@media (max-width: 1000px) { main { grid-template-columns: 1fr; height: auto; } #stageWrap { height: 70vh; } }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 12px; padding: 12px; height: calc(100vh - 54px); }
+@media (max-width: 1050px) { main { grid-template-columns: 1fr; height: auto; } #stageWrap { height: 70vh; } }
 .panel { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; }
 #left { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; }
+/* guide */
+#guide { display: flex; align-items: stretch; gap: 0; padding: 0; overflow: hidden; }
+#steps { display: flex; }
+#steps button { border: 0; border-right: 1px solid var(--ring); border-radius: 0; background: transparent; padding: 8px 12px; display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
+#steps button .n { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; border: 1px solid var(--axis); }
+#steps button.done { color: var(--ink); }
+#steps button.done .n { background: var(--good); border-color: var(--good); color: #fff; }
+#steps button.cur { color: var(--ink); background: var(--surface-3); }
+#steps button.cur .n { border-color: var(--accent); color: var(--accent); }
+#next { flex: 1; display: flex; align-items: center; gap: 10px; padding: 6px 12px; min-width: 260px; }
+#next .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); font-weight: 700; }
+#next .txt { flex: 1; }
+/* brush */
+#brush .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 16px; padding: 3px 10px; }
+#brush .chip i { width: 14px; height: 4px; border-radius: 2px; display: inline-block; }
+#brush .chip.on { background: var(--surface-3); border-color: var(--ink); }
+#brushParams input { width: 80px; }
 #stageWrap { position: relative; flex: 1; min-height: 300px; }
 #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; border-radius: 8px; touch-action: none; }
-#hover { position: absolute; pointer-events: none; background: rgba(11,11,11,0.85); border: 1px solid var(--ring); padding: 4px 8px; border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; }
-#legendBar { position: absolute; right: 10px; top: 10px; width: 18px; bottom: 40px; pointer-events: none; }
+#stage.brush { cursor: cell; }
+#hover { position: absolute; pointer-events: none; background: rgba(11,11,11,0.88); border: 1px solid var(--ring); padding: 4px 8px; border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; }
+#legendBar { position: absolute; right: 10px; top: 28px; width: 18px; bottom: 40px; pointer-events: none; }
 #hint { position: absolute; left: 10px; bottom: 4px; color: var(--ink-2); font-size: 12px; pointer-events: none; }
+#empty { position: absolute; inset: 0; display: none; place-items: center; pointer-events: none; }
+#empty .card { pointer-events: auto; background: rgba(25,25,25,.94); border: 1px solid var(--ring); border-radius: 12px; padding: 20px 24px; max-width: 420px; text-align: center; }
+#empty h3 { margin: 0 0 6px; }
 aside { overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
 aside section { padding: 10px 12px; }
-aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); margin: 0 0 8px; font-weight: 600; }
+aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-2); margin: 0 0 8px; font-weight: 600; }
 button, select, input { font: inherit; color: var(--ink); background: var(--surface-2); border: 1px solid var(--axis); border-radius: 6px; padding: 4px 8px; }
 button { cursor: pointer; }
-button:hover { border-color: var(--ink-2); }
+button:hover:not(:disabled) { border-color: var(--ink-2); }
 button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 70px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 70px; font-weight: 600; }
 input[type=number] { width: 84px; }
 input[type=range] { padding: 0; }
 label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
@@ -52,6 +79,7 @@ th:first-child, td:first-child { text-align: left; }
 th { color: var(--ink-2); font-weight: 500; }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; font-size: 12px; border: 1px solid var(--ring); }
 .badge.ok::before { content: "✓"; color: var(--good); }
+.badge.ref::before { content: "≈"; color: var(--warn); font-weight: 700; }
 .badge.warn::before { content: "!"; color: var(--warn); font-weight: 700; }
 .big { font-size: 20px; font-variant-numeric: tabular-nums; }
 details { border-top: 1px solid var(--grid); padding: 6px 0; }
@@ -62,61 +90,84 @@ details p, details li { color: #cfcfcf; }
 .probe-row .dot { width: 10px; height: 10px; border-radius: 50%; }
 kbd { border: 1px solid var(--axis); border-radius: 4px; padding: 0 4px; font-size: 11px; }
 code { font-size: 12px; }
+.only-heat, .only-solid { display: none; }
+body.heat .only-heat, body.solid .only-solid { display: revert; }
+body.heat .bar.only-heat, body.solid .bar.only-solid { display: flex; }
+/* examples */
+dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--ring); border-radius: 12px; padding: 16px; max-width: 920px; width: 92vw; }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+#exGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 10px; }
+.ex { text-align: left; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); display: flex; flex-direction: column; gap: 4px; }
+.ex b { font-size: 14px; }
+.ex .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag { font-size: 11px; padding: 0 7px; border-radius: 8px; border: 1px solid var(--axis); color: var(--ink-2); }
+.tag.heat { border-color: var(--heat); color: var(--heat); }
+.tag.solid { border-color: var(--solid); color: var(--solid); }
 </style>
 </head>
-<body>
+<body class="heat">
 <header>
-  <h1>WorldSim · Heat</h1>
-  <span class="sub">Draw a shape, set materials and edges, watch heat spread. Every validated case shows its error against the exact solution.</span>
+  <h1>WorldSim</h1>
+  <div class="tabs" id="physTabs">
+    <button data-phys="heat" class="on" title="Heat conduction: temperatures over time"><span class="dot" style="background:var(--heat)"></span>Heat</button>
+    <button data-phys="solid" title="Deformation: stresses and displacements under loads"><span class="dot" style="background:var(--solid)"></span>Deformation</button>
+    <button disabled title="Incompressible air flow around shapes: coming next"><span class="dot" style="background:var(--air)"></span>Air flow <small>next</small></button>
+  </div>
   <span class="right">
-    <button id="shareBtn" title="Copy a link that reopens this exact setup">Copy link to setup</button>
+    <button id="exBtn" class="primary">Examples</button>
+    <button id="shareBtn" title="Copy a link that reopens this exact setup">Copy link</button>
   </span>
 </header>
 <main>
   <div id="left">
+    <div class="panel" id="guide">
+      <div id="steps">
+        <button data-step="shape"><span class="n">1</span>Shape</button>
+        <button data-step="material"><span class="n">2</span>Material</button>
+        <button data-step="edges"><span class="n">3</span>Edges</button>
+        <button data-step="run"><span class="n">4</span><span id="runStepName">Run</span></button>
+        <button data-step="check"><span class="n">5</span>Check</button>
+      </div>
+      <div id="next"><span class="lbl">Next</span><span class="txt" id="nextTxt"></span><span id="nextAct"></span></div>
+    </div>
     <div class="panel bar" id="toolbar">
-      <select id="preset" title="Load a ready-made setup">
-        <option value="">Load a setup…</option>
-        <optgroup label="Validated (exact solution known)">
-          <option value="plate">Copper plate, edges held at 0 °C</option>
-          <option value="slab">Steel slab, both faces at 20 °C</option>
-          <option value="wall">Aluminium wall cooled by convection</option>
-          <option value="semi">Wood surface suddenly heated</option>
-        </optgroup>
-        <optgroup label="Explore (no exact solution)">
-          <option value="sink">Aluminium heat sink</option>
-          <option value="insert">Copper insert in a stainless block</option>
-          <option value="blank">Empty: draw your own</option>
-        </optgroup>
-      </select>
-      <span class="sep"></span>
       <button data-tool="select" class="tool on" title="Select a shape or an edge (S)">Select</button>
       <button data-tool="rect" class="tool" title="Drag a rectangle (R)">Rectangle</button>
       <button data-tool="circle" class="tool" title="Drag from the centre (C)">Circle</button>
       <button data-tool="poly" class="tool" title="Click points; click the first point or press Enter to close (P)">Polygon</button>
-      <button data-tool="probe" class="tool" title="Click to place a temperature probe (T)">Probe</button>
+      <button data-tool="probe" class="tool" title="Click to place a probe (T)">Probe</button>
       <label class="small"><input type="checkbox" id="snap" checked> snap</label>
       <span class="sep"></span>
       <label class="small">New shape:
         <select id="newMat"></select>
-        <input type="number" id="newT0" value="20" step="any" title="Initial temperature of new shapes, °C"> °C
+        <span class="only-heat"><input type="number" id="newT0" value="20" step="any" title="Initial temperature of new shapes, °C"> °C</span>
       </label>
       <button id="svgBtn" title="Import polygons, rects, circles and simple paths from an SVG file">Import SVG</button>
       <input type="file" id="svgFile" accept=".svg,image/svg+xml" hidden>
       <span class="sep"></span>
-      <label class="small"><input type="radio" name="view" value="temp" checked> temperature</label>
+      <label class="small"><input type="radio" name="view" value="field" checked> result</label>
       <label class="small"><input type="radio" name="view" value="mat"> materials</label>
       <label class="small"><input type="checkbox" id="smooth"> smooth</label>
-      <label class="small" title="Stretch the colours over the current temperatures instead of the setup's full range: shows small differences"><input type="checkbox" id="fitRange"> fit colours to field</label>
+      <label class="small" title="Stretch the colours over the current values instead of the setup's full range"><input type="checkbox" id="fitRange"> fit colours</label>
+    </div>
+    <div class="panel bar" id="brush">
+      <span class="small muted">Edge conditions: pick one, then click edges to apply it</span>
+      <span id="brushChips"></span>
+      <span id="brushParams" class="small"></span>
     </div>
     <div id="stageWrap" class="panel">
       <canvas id="stage"></canvas>
       <canvas id="legendBar"></canvas>
       <div id="hover"></div>
       <div id="hint"></div>
+      <div id="empty"><div class="card">
+        <h3>Start with a shape</h3>
+        <p class="muted small">Draw one with <b>Rectangle</b>, <b>Circle</b> or <b>Polygon</b> above, import an SVG, or open a ready-made example. Examples marked <span class="badge ok">exact</span> show the simulation's error against the textbook solution.</p>
+        <button class="primary" id="emptyEx">Open examples</button> <button id="emptyRect">Draw a rectangle</button>
+      </div></div>
     </div>
     <div class="panel">
-      <div class="bar">
+      <div class="bar only-heat">
         <button id="playBtn" class="primary" title="Run / pause (Space)">Run</button>
         <button id="stepBtn" title="Advance one frame of simulated time">Step</button>
         <button id="resetBtn" title="Back to t = 0 with the initial temperatures">Reset</button>
@@ -125,34 +176,47 @@ code { font-size: 12px; }
         <label class="small">speed <input type="range" id="speed" min="-2" max="6" step="0.05" value="1"></label>
         <span id="speedTxt" class="small muted"></span>
         <span class="sep"></span>
-        <label class="small">grid
-          <select id="res"><option>20</option><option>40</option><option>60</option><option selected>80</option><option>120</option><option>160</option><option>200</option></select>
-          cells across</label>
         <label class="small">time tolerance
           <select id="tol"><option value="1e-1">0.1 K</option><option value="1e-2">0.01 K</option><option value="1e-3" selected>0.001 K</option><option value="1e-4">0.0001 K</option><option value="1e-5">0.00001 K</option></select></label>
+      </div>
+      <div class="bar only-solid">
+        <label class="small">show <select id="solidView">
+          <option value="vm">von Mises stress</option><option value="sx">σx (normal, x)</option><option value="sy">σy (normal, y)</option><option value="txy">τxy (shear)</option><option value="disp">displacement</option></select></label>
+        <label class="small" title="Displacements are tiny; this multiplies them so the deformed shape is visible">deformation ×<input type="range" id="defScale" min="0" max="1" step="0.01" value="0.5"> <span id="defScaleTxt" class="muted"></span></label>
+        <span class="sep"></span>
+        <label class="small"><select id="plane"><option value="stress">plane stress (thin plate)</option><option value="strain">plane strain (long body)</option></select></label>
+        <label class="small"><input type="checkbox" id="gravity"> gravity</label>
+        <label class="small">thermal load <select id="thermal"><option value="none">none</option><option value="uniform">uniform ΔT</option><option value="heat">from Heat result</option></select></label>
+        <span id="thermalParam" class="small"></span>
+      </div>
+      <div class="bar small">
+        <label>grid
+          <select id="res"><option>20</option><option>40</option><option>60</option><option selected>80</option><option>120</option><option>160</option><option>200</option></select>
+          cells across</label>
       </div>
       <div id="status"></div>
     </div>
   </div>
   <aside>
     <section class="panel" id="selPanel">
-      <h2>Selection</h2>
-      <div id="selBody" class="small muted">Click a shape or one of its edges with the Select tool.</div>
+      <h2>Inspector</h2>
+      <div id="selBody" class="small muted"></div>
     </section>
     <section class="panel">
-      <h2>Validation</h2>
+      <h2>Check</h2>
       <div id="valBody"></div>
-      <canvas class="chart" id="errChart"></canvas>
+      <canvas class="chart only-heat" id="errChart"></canvas>
       <div id="studyBody"></div>
     </section>
     <section class="panel">
       <h2>Probes</h2>
       <div id="probeList" class="small muted"></div>
-      <canvas class="chart" id="probeChart"></canvas>
-      <div style="margin-top:6px"><button id="csvBtn" class="small">Download probe data (CSV)</button></div>
+      <canvas class="chart only-heat" id="probeChart"></canvas>
+      <div style="margin-top:6px" class="only-heat"><button id="csvBtn" class="small">Download probe data (CSV)</button></div>
     </section>
     <section class="panel">
       <h2>How it works</h2>
+      <div class="only-heat">
       <details open><summary>What is being solved</summary>
         <p>Heat conduction: <code>ρc ∂T/∂t = ∇·(k ∇T) + q'''</code>. The body is cut into small square cells (finite volumes). Each cell stores heat <code>ρc·V·T</code> and swaps heat with its neighbours through the shared face at a rate set by the conductivity of both cells. Edges can hold a fixed temperature, receive a heat flux, convect to a fluid, or be insulated. The view is a 2D slice of a long body: heat values are per metre of depth.</p>
       </details>
@@ -160,34 +224,56 @@ code { font-size: 12px; }
         <p>Small cells react very fast (time constant ∝ cell size²/α) while the whole body reacts slowly. A simple explicit step must stay below the fastest time constant or it blows up. WorldSim uses L-stable implicit methods (SDIRK, order 3): each step solves a sparse linear system with preconditioned conjugate gradients, so the step can be as large as accuracy allows.</p>
       </details>
       <details><summary>Adaptive steps and the tolerance</summary>
-        <p>Every step is computed twice for free: by the order-3 method and by an embedded order-2 method. Their difference estimates the error of the step. If it is larger than the time tolerance (in kelvin) the step is retried smaller; otherwise the next step grows. Watch the step size in the status bar: it starts tiny when something changes suddenly and grows as the field smooths out.</p>
-      </details>
-      <details><summary>Two kinds of error</summary>
-        <p><b>Space error</b> comes from the cell size. The method is second order: halve the cells' size and the error drops about 4×; the convergence study shows this. <b>Time error</b> comes from the step size and is kept below the tolerance. The validation panel compares the simulation with the exact series or erf solution whenever the setup matches a textbook case.</p>
+        <p>Every step is computed twice for free: by the order-3 method and by an embedded order-2 method. Their difference estimates the error of the step. If it is larger than the time tolerance the step is retried smaller; otherwise the next step grows.</p>
       </details>
       <details><summary>Biot and Fourier numbers</summary>
-        <p><b>Fourier number</b> <code>Fo = αt/L²</code> is dimensionless time: heat has diffused across a length L when Fo ≈ 1 (α = k/ρc). <b>Biot number</b> <code>Bi = hL/k</code> compares the resistance inside the body to the resistance at its surface. Bi ≪ 1: the body stays almost uniform and cools as a whole. Bi ≫ 1: the surface snaps to the fluid temperature and the inside lags behind.</p>
+        <p><b>Fourier</b> <code>Fo = αt/L²</code> is dimensionless time: heat has crossed a length L when Fo ≈ 1. <b>Biot</b> <code>Bi = hL/k</code> compares the resistance inside the body with the resistance at its surface: Bi ≪ 1, the body stays nearly uniform; Bi ≫ 1, the surface snaps to the fluid temperature while the inside lags.</p>
       </details>
       <details><summary>Energy balance check</summary>
-        <p>Heat stored in the body must equal the heat that came in through the edges (and sources). WorldSim adds up both separately; the mismatch shown in the status bar is a check on the linear solver and on conservation, and should stay tiny.</p>
+        <p>Heat stored in the body must equal the heat that came in through the edges (and sources). WorldSim adds up both separately; the mismatch in the status bar checks the linear solver and conservation.</p>
       </details>
+      </div>
+      <div class="only-solid">
+      <details open><summary>What is being solved</summary>
+        <p>Linear elasticity: the part deforms a little under loads and the material pushes back (Hooke's law, <code>σ = D(ε − αΔT)</code>), until every cell is in equilibrium <code>∇·σ + ρg = 0</code>. <b>Plane stress</b> is a thin plate (no stress through the thickness); <b>plane strain</b> is a long body (no strain along its length). Forces are per metre of depth.</p>
+      </details>
+      <details><summary>Elements without locking</summary>
+        <p>Each cell is a bilinear element with two extra internal "bubble" modes (Wilson–Taylor incompatible modes). Plain bilinear elements are far too stiff in bending (shear locking); with the bubbles a rectangle bends exactly, so thin beams get the right deflection on coarse grids.</p>
+      </details>
+      <details><summary>Supports and loads</summary>
+        <ul class="small">
+          <li><b>Fixed</b>: the edge can't move. <b>Roller</b>: it can't move across the edge but slides along it (a symmetry plane is a roller).</li>
+          <li><b>Pressure</b> pushes into the part (Pa). <b>Force</b> is a total force per metre of depth spread evenly over the edge. <b>Moment</b> bends the edge (N·m per m).</li>
+          <li>A part needs supports that stop it sliding and spinning. With no supports at all, WorldSim treats it as a free body: the loads must balance, and rigid motion is removed.</li>
+        </ul>
+      </details>
+      <details><summary>von Mises stress</summary>
+        <p>One number that sums up how hard the material is being worked, regardless of direction. Ductile metals start to yield when it reaches the yield strength (mild steel ≈ 250 MPa, aluminium alloys 100–500 MPa).</p>
+      </details>
+      <details><summary>Equilibrium check</summary>
+        <p>The support reactions must cancel the applied loads exactly. The status bar shows both totals; the mismatch checks the linear solver.</p>
+      </details>
+      </div>
       <details><summary>Materials</summary>
-        <p>Properties near 300 K (Incropera, Fundamentals of Heat and Mass Transfer, Tables A.1–A.6). Air and water are treated as still (conduction only); moving fluids are what the convection edge models.</p>
+        <p class="small">Properties near 300 K (Incropera, Tables A.1–A.6; elastic constants from standard handbooks). Water and air are fluids: still for heat, and not part of the solid for deformation. Wood is anisotropic; an along-grain isotropic approximation is used for stiffness.</p>
         <div id="matTable"></div>
       </details>
       <details><summary>Using the editor</summary>
         <ul class="small">
           <li><b>Rectangle / Circle</b>: drag. <b>Polygon</b>: click the corners, then click the first one or press <kbd>Enter</kbd>. <kbd>Esc</kbd> cancels.</li>
-          <li>Later shapes sit on top of earlier ones: draw a copper insert after the steel block.</li>
-          <li><b>Select</b> an edge to set its boundary condition; select inside a shape to change its material, starting temperature or heat source. <kbd>Delete</kbd> removes the selected shape.</li>
-          <li>Boundary conditions and materials can be changed while it runs; geometry and grid changes restart from t = 0.</li>
-          <li>Edge colours: <span class="swatch" style="background:#9c9c9c"></span>insulated <span class="swatch" style="background:#338ced"></span>fixed T <span class="swatch" style="background:#e76624"></span>heat flux <span class="swatch" style="background:#0aac23"></span>convection</li>
+          <li>Later shapes sit on top of earlier ones: draw an insert after the block.</li>
+          <li>Pick an edge condition chip, then click edges to paint it. Or select an edge and edit it in the Inspector.</li>
+          <li>The same shapes work for every physics: each edge keeps a heat condition and a deformation condition.</li>
         </ul>
       </details>
-      <p class="small muted">Solver: Rust compiled to WebAssembly, double precision. Source (GPL-3.0): <a href="https://github.com/rdonegan5/World-Lab" id="repoLink" style="color:var(--accent)">rdonegan5/World-Lab</a>.</p>
+      <p class="small muted">Solver: Rust compiled to WebAssembly, double precision. Source (GPL-3.0): <a href="https://github.com/rdonegan5/World-Lab" style="color:var(--accent)">rdonegan5/World-Lab</a>.</p>
     </section>
   </aside>
 </main>
+<dialog id="exDlg">
+  <div style="display:flex;align-items:center;gap:10px"><b style="font-size:16px">Examples</b><span class="muted small">Pick one to load it. <span class="badge ok">exact</span> = compared with the textbook solution; <span class="badge ref">reference</span> = compared with an engineering formula.</span><button id="exClose" style="margin-left:auto">Close</button></div>
+  <div id="exGrid"></div>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

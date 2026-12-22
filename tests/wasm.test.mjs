@@ -81,6 +81,46 @@ test('budgeted advance reaches the target over several calls', () => {
   W.ws_sim_free(s.sim);
 });
 
+// Solid API: a bar on rollers (left, bottom), pulled on the right; then a cantilever.
+function solid(nx, ny, L, H, faceBc, opts = {}) {
+  const n = nx * ny, bufs = [];
+  const buf = (len, fill = 0) => { const p = W.ws_alloc(len); f64(p, len).fill(fill); bufs.push([p, len]); return p; };
+  const inside = buf(n, 1), E = buf(n, opts.E ?? 200e9), nu = buf(n, opts.nu ?? 0.3), rho = buf(n, 7800), al = buf(n, 12e-6), dT = buf(n, opts.dT ?? 0);
+  const bct = buf(4 * n), bca = buf(4 * n), bcb = buf(4 * n);
+  const T = f64(bct, 4 * n), A = f64(bca, 4 * n), B = f64(bcb, 4 * n);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const c = j * nx + i;
+    for (const [d, edge] of [[0, i === 0], [1, i === nx - 1], [2, j === 0], [3, j === ny - 1]]) {
+      if (!edge) continue;
+      const bc = faceBc[d]; if (!bc) continue;
+      T[4 * c + d] = bc[0]; A[4 * c + d] = bc[1] || 0; B[4 * c + d] = bc[2] || 0;
+    }
+  }
+  const h = W.ws_solid_solve(nx, ny, L / nx, H / ny, inside, E, nu, rho, al, dT, bct, bca, bcb, 0, 0, opts.flags ?? 0);
+  for (const [p, len] of bufs) W.ws_free(p, len);
+  const nn = (nx + 1) * (ny + 1), pd = W.ws_alloc(2 * nn), ps = W.ws_alloc(4 * n);
+  W.ws_solid_disp(h, pd); W.ws_solid_stress(h, ps);
+  const out = { disp: Float64Array.from(f64(pd, 2 * nn)), stress: Float64Array.from(f64(ps, 4 * n)), get: k => W.ws_solid_get(h, k) };
+  out.info = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(k => W.ws_solid_get(h, k));
+  W.ws_free(pd, 2 * nn); W.ws_free(ps, 4 * n); W.ws_solid_free(h);
+  return out;
+}
+test('solid API: uniform tension is exact, reactions balance', () => {
+  const s0 = 1e7, r = solid(20, 5, 0.2, 0.05, [[2], [3, s0, 0], [2], null]); // rollers left and bottom
+  assert.equal(r.info[0], 1);
+  for (let c = 0; c < 100; c++) assert.ok(Math.abs(r.stress[4 * c] - s0) < 1e-6 * s0 && Math.abs(r.stress[4 * c + 1]) < 1e-6 * s0);
+  const uTip = r.disp[2 * 20]; // node (20, 0)
+  assert.ok(Math.abs(uTip - s0 / 200e9 * 0.2) < 1e-9 * 0.2 * s0 / 200e9 * 1e3);
+  assert.ok(Math.abs(r.info[3] + r.info[5]) < 1e-6 * Math.abs(r.info[5]));
+});
+test('solid API: cantilever matches beam theory within 1%', () => {
+  const L = 1, H = 0.1, P = -1000, E = 200e9, nu = 0.3, nx = 100, ny = 10;
+  const r = solid(nx, ny, L, H, [[1], [3, 0, P / H], null, null], { E, nu }); // faces: left, right, bottom, top
+  const I = H ** 3 / 12, G = E / 2 / (1 + nu), beam = P * L ** 3 / (3 * E * I) + P * L / (5 / 6 * G * H);
+  let tip = 0; for (let j = 0; j <= ny; j++) tip += r.disp[2 * (j * (nx + 1) + nx) + 1]; tip /= ny + 1;
+  assert.ok(Math.abs(tip / beam - 1) < 0.01, `${tip} vs ${beam}`);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));
