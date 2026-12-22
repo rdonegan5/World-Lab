@@ -1,0 +1,85 @@
+// Page self-test: loaded only with ?selftest=1. Drives the editor with synthetic
+// pointer events and checks the results; writes JSON into <pre id="selftest">.
+(async () => {
+  const WS = window.WorldSim, S = WS.S, cv = document.getElementById('stage');
+  const results = [];
+  const check = (name, ok, info = '') => results.push({ name, ok: !!ok, info: String(info) });
+  const tick = () => new Promise(r => setTimeout(r, 20));
+  const at = (x, y) => { const r = cv.getBoundingClientRect(), [px, py] = WS.toPx(x, y); return { clientX: r.left + px, clientY: r.top + py }; };
+  const ev = (type, x, y) => cv.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, ...at(x, y) }));
+  const click = (x, y) => { ev('pointerdown', x, y); ev('pointerup', x, y); };
+  const drag = (x0, y0, x1, y1) => { ev('pointerdown', x0, y0); ev('pointermove', (x0 + x1) / 2, (y0 + y1) / 2); ev('pointermove', x1, y1); ev('pointerup', x1, y1); };
+  const $ = id => document.getElementById(id);
+  try {
+    // 1. rectangle tool
+    WS.preset('blank'); await tick();
+    S.snap = true;
+    WS.setTool('rect'); drag(0.02, 0.02, 0.08, 0.06); await tick();
+    const r = S.shapes[0];
+    check('rectangle drawn', S.shapes.length === 1 && r.pts.length === 4, JSON.stringify(r && r.pts));
+    check('rectangle snapped to 0.02..0.08 × 0.02..0.06', r && Math.abs(r.pts[0][0] - 0.02) < 1e-9 && Math.abs(r.pts[2][1] - 0.06) < 1e-9);
+    check('rectangle rasterised', WS.state().cells > 0, WS.state().cells);
+    // 2. select an edge and change its BC through the panel
+    WS.setTool('select'); click(0.05, 0.02); await tick();
+    check('bottom edge selected', S.sel && S.sel.s === 0 && S.sel.e === 0, JSON.stringify(S.sel));
+    $('e_t').value = '1'; $('e_t').dispatchEvent(new Event('change')); await tick();
+    check('edge set to fixed temperature', S.shapes[0].edges[0].t === 1);
+    $('e_a').value = '150'; $('e_a').dispatchEvent(new Event('change')); await tick();
+    check('fixed temperature value applied', S.shapes[0].edges[0].a === 150);
+    // 3. select the shape and change material
+    click(0.05, 0.04); await tick();
+    check('shape selected', S.sel && S.sel.s === 0 && S.sel.e == null, JSON.stringify(S.sel));
+    $('s_mat').value = 'aluminium'; $('s_mat').dispatchEvent(new Event('change')); await tick();
+    check('material changed', S.shapes[0].mat === 'aluminium');
+    // 4. polygon tool (triangle, closed by clicking the first point)
+    WS.setTool('poly'); click(0.01, 0.07); click(0.04, 0.07); click(0.025, 0.095); click(0.01, 0.07); await tick();
+    check('polygon drawn', S.shapes.length === 2 && S.shapes[1].pts.length === 3, S.shapes.length);
+    // 5. circle tool
+    WS.setTool('circle'); drag(0.075, 0.08, 0.09, 0.08); await tick();
+    check('circle drawn', S.shapes.length === 3 && S.shapes[2].pts.length === 48, S.shapes.length);
+    // 6. probe tool
+    WS.setTool('probe'); click(0.05, 0.04); await tick();
+    check('probe placed', S.probes.length === 1);
+    // 7. run: heat flows in through the 150 °C edge
+    WS.advanceTo(30);
+    const st = WS.state(), fin = Array.from(st.field).filter(Number.isFinite);
+    check('time advanced', st.t === 30, st.t);
+    check('field finite and within bounds', fin.length === st.cells && Math.min(...fin) >= 20 - 1e-6 && Math.max(...fin) <= 150 + 1e-6, `${Math.min(...fin)}..${Math.max(...fin)}`);
+    const dE = WS.get(6), qin = WS.get(7);
+    check('energy balance in the status bar', /mismatch/.test($('status').textContent));
+    // 8. SVG import
+    const n = WS.importSvg('<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="10" height="5"/><path d="M 20 0 L 30 0 L 25 8 Z"/><circle cx="40" cy="3" r="2"/></svg>');
+    check('SVG import: rect, path, circle', n === 3 && S.shapes.length === 6, `${n} / ${S.shapes.length}`);
+    // 9. delete with keyboard
+    WS.setTool('select'); S.sel = { s: 5 };
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' })); await tick();
+    check('Delete removes the selected shape', S.shapes.length === 5);
+    // 10. share link round trip
+    WS.saveHash();
+    const link = location.hash, sig = () => JSON.stringify(S.shapes.map(s => [s.mat, s.T0, s.pts.length, s.edges.map(e => [e.t, e.a, e.b]), +s.pts[0][0].toPrecision(5)]));
+    const before = sig();
+    WS.preset('blank'); history.replaceState(null, '', link); WS.loadHash(); await tick();
+    check('share link restores the setup', sig() === before && S.probes.length === 1, sig());
+    // 11. validated cases are detected and accurate
+    for (const [name, kind, t, tolK] of [['plate', 'plate', 5, 0.05], ['slab', 'slab', 20, 0.05], ['wall', 'wall', 30, 0.01], ['semi', 'semi', 40, 0.2]]) {
+      WS.preset(name); WS.advanceTo(t);
+      const s2 = WS.state();
+      check(`${name}: detected as ${kind}`, s2.caseInfo && s2.caseInfo.kind === kind, s2.caseInfo && s2.caseInfo.kind);
+      check(`${name}: error vs exact < ${tolK} K`, s2.err && s2.err.valid && s2.err.max < tolK, s2.err && s2.err.max);
+    }
+    // 12. editing a validated case switches the comparison off
+    WS.preset('plate'); S.shapes[0].edges[0] = { t: 3, a: 10, b: 20 }; WS.apply(true);
+    check('edited plate is no longer a known case', !WS.state().caseInfo);
+    // 13. convergence study in the browser
+    WS.preset('wall'); S.N = 40; WS.apply(false); WS.advanceTo(30); await WS.runStudy();
+    const rows = WS.state().study.rows, p = Math.log2(rows[1].max / rows[2].max);
+    check('convergence study order ≈ 2', Math.abs(p - 2) < 0.15, p.toFixed(3));
+    void dE; void qin;
+  } catch (e) {
+    check('no exception', false, e && e.stack || e);
+  }
+  const pre = document.createElement('pre');
+  pre.id = 'selftest';
+  pre.textContent = JSON.stringify({ passed: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length, results });
+  document.body.appendChild(pre);
+})();

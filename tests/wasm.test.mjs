@@ -1,0 +1,96 @@
+// Node test of the WASM build: validation cases, the live-simulation API used by the
+// page, and (when the Heat Transfer project is present) a cross-check with its JS core.
+// Run: node --test tests/   (after sh build.sh)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+const wasm = new URL('../docs/worldsim_core.wasm', import.meta.url);
+const { instance } = await WebAssembly.instantiate(readFileSync(wasm), {});
+const W = instance.exports;
+const f64 = (p, n) => new Float64Array(W.memory.buffer, p, n);
+
+test('validation cases: errors match the native spike', () => {
+  // [case id, N, tol, expected max error (native), relative slack]
+  for (const [id, n, tol, want] of [[0, 160, 1e-10, 2.251e-5], [3, 320, 1e-10, 3.169e-5], [4, 160, 1e-10, 1.764e-6], [5, 160, 0, 4.741e-5]]) {
+    const e = W.ws_case(id, n, 1, 3, tol, 0);
+    assert.ok(Math.abs(e - want) / want < 2e-3, `case ${id}: ${e} vs ${want}`);
+  }
+});
+
+test('analytic helpers', () => {
+  assert.ok(Math.abs(W.ws_erf(1) - 0.8427007929497149) < 1e-14);
+  assert.ok(Math.abs(W.ws_erfc(3) - 2.209049699858544e-5) < 1e-18);
+  let ser = 0; for (let k = 1; k < 40; k += 2) ser += 4 / (k * Math.PI) * Math.sin(k * Math.PI / 2) * Math.exp(-((k * Math.PI) ** 2) * 0.1);
+  assert.ok(Math.abs(W.ws_slab_theta(0.5, 0.1) - ser) < 1e-14, `${W.ws_slab_theta(0.5, 0.1)} vs ${ser}`);
+  // Bi → 0: plane wall barely cools
+  assert.ok(W.ws_wall_theta(0.5, 1e-6, 1) > 0.999);
+});
+
+// Build a rectangular body on an nx×ny grid through the same API the page uses.
+function makeSim(nx, ny, L, H, { k, rhoc, t0, bc }) {
+  const n = nx * ny, sim = W.ws_sim_new(nx, ny, L / nx, H / ny);
+  const bufs = Object.fromEntries(['inside', 'k', 'rhoc', 'src', 't0'].map(key => [key, W.ws_alloc(n)]));
+  for (const key of ['bct', 'bca', 'bcb']) bufs[key] = W.ws_alloc(4 * n);
+  const setup = (keep) => {
+    f64(bufs.inside, n).fill(1); f64(bufs.k, n).fill(k); f64(bufs.rhoc, n).fill(rhoc); f64(bufs.src, n).fill(0); f64(bufs.t0, n).fill(t0);
+    const t = f64(bufs.bct, 4 * n), a = f64(bufs.bca, 4 * n), b = f64(bufs.bcb, 4 * n);
+    t.fill(0); a.fill(0); b.fill(0);
+    for (let c = 0; c < n; c++) for (let d = 0; d < 4; d++) { const s = bc[d]; if (s) { t[4 * c + d] = s[0]; a[4 * c + d] = s[1]; b[4 * c + d] = s[2] || 0; } }
+    return W.ws_sim_setup(sim, bufs.inside, bufs.k, bufs.rhoc, bufs.src, bufs.t0, bufs.bct, bufs.bca, bufs.bcb, keep ? 1 : 0);
+  };
+  const field = () => { const p = W.ws_alloc(n); W.ws_sim_field(sim, p); const f = Float64Array.from(f64(p, n)); W.ws_free(p, n); return f; };
+  return { sim, setup, field, bc };
+}
+
+test('sim API: steady linear profile is exact', () => {
+  // slab 0..0.1 m, left 100 °C, right 0 °C: steady T is linear, which FV reproduces exactly
+  const s = makeSim(50, 1, 0.1, 0.01, { k: 50, rhoc: 3e6, t0: 20, bc: [[1, 100], [1, 0], null, null] });
+  assert.equal(s.setup(false), 50);
+  W.ws_sim_steady(s.sim);
+  const f = s.field();
+  for (let i = 0; i < 50; i++) assert.ok(Math.abs(f[i] - 100 * (1 - (i + 0.5) / 50)) < 1e-8, `cell ${i}: ${f[i]}`);
+  W.ws_sim_free(s.sim);
+});
+
+test('sim API: adaptive run, energy balance, live BC change keeps state', () => {
+  const s = makeSim(40, 40, 0.1, 0.1, { k: 237, rhoc: 2702 * 903, t0: 20, bc: [[3, 50, 20], [2, 5000], [3, 50, 20], [0]] });
+  s.setup(false);
+  W.ws_sim_set_tol(s.sim, 1e-4, 3);
+  assert.equal(W.ws_sim_advance(s.sim, 60, 1e6), 1);
+  assert.equal(W.ws_sim_get(s.sim, 0), 60);
+  const stored = W.ws_sim_get(s.sim, 6) - 0.1 * 0.1 * 2702 * 903 * 20, inflow = W.ws_sim_get(s.sim, 7);
+  assert.ok(Math.abs(stored - inflow) / Math.abs(inflow) < 1e-6, `stored ${stored} vs inflow ${inflow}`);
+  const before = s.field();
+  // switch the heated edge off without restarting
+  s.bc[1] = [0]; s.setup(true);
+  assert.equal(W.ws_sim_get(s.sim, 0), 60, 'time kept');
+  assert.deepEqual(Array.from(s.field()), Array.from(before), 'temperatures kept');
+  assert.equal(W.ws_sim_advance(s.sim, 120, 3), 2, 'step budget respected');
+  W.ws_sim_free(s.sim);
+});
+
+test('budgeted advance reaches the target over several calls', () => {
+  const s = makeSim(30, 30, 0.1, 0.1, { k: 401, rhoc: 8933 * 385, t0: 100, bc: [[1, 0], [1, 0], [1, 0], [1, 0]] });
+  s.setup(false);
+  let calls = 0;
+  while (W.ws_sim_advance(s.sim, 10, 5) === 2) calls++;
+  assert.ok(calls > 0);
+  assert.equal(W.ws_sim_get(s.sim, 0), 10);
+  W.ws_sim_free(s.sim);
+});
+
+const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
+test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
+  const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));
+  for (let x = -3; x <= 3; x += 0.05) assert.ok(Math.abs(W.ws_erf(x) - PH.erf(x)) < 1e-15);
+  for (const bi of [0.5, 1, 10]) {
+    const ls = PH.lambdas('wall', bi, 12), n = 160, p = W.ws_alloc(n);
+    for (let xi = 0; xi <= 1; xi += 0.1) assert.ok(Math.abs(W.ws_wall_theta(xi, bi, 0.2) - PH.thetaSeries('wall', bi, 0.2, xi, ls)) < 1e-12);
+    W.ws_case(4, n, bi, 3, 1e-10, p);
+    const y = f64(p, n);
+    for (let i = 0; i < n; i++) assert.ok(Math.abs(y[i] - PH.thetaSeries('wall', bi, 0.2, (i + 0.5) / n, ls)) < 1e-5);
+    W.ws_free(p, n);
+  }
+});

@@ -343,7 +343,16 @@ function niceStep(raw) {
 function drawLegend() {
   const lb = $('legendBar'), c2 = lb.getContext('2d'), h = lb.height, w = lb.width;
   c2.clearRect(0, 0, w, h);
-  if (S.view === 'mat') return;
+  if (S.view === 'mat') { // material key, top right of the stage
+    const used = [...new Set(S.shapes.map(s => s.mat))], cr = cv.getBoundingClientRect();
+    ctx.font = '12px system-ui'; ctx.textAlign = 'right';
+    used.forEach((m, i) => {
+      const y = 18 + i * 18, x = cr.width - 12;
+      ctx.fillStyle = MAT[m].col; ctx.fillRect(x - 12, y - 9, 12, 12);
+      ctx.fillStyle = CHROME.ink; ctx.fillText(MAT[m].name, x - 18, y + 1);
+    });
+    return;
+  }
   for (let y = 0; y < h; y++) {
     const q = Math.round(255 * (1 - y / (h - 1)));
     c2.fillStyle = `rgb(${LUT[3 * q]},${LUT[3 * q + 1]},${LUT[3 * q + 2]})`; c2.fillRect(0, y, w, 1);
@@ -656,7 +665,7 @@ cv.addEventListener('pointerdown', e => {
     }
     return;
   }
-  cv.setPointerCapture(e.pointerId);
+  try { cv.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
   S.draft = { kind: S.tool, pts: [p], start: p };
 });
 cv.addEventListener('pointermove', e => {
@@ -735,7 +744,11 @@ $('csvBtn').onclick = () => {
 $('svgBtn').onclick = () => $('svgFile').click();
 $('svgFile').onchange = async () => {
   const f = $('svgFile').files[0]; if (!f) return;
-  const doc = new DOMParser().parseFromString(await f.text(), 'image/svg+xml');
+  importSvg(await f.text());
+  $('svgFile').value = '';
+};
+function importSvg(text) {
+  const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
   const polys = [];
   const num = s => (s.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || []).map(Number);
   doc.querySelectorAll('polygon,polyline').forEach(el => { const v = num(el.getAttribute('points') || ''); const pts = []; for (let i = 0; i + 1 < v.length; i += 2) pts.push([v[i], v[i + 1]]); polys.push(pts); });
@@ -763,7 +776,7 @@ $('svgFile').onchange = async () => {
     }
     if (pts.length > 2) polys.push(pts);
   });
-  if (!polys.length) { flash('No polygons, rects, circles or paths found in that SVG.'); return; }
+  if (!polys.length) { flash('No polygons, rects, circles or paths found in that SVG.'); return 0; }
   const all = polys.flat(), xs = all.map(p => p[0]), ys = all.map(p => p[1]);
   const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   const sc = 0.9 * Math.min(S.W / (x1 - x0 || 1), S.H / (y1 - y0 || 1));
@@ -774,8 +787,8 @@ $('svgFile').onchange = async () => {
   }
   S.sel = null; apply(false);
   flash(`Imported ${polys.length} shape(s). Transforms in the SVG are ignored; curves keep only their end points.`);
-  $('svgFile').value = '';
-};
+  return polys.length;
+}
 
 // ---------------------------------------------------------------- presets
 const rect = (W, H) => [[0, 0], [W, 0], [W, H], [0, H]];
@@ -848,5 +861,11 @@ if (+q.get('t') > 0 && cur && cur.nb) { // open already advanced to time t (s)
 if (q.get('study')) await runStudy();
 if (q.get('run')) { S.running = true; setPlay(); }
 requestAnimationFrame(frame);
-window.WorldSim = { S, W, get, apply, preset, sample: () => ({ t: get(0), err: lastErr }) }; // for tests / console
+// for tests / console
+window.WorldSim = {
+  S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy,
+  state: () => ({ t: get(0), err: lastErr, caseInfo, field, cells: cur ? cur.nb : 0, study, range, sel: S.sel }),
+  advanceTo(t) { W.ws_sim_advance(sim, t, 1e7); field = readField(sim, cur); updateRange(); sample(); renderVal(); },
+};
+if (q.get('selftest')) { const s = document.createElement('script'); s.src = 'selftest.js'; document.body.appendChild(s); }
 })().catch(err => { document.body.insertAdjacentHTML('afterbegin', `<pre style="color:#f66;padding:12px">WorldSim failed to start: ${err && err.stack || err}</pre>`); });

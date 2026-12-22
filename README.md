@@ -40,6 +40,20 @@ stores the whole setup in the `#s=` hash.
 Run locally: `sh build.sh` then `node tools/serve.mjs 8080` and open http://127.0.0.1:8080/.
 Screenshots: `shots/`.
 
+## Tests
+
+`sh check.sh` runs everything:
+- `cargo test --release`: 8 tests (space/time convergence orders, adaptive
+  tolerance, energy balance).
+- `node --test tests/wasm.test.mjs`: 6 tests of the WASM build (validation cases
+  match native, analytic helpers, exact steady linear profile, live-sim API:
+  energy balance, live BC edits keep state, step budget; cross-check with the
+  Heat Transfer JS core when that folder sits next to this one).
+- `node tools/page_test.mjs`: opens `docs/?selftest=1` in headless Edge/Chrome;
+  `docs/selftest.js` draws with the tools, edits edges and materials, places a
+  probe, runs, imports an SVG, round-trips a share link, checks the four
+  validated cases and a convergence study (27 checks).
+
 ## Build and check
 
 ```sh
