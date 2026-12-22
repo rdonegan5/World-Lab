@@ -141,7 +141,7 @@
     check('heated channel: Nu within 2% of 7.541 on 8 cells across', fs.check && fs.check.main < 0.02, fs.check && fs.check.extra);
     const [qb, qw, hin, hout] = fs.heat, hmis = Math.abs(qb + qw + hin - hout) / hout;
     check('heat budget closes once steady (walls + inflow = outflow)', qw > 0 && hmis < 1e-4, `${fs.heat} mismatch ${hmis}`);
-    await tick();
+    WS.renderStatus(); // normally redrawn every frame; headless frames are not timely here
     check('status shows the heat budget', /heat in:/.test($('status').textContent));
     WS.saveHash(); const link4 = location.hash;
     WS.preset('cavity'); history.replaceState(null, '', link4); WS.loadHash(); await tick();
@@ -149,6 +149,43 @@
     WS.preset('cavity'); S.flow.heat = true; WS.apply(false); WS.flowAdvanceTo(1, 4); fs = WS.flowState();
     check('closed box at one temperature stays at it', fs.tspan < 1e-9, fs.tspan);
     S.flow.heat = false;
+    // 23. right-click menu, drag, undo, 3D view
+    WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); await tick();
+    const rc = (x, y) => cv.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, ...at(x, y) }));
+    const menu = $('ctx'), menuText = () => menu.style.display === 'block' ? menu.textContent : '';
+    const nShapes = S.shapes.length, T0 = S.shapes[0].T0;
+    cv.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, button: 2, ...at(0.07, 0.03) }));
+    check('right button does not select or draw', S.sel == null && !S.draft);
+    rc(0.07, 0.03);
+    check('right-click on a shape opens its menu and selects it', /Delete shape/.test(menuText()) && /Material/.test(menuText()) && S.sel && S.sel.s === 0 && S.sel.e == null, menuText());
+    [...menu.querySelectorAll('button')].find(b => /Delete shape/.test(b.textContent)).click();
+    check('menu: delete removes the shape', S.shapes.length === nShapes - 1 && menu.style.display === 'none');
+    WS.undo();
+    check('undo brings the shape back', S.shapes.length === nShapes && S.shapes[0].T0 === T0);
+    WS.redo(); check('redo deletes it again', S.shapes.length === nShapes - 1); WS.undo();
+    rc(0.05, 0.0001);
+    const edgeMenu = menuText();
+    check('right-click on an edge lists its conditions', /Edge 1 of shape 1/.test(edgeMenu) && /Insulated/.test(edgeMenu) && /Convection/.test(edgeMenu), edgeMenu.slice(0, 200));
+    [...menu.querySelectorAll('button')].find(b => /^Insulated/.test(b.textContent)).click();
+    check('menu: picking a condition sets it on that edge', S.shapes[0].edges[0].t === 0, JSON.stringify(S.shapes[0].edges[0]));
+    WS.undo();
+    rc(0.11, 0.11); check('right-click on empty space offers tools', /Draw a rectangle/.test(menuText())); document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); check('click elsewhere closes the menu', menu.style.display === 'none');
+    WS.armBrush(0); rc(0.05, 0.0001); check('right-click turns the brush off (no menu)', !S.brush && menu.style.display === 'none');
+    WS.preset('insert'); WS.setTool('select'); await tick();
+    const x0 = S.shapes[1].pts[0][0];
+    ev('pointerdown', 0.05, 0.05); ev('pointermove', 0.06, 0.05); ev('pointermove', 0.07, 0.05); ev('pointerup', 0.07, 0.05);
+    check('dragging a shape moves it', Math.abs(S.shapes[1].pts[0][0] - x0 - 0.02) < 1e-9, `${x0} → ${S.shapes[1].pts[0][0]}`);
+    WS.undo(); check('undo puts it back', Math.abs(S.shapes[1].pts[0][0] - x0) < 1e-12);
+    const sc = WS.scene3D();
+    check('3D scene: extruded body with front, back and side faces', sc.solid.pos.length / 9 > 2 * 2 * S.N * S.N * 0.9 && sc.labels.length >= 3, sc.solid.pos.length / 9);
+    WS.set3D(true); await tick();
+    const v = WS.view3D();
+    check('3D view opens (WebGL) or explains why not', v.on ? v.gl && v.tris > 0 : /WebGL/.test($('hint').textContent), JSON.stringify(v));
+    WS.setTool('rect'); check('picking a drawing tool returns to 2D', !WS.view3D().on);
+    WS.setPhysics('solid'); WS.preset('cantilever'); const sc2 = WS.scene3D();
+    check('3D scene for deformation (plane stress = thin plate)', sc2.bounds.depth < 0.5 * Math.min(S.W, S.H) && sc2.solid.pos.length > 0);
+    WS.setPhysics('flow'); WS.preset('cylinder'); const sc3 = WS.scene3D();
+    check('3D scene for air flow: slice + pipe + glass sides', sc3.solid.pos.length > 0 && sc3.glass.pos.length === 4 * 18);
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);

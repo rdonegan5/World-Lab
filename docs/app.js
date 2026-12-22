@@ -747,6 +747,7 @@ function draw() {
     }
   });
   if (S.physics === 'flow') drawSides();
+  drawHover();
   if (S.draft) {
     const pts = S.draft.preview || S.draft.pts;
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
@@ -763,6 +764,120 @@ function draw() {
     ctx.fillText(`P${k + 1}`, x + 9, y - 6);
   });
   drawLegend();
+}
+// ---------------------------------------------------------------- 3D view (extruded section)
+let v3 = null, is3D = false, dirty3D = true, last3D = 0;
+const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function legendInfo() {
+  if (S.physics === 'flow') return fA ? { lut: flowLut(), lo: frange[0], hi: frange[1], fmt: ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed), title: $('flowView').selectedOptions[0].text } : null;
+  if (S.physics === 'solid') return showSolidField() ? { lut: curLut(), lo: srange[0], hi: srange[1], fmt: S.solid.view === 'disp' ? fmtLen : fmtPa, title: $('solidView').selectedOptions[0].text } : null;
+  return S.view === 'field' ? { lut: DIVERGING, lo: range[0], hi: range[1], fmt: v => v.toPrecision(4) + ' °C', title: 'temperature' } : null;
+}
+// what the depth means in each physics, and how deep to draw it
+function depthInfo() {
+  const big = Math.max(S.W, S.H);
+  if (S.physics === 'solid' && S.solid.plane === 'stress') return { depth: 0.18 * Math.min(S.W, S.H), word: 'thin plate',
+    text: '<b>Plane stress</b>: a <b>thin plate</b> loaded in its own plane (drawn thicker than it is, so you can see it). It is free to get a little thinner or thicker; the deformation is magnified like in 2D.' };
+  if (S.physics === 'solid') return { depth: 1.8 * big, word: 'long, cannot stretch along z',
+    text: '<b>Plane strain</b>: a <b>long body</b> held so it cannot stretch along its length (a dam, a tunnel lining, a long beam between walls). Every slice deforms the same way.' };
+  if (S.physics === 'flow') return { depth: 0.7 * big, word: 'every slice the same',
+    text: '<b>2D flow</b> is the same in every slice along z: the middle of a <b>long channel</b>, or flow past a <b>long pipe or wing</b>. The coloured slice in front is the result; obstacles run the full depth; the glass walls are the sides of the box.' };
+  return { depth: 1.8 * big, word: 'long, every slice the same',
+    text: '<b>Heat</b> is solved on a <b>2D slice of a long body</b>: no heat flows along z, so every slice has the same temperatures. Each edge you set is a <b>face</b> running the full length.' };
+}
+function scene3D() {
+  const di = depthInfo(), depth = di.depth, W3 = S.W, H3 = S.H;
+  let mesh;
+  if (S.physics === 'flow' && fA && ffield.length === fA.n) {
+    const { nx, ny, dx, dy } = fA.g, L = flowLut(), [lo, hi] = frange, inv = 255 / (hi - lo);
+    mesh = View3D.grid({ nx, ny, depth, node: (i, j) => [i * dx, j * dy], extrude: c => fA.solid[c] === 1,
+      color: c => {
+        if (fA.solid[c] && S.flow.view !== 'temp') return hexRgb(MAT[S.shapes[fA.owner[c]].mat].col).map(v => v * 0.7);
+        const q = Math.max(0, Math.min(255, Math.round((ffield[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
+      } });
+  } else if (S.physics === 'solid' && showSolidField()) {
+    const { A, disp } = solid, { nx, dx, dy } = A.g, vals = solidValues(), f = defFactor(), L = curLut(), [lo, hi] = srange;
+    mesh = View3D.grid({ nx, ny: A.g.ny, depth, node: (i, j) => { const q = j * (nx + 1) + i; return [i * dx + f * disp[2 * q], j * dy + f * disp[2 * q + 1]]; },
+      extrude: c => Number.isFinite(vals[c]),
+      color: c => { if (!Number.isFinite(vals[c])) return null; const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) / (hi - lo) * 255))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]]; } });
+  } else if (cur) {
+    const { nx, ny, dx, dy } = cur.g, [lo, hi] = range, inv = 255 / (hi - lo), matView = S.view === 'mat' || S.physics !== 'heat';
+    mesh = View3D.grid({ nx, ny, depth, node: (i, j) => [i * dx, j * dy], extrude: c => !!cur.inside[c] && !(S.physics === 'solid' && MAT[S.shapes[cur.owner[c]].mat].fluid),
+      color: c => {
+        if (!cur.inside[c]) return null;
+        if (matView) return hexRgb(MAT[S.shapes[cur.owner[c]].mat].col);
+        const q = Math.max(0, Math.min(255, Math.round((field[c] - lo) * inv))); return [DIVERGING[3 * q], DIVERGING[3 * q + 1], DIVERGING[3 * q + 2]];
+      } });
+  } else mesh = View3D.grid({ nx: 0, ny: 0, depth, node: () => [0, 0], color: () => null, extrude: () => false });
+  // frame: the box edges; selection: white outlines front and back (a selected edge is a whole face in 3D)
+  const lines = { pos: [], col: [] }, seg = (a, b, rgb) => { lines.pos.push(...a, ...b); lines.col.push(...rgb, ...rgb); };
+  const grey = [0.33, 0.33, 0.33], white = [1, 1, 1], zf = depth * 0.004, zb = -depth * 1.004;
+  for (const z of [0, -depth]) { seg([0, 0, z], [W3, 0, z], grey); seg([W3, 0, z], [W3, H3, z], grey); seg([W3, H3, z], [0, H3, z], grey); seg([0, H3, z], [0, 0, z], grey); }
+  for (const [x, y] of [[0, 0], [W3, 0], [W3, H3], [0, H3]]) seg([x, y, 0], [x, y, -depth], grey);
+  const glass = { pos: [], col: [], nrm: [] };
+  const gquad = (a, b, c, d, n, rgb) => { for (const v of [a, b, c, a, c, d]) { glass.pos.push(...v); glass.col.push(...rgb); glass.nrm.push(...n); } };
+  if (S.physics === 'flow') {
+    const corners = [[[0, 0], [0, H3]], [[W3, 0], [W3, H3]], [[0, 0], [W3, 0]], [[0, H3], [W3, H3]]], nn = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]];
+    S.flow.sides.forEach((sd, k) => {
+      const [[ax, ay], [bx, by]] = corners[k], sel = S.sel && S.sel.side === k;
+      gquad([ax, ay, 0], [bx, by, 0], [bx, by, -depth], [ax, ay, -depth], nn[k], sel ? [1, 1, 1] : hexRgb(FBC[sd.t].col).map(v => v / 255));
+      if (sel) { seg([ax, ay, zf], [bx, by, zf], white); seg([ax, ay, zb], [bx, by, zb], white); seg([ax, ay, 0], [ax, ay, -depth], white); seg([bx, by, 0], [bx, by, -depth], white); }
+    });
+  }
+  const sel = S.sel && S.sel.s != null && S.shapes[S.sel.s];
+  if (sel) {
+    const pts = sel.pts, n = pts.length;
+    if (S.sel.e != null) {
+      const P = pts[S.sel.e], Q = pts[(S.sel.e + 1) % n];
+      seg([...P, zf], [...Q, zf], white); seg([...P, zb], [...Q, zb], white); seg([...P, zf], [...P, zb], white); seg([...Q, zf], [...Q, zb], white);
+      const e = [Q[0] - P[0], Q[1] - P[1]], l = Math.hypot(...e) || 1;
+      gquad([...P, zf], [...Q, zf], [...Q, zb], [...P, zb], [e[1] / l, -e[0] / l, 0], [1, 1, 1]);
+    } else {
+      for (let k = 0; k < n; k++) { const P = pts[k], Q = pts[(k + 1) % n]; seg([...P, zf], [...Q, zf], white); seg([...P, zb], [...Q, zb], white); }
+      if (n <= 12) for (const P of pts) seg([...P, zf], [...P, zb], white);
+    }
+  }
+  const labels = [
+    { p: [W3 / 2, 0, 0], text: `width ${fmtLen(W3)}` }, { p: [0, H3 / 2, 0], text: `height ${fmtLen(H3)}` },
+    { p: [W3, H3, -depth / 2], text: `depth z: ${di.word}`, color: '#7fd1c6' },
+  ];
+  if (sel) { const c = sel.pts.reduce((a, p) => [a[0] + p[0] / sel.pts.length, a[1] + p[1] / sel.pts.length], [0, 0]); labels.push({ p: [c[0], c[1], zf], text: describeHit(S.sel), color: '#ffffff' }); }
+  if (S.physics === 'flow' && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
+  return { bounds: { W: W3, H: H3, depth }, solid: mesh, glass: { pos: new Float32Array(glass.pos), col: new Float32Array(glass.col), nrm: new Float32Array(glass.nrm) }, lines, labels, legend: legendInfo(), caption: di.text };
+}
+function set3D(on) {
+  if (on && !v3) {
+    v3 = window.View3D && View3D.create($('gl3d'), $('ov3d'));
+    if (!v3) { flash('The 3D view needs WebGL, which is turned off in this browser.'); on = false; }
+  }
+  is3D = on; document.body.classList.toggle('v3d', on);
+  document.querySelectorAll('#viewToggle button').forEach(b => b.classList.toggle('on', b.dataset.v === (on ? '3d' : '2d')));
+  closeMenu();
+  if (on) { update3D(true); flash('3D view: drag to turn · right-drag to pan · scroll to zoom · double-click resets. Switch to 2D to edit.'); }
+  else setHint();
+}
+function update3D(force) {
+  if (!is3D || !v3) return;
+  const sc = scene3D(), first = force;
+  $('cap3d').innerHTML = sc.caption + '<br><span class="muted">A 2D simulation is exact for this kind of object: it is not a cut through a 3D result.</span>';
+  v3.setScene(sc, !first); if (first) v3.reset();
+  dirty3D = false; last3D = performance.now();
+}
+document.querySelectorAll('#viewToggle button').forEach(b => b.onclick = () => set3D(b.dataset.v === '3d'));
+window.addEventListener('resize', () => { if (is3D && v3) v3.render(); });
+// light highlight on what a click would act on
+function drawHover() {
+  const h = S.hover; if (!h || drag) return;
+  ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineCap = 'round';
+  const seg = (P, Q) => { const [ax, ay] = toPx(...P), [bx, by] = toPx(...Q); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); };
+  if (h.side != null) { ctx.lineWidth = 12; seg(...sideEnds(h.side)); }
+  else if (h.probe != null) { const p = S.probes[h.probe]; if (p) { const [x, y] = toPx(p.x, p.y); ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, 10, 0, 7); ctx.stroke(); } }
+  else if (S.shapes[h.s]) {
+    const pts = S.shapes[h.s].pts;
+    if (h.e != null) { ctx.lineWidth = 10; seg(pts[h.e], pts[(h.e + 1) % pts.length]); }
+    else { ctx.lineWidth = 4; ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = toPx(...p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,0.06)'; ctx.fill(); }
+  }
+  ctx.restore();
 }
 // arrows for loads, hatching for supports, so the setup reads at a glance
 function drawMechGlyph(sh, e, bc) {
@@ -1019,7 +1134,8 @@ function frame() {
   const now = performance.now(), dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
   if (S.running && S.physics === 'heat') { advance(dt); renderVal(); renderGuide(); }
   if (S.running && S.physics === 'flow') { advanceFlow(dt); renderVal(); renderGuide(); renderProbes(); }
-  draw(); drawCharts(); renderStatus();
+  if (is3D) { if (dirty3D || (S.running && now - last3D > 150)) update3D(false); } else draw();
+  drawCharts(); renderStatus();
   requestAnimationFrame(frame);
 }
 // heat balance of the flow, per metre of depth: in from bodies and walls + carried in = carried out (once steady)
@@ -1066,9 +1182,9 @@ function renderStatus() {
 let flashTimer;
 function flash(msg) { $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
 function setHint() {
-  $('hint').textContent = S.brush ? `Painting "${(S.physics === 'solid' ? MBC : HBC)[S.brush.t].name}": click edges. Esc stops.` : {
-    select: 'Click an edge to set its condition, or inside a shape to set its material.', rect: 'Drag to draw a rectangle.',
-    circle: 'Drag from the centre to draw a circle.', poly: 'Click corners; click the first corner or press Enter to close. Esc cancels.',
+  $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
+    select: `Click to select · drag a shape to move it · right-click anything for options · Ctrl+Z undoes.`, rect: 'Drag to draw a rectangle. Right-click or Esc cancels.',
+    circle: 'Drag from the centre to draw a circle. Right-click or Esc cancels.', poly: 'Click corners; click the first corner, press Enter or right-click to close. Esc cancels.',
     probe: 'Click to place a probe (up to 6). Click a probe to remove it.' }[S.tool];
 }
 
@@ -1145,7 +1261,7 @@ function renderBrush() {
 }
 function armBrush(t) {
   if (t == null || (S.brush && S.brush.t === t)) S.brush = null;
-  else { setTool('select'); S.brush = bcList()[t].def(); }
+  else { if (is3D) set3D(false); setTool('select'); S.brush = bcList()[t].def(); }
   cv.classList.toggle('brush', !!S.brush);
   renderBrush(); setHint();
 }
@@ -1163,7 +1279,7 @@ function paintEdge(s, e) {
 }
 
 // ---------------------------------------------------------------- panels
-function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); syncFlowControls(); }
+function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); syncFlowControls(); dirty3D = true; }
 function bcForm(list, e, idp) {
   const v = ([key, n, unit, title]) => `<label class="row">${n} <span><input type="number" step="any" id="${idp}${key}" value="${e[key]}" title="${title}"> ${unit}</span></label>`;
   return `<label class="row">${S.physics === 'solid' ? 'Support / load' : S.physics === 'flow' ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
@@ -1339,7 +1455,12 @@ function pick(px, py) {
   for (let s = S.shapes.length - 1; s >= 0; s--) if (pip(x, y, S.shapes[s].pts)) return { s };
   return null;
 }
+const probeAt = (px, py) => S.probes.findIndex(q => { const [qx, qy] = toPx(q.x, q.y); return Math.hypot(qx - px, qy - py) < 8; });
+// shape drag (select tool): moves on release; a click without moving just selects
+let drag = null;
 cv.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return; // right button: context menu; middle: nothing
+  closeMenu();
   const { px, py } = evtPt(e), w = fromPx(px, py), p = snapPt(w);
   if (S.tool === 'select') {
     const hit = pick(px, py);
@@ -1347,10 +1468,14 @@ cv.addEventListener('pointerdown', e => {
     if (S.brush && S.physics === 'flow' && hit) flash('Obstacle edges are always walls: paint the sides of the box.');
     if (S.brush && hit && hit.e != null) { paintEdge(hit.s, hit.e); return; }
     S.sel = hit; if (hit && hit.e == null) S.touched.material = true;
+    if (!S.brush && hit && hit.s != null) {
+      drag = { s: hit.s, start: w, px, py, orig: S.shapes[hit.s].pts.map(q => [...q]), moved: false };
+      try { cv.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    }
     renderSel(); renderGuide(); return;
   }
   if (S.tool === 'probe') {
-    const k = S.probes.findIndex(q => { const [qx, qy] = toPx(q.x, q.y); return Math.hypot(qx - px, qy - py) < 8; });
+    const k = probeAt(px, py);
     if (k >= 0) { removeProbe(k); return; }
     if (S.probes.length >= 6) { flash('Up to 6 probes.'); return; }
     const [x, y] = clampPt(w);
@@ -1367,6 +1492,12 @@ cv.addEventListener('pointerdown', e => {
 });
 cv.addEventListener('pointermove', e => {
   const { px, py } = evtPt(e), w = fromPx(px, py), p = snapPt(w), hv = $('hover');
+  if (drag) { moveDrag(px, py, w); hv.style.display = 'none'; return; }
+  // what a click would act on: highlighted, named in the tooltip, and the cursor says what dragging does
+  const before = JSON.stringify(S.hover);
+  S.hover = S.tool === 'select' ? (probeAt(px, py) >= 0 ? { probe: probeAt(px, py) } : pick(px, py)) : null;
+  cv.style.cursor = !S.hover || S.brush ? '' : S.hover.s != null && S.hover.e == null ? 'move' : 'pointer';
+  void before;
   if (cur && w[0] >= 0 && w[1] >= 0 && w[0] <= S.W && w[1] <= S.H) {
     const c = cellAt(cur, w[0], w[1]), own = cur.owner[c];
     let val = '';
@@ -1380,8 +1511,13 @@ cv.addEventListener('pointermove', e => {
       void pc;
     }
     hv.style.display = 'block'; hv.style.left = (px + 14) + 'px'; hv.style.top = (py + 14) + 'px';
-    hv.textContent = S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
-  } else hv.style.display = 'none';
+    const line = S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
+    const name = S.hover ? describeHit(S.hover) : '';
+    hv.innerHTML = (name ? `<b>${name}</b><br><span class="muted">${hoverHelp(S.hover)}</span><br>` : '') + line;
+  } else {
+    hv.style.display = S.hover ? 'block' : 'none';
+    if (S.hover) { hv.style.left = (px + 14) + 'px'; hv.style.top = (py + 14) + 'px'; hv.innerHTML = `<b>${describeHit(S.hover)}</b><br><span class="muted">${hoverHelp(S.hover)}</span>`; }
+  }
   if (!S.draft) return;
   if (S.draft.kind === 'poly') { S.draft.preview = [...S.draft.pts, p]; return; }
   if (S.draft.kind === 'rect') {
@@ -1392,18 +1528,157 @@ cv.addEventListener('pointermove', e => {
     S.draft.pts = Array.from({ length: 48 }, (_, k) => clampPt([cx + R * Math.cos(2 * Math.PI * k / 48), cy + R * Math.sin(2 * Math.PI * k / 48)]));
   }
 });
-cv.addEventListener('pointerleave', () => { $('hover').style.display = 'none'; });
-cv.addEventListener('pointerup', () => { if (!S.draft || S.draft.kind === 'poly') return; const pts = S.draft.pts; S.draft = null; if (pts.length >= 3) addShape(pts); });
+cv.addEventListener('pointerleave', () => { $('hover').style.display = 'none'; if (!drag) S.hover = null; });
+cv.addEventListener('pointerup', e => {
+  if (e.button !== 0) return;
+  if (drag) { const d = drag; drag = null; if (d.moved) { apply(false); flash('Moved. Ctrl+Z undoes it.'); } return; }
+  if (!S.draft || S.draft.kind === 'poly') return; const pts = S.draft.pts; S.draft = null; if (pts.length >= 3) addShape(pts);
+});
 cv.addEventListener('dblclick', () => finishPoly());
+// move the dragged shape by the pointer offset (snapped), kept inside the domain
+function moveDrag(px, py, w) {
+  if (!drag.moved && Math.hypot(px - drag.px, py - drag.py) < 4) return;
+  drag.moved = true;
+  let dx = w[0] - drag.start[0], dy = w[1] - drag.start[1];
+  if (S.snap) { const st = niceStep(Math.max(S.W, S.H) / 40); dx = Math.round(dx / st) * st; dy = Math.round(dy / st) * st; }
+  const xs = drag.orig.map(q => q[0]), ys = drag.orig.map(q => q[1]);
+  dx = Math.min(S.W - Math.max(...xs), Math.max(-Math.min(...xs), dx)); dy = Math.min(S.H - Math.max(...ys), Math.max(-Math.min(...ys), dy));
+  S.shapes[drag.s].pts = drag.orig.map(([x, y]) => [x + dx, y + dy]);
+}
+function nudge(s, dx, dy) {
+  const pts = S.shapes[s].pts, xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
+  dx = Math.min(S.W - Math.max(...xs), Math.max(-Math.min(...xs), dx)); dy = Math.min(S.H - Math.max(...ys), Math.max(-Math.min(...ys), dy));
+  S.shapes[s].pts = pts.map(([x, y]) => [x + dx, y + dy]); apply(false);
+}
+function duplicateShape(s) {
+  const sh = S.shapes[s], st = niceStep(Math.max(S.W, S.H) / 40);
+  const copy = { ...sh, pts: sh.pts.map(q => [...q]), edges: sh.edges.map(cloneEdge) };
+  S.shapes.push(copy); S.sel = { s: S.shapes.length - 1 }; nudge(S.shapes.length - 1, st, -st);
+}
+function deleteShape(s) { S.shapes.splice(s, 1); S.sel = null; apply(false); flash('Deleted. Ctrl+Z brings it back.'); }
 window.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
-  if (e.key === 'Escape') { S.draft = null; if (S.brush) armBrush(null); }
+  const mod = e.ctrlKey || e.metaKey, selShape = S.sel && S.sel.s != null && S.sel.e == null && S.shapes[S.sel.s];
+  if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+  if (mod && e.key.toLowerCase() === 'd' && selShape) { e.preventDefault(); duplicateShape(S.sel.s); return; }
+  if (mod) return;
+  if (e.key === 'Escape') { S.draft = null; closeMenu(); if (S.brush) armBrush(null); }
   else if (e.key === 'Enter') finishPoly();
-  else if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel && S.sel.s != null && S.sel.e == null) { S.shapes.splice(S.sel.s, 1); S.sel = null; apply(false); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && selShape) deleteShape(S.sel.s);
+  else if (e.key.startsWith('Arrow') && selShape) {
+    e.preventDefault();
+    const st = niceStep(Math.max(S.W, S.H) / 40) / (e.shiftKey ? 10 : 1), d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key];
+    nudge(S.sel.s, ...d);
+  }
   else if (e.key === ' ') { e.preventDefault(); toggleRun(); }
-  else { const t = { s: 'select', r: 'rect', c: 'circle', p: 'poly', t: 'probe' }[e.key.toLowerCase()]; if (t) setTool(t); }
+  else if (e.key.toLowerCase() === 'v') set3D(!is3D);
+  else { const t ={ s: 'select', r: 'rect', c: 'circle', p: 'poly', t: 'probe' }[e.key.toLowerCase()]; if (t) setTool(t); }
 });
+
+// ---------------------------------------------------------------- right-click menu
+function describeHit(h) {
+  if (!h) return '';
+  if (h.probe != null) return `Probe P${h.probe + 1}`;
+  if (h.side != null) return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${FBC[S.flow.sides[h.side].t].name}`;
+  const sh = S.shapes[h.s]; if (!sh) return '';
+  if (h.e != null) { const list = S.physics === 'solid' ? MBC : HBC, bc = S.physics === 'solid' ? sh.edges[h.e].m : sh.edges[h.e]; return `Edge ${h.e + 1} of shape ${h.s + 1} · ${list[bc.t].name}`; }
+  return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : ''}`;
+}
+function hoverHelp(h) {
+  if (!h) return '';
+  if (h.probe != null) return 'right-click to remove';
+  if (h.s != null && h.e == null) return S.brush ? 'the brush paints edges, not shapes' : 'click to select · drag to move · right-click for options';
+  return S.brush ? 'click to paint this condition' : 'click to select · right-click to change its condition';
+}
+function closeMenu() { const m = $('ctx'); if (m) m.style.display = 'none'; }
+// items: {label, act, sw (colour), cur, key, sub: [items]} | {head} | 'sep'
+function showMenu(px, py, items) {
+  const m = $('ctx');
+  const render = (list, back) => {
+    m.innerHTML = '';
+    if (back) { const b = document.createElement('button'); b.innerHTML = '‹ back'; b.className = 'back'; b.onclick = ev => { ev.stopPropagation(); render(items); }; m.appendChild(b); }
+    for (const it of list) {
+      if (it === 'sep') { m.appendChild(document.createElement('hr')); continue; }
+      if (it.head) { const h = document.createElement('div'); h.className = 'h'; h.textContent = it.head; m.appendChild(h); continue; }
+      const b = document.createElement('button');
+      b.innerHTML = `${it.sw ? `<i class="sw" style="background:${it.sw}"></i>` : ''}<span>${it.label}</span>${it.cur ? '<span class="k">✓</span>' : it.sub ? '<span class="k">›</span>' : it.key ? `<span class="k">${it.key}</span>` : ''}`;
+      if (it.danger) b.classList.add('danger');
+      b.onclick = ev => { ev.stopPropagation(); if (it.sub) { render(it.sub, true); return; } closeMenu(); it.act(); };
+      m.appendChild(b);
+    }
+  };
+  render(items);
+  m.style.display = 'block';
+  const wr = $('stageWrap').getBoundingClientRect(), mr = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(px, wr.width - mr.width - 4)) + 'px';
+  m.style.top = Math.max(4, Math.min(py, wr.height - mr.height - 4)) + 'px';
+}
+function focusInspector(id) { renderSel(); const el = $(id); if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); el.select && el.select(); } }
+function menuFor(hit, px, py) {
+  const w = fromPx(px, py), items = [];
+  if (hit && hit.probe != null) {
+    items.push({ head: describeHit(hit) }, { label: 'Remove this probe', act: () => removeProbe(hit.probe), danger: true });
+  } else if (hit && hit.side != null) {
+    const k = hit.side, sd = S.flow.sides[k];
+    items.push({ head: describeHit(hit) }, ...FBC.map((b, i) => ({ label: b.name, sw: b.col, cur: sd.t === i, act: () => setFlowSide(k, { ...b.def(), T: sd.T ?? (i === 1 ? 20 : null) }) })),
+      'sep', { label: 'Edit its values in the Inspector…', act: () => focusInspector(FBC[sd.t].p ? 'f_a' : 'f_t') });
+  } else if (hit && hit.e != null) {
+    const sh = S.shapes[hit.s], ed = sh.edges[hit.e], solidMode = S.physics === 'solid', list = solidMode ? MBC : HBC, bc = solidMode ? ed.m : ed;
+    const set = obj => { if (solidMode) ed.m = obj; else Object.assign(ed, obj); S.touched.edges = true; S.sel = { s: hit.s, e: hit.e }; apply(true); };
+    items.push({ head: describeHit(hit) }, ...list.map((b, i) => ({ label: b.name, sw: b.col, cur: bc.t === i, act: () => set(bc.t === i ? { ...bc } : b.def()) })), 'sep',
+      { label: 'Use this condition on every edge of the shape', act: () => { sh.edges = sh.edges.map(old => solidMode ? { ...old, m: { ...ed.m } } : { ...cloneEdge(ed), m: { ...old.m } }); S.touched.edges = true; apply(true); } },
+      ...(list[bc.t].p ? [{ label: 'Edit its values in the Inspector…', act: () => focusInspector(solidMode ? 'm_a' : 'e_a') }] : []),
+      { label: 'Select the whole shape', act: () => { S.sel = { s: hit.s }; renderSel(); } });
+  } else if (hit && hit.s != null) {
+    const s = hit.s, sh = S.shapes[s];
+    const tempItem = S.physics === 'heat' ? [{ label: 'Initial temperature…', act: () => focusInspector('s_T0') }]
+      : S.physics === 'flow' && S.flow.heat && isObstacle(sh) ? [{ label: 'Surface temperature…', act: () => focusInspector('s_Ts') }] : [];
+    items.push({ head: describeHit(hit) },
+      { label: 'Material', sub: Object.entries(MAT).map(([k, m]) => ({ label: m.name, sw: m.col, cur: sh.mat === k, act: () => { sh.mat = k; S.touched.material = true; S.sel = { s }; apply(true); } })) },
+      ...tempItem, 'sep',
+      { label: 'Duplicate', key: 'Ctrl+D', act: () => duplicateShape(s) },
+      { label: 'Bring to front', act: () => { S.shapes.push(...S.shapes.splice(s, 1)); S.sel = { s: S.shapes.length - 1 }; apply(false); } },
+      { label: 'Send to back', act: () => { S.shapes.unshift(...S.shapes.splice(s, 1)); S.sel = { s: 0 }; apply(false); } }, 'sep',
+      { label: 'Delete shape', key: 'Del', danger: true, act: () => deleteShape(s) });
+  } else {
+    const inside = w[0] >= 0 && w[1] >= 0 && w[0] <= S.W && w[1] <= S.H;
+    items.push({ head: inside ? `Here: (${fmtLen(w[0])}, ${fmtLen(w[1])})` : 'WorldSim' },
+      ...(inside ? [{ label: 'Add a probe here', act: () => { if (S.probes.length >= 6) { flash('Up to 6 probes.'); return; } S.probes.push({ x: w[0], y: w[1] }); hist.probes.push(hist.t.map(() => NaN)); fhist.probes.push(fhist.t.map(() => NaN)); renderProbes(); saveHash(); } }] : []),
+      { label: 'Draw a rectangle', key: 'R', act: () => setTool('rect') }, { label: 'Draw a circle', key: 'C', act: () => setTool('circle') }, { label: 'Draw a polygon', key: 'P', act: () => setTool('poly') },
+      'sep', { label: 'Examples…', act: openExamples });
+  }
+  if (undoStack.length > 1) items.push('sep', { label: 'Undo', key: 'Ctrl+Z', act: undo });
+  showMenu(px, py, items);
+}
+cv.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const { px, py } = evtPt(e);
+  if (S.draft && S.draft.kind === 'poly') { finishPoly(); return; } // right-click closes a polygon
+  if (S.draft) { S.draft = null; return; }
+  if (S.brush) { armBrush(null); flash('Brush off.'); return; }
+  const k = probeAt(px, py), hit = k >= 0 ? { probe: k } : pick(px, py);
+  if (hit && hit.probe == null) { S.sel = hit; renderSel(); renderGuide(); }
+  menuFor(hit, px, py);
+});
+document.addEventListener('pointerdown', e => { if (!e.target.closest || !e.target.closest('#ctx')) closeMenu(); });
+
+// ---------------------------------------------------------------- undo / redo (whole setups, as in share links)
+let undoStack = [], redoStack = [], restoring = false;
+// what counts as an edit: not the tab, speed or view choices
+const editKey = st => JSON.stringify({ ...st, ph: 0, sp: 0, so: { ...st.so, view: 0, scale: 0 }, fl: { ...st.fl, view: 0, tracers: 0 } });
+function recordUndo(st) {
+  if (restoring) return;
+  const top = undoStack[undoStack.length - 1];
+  if (top && editKey(top) === editKey(st)) { undoStack[undoStack.length - 1] = st; return; }
+  undoStack.push(st); redoStack = [];
+  if (undoStack.length > 100) undoStack.shift();
+}
+function restore(st) { restoring = true; try { loadState({ ...st, ph: S.physics }); S.sel = null; renderAll(); } finally { restoring = false; } }
+function undo() { if (undoStack.length < 2) { flash('Nothing to undo.'); return; } redoStack.push(undoStack.pop()); restore(undoStack[undoStack.length - 1]); flash('Undone. Ctrl+Y redoes it.'); }
+function redo() { if (!redoStack.length) { flash('Nothing to redo.'); return; } const st = redoStack.pop(); undoStack.push(st); restore(st); flash('Redone.'); }
 function setTool(t) {
+  if (is3D && t !== 'select') set3D(false); // drawing happens in 2D
   S.tool = t; S.draft = null;
   if (t !== 'select' && S.brush) { S.brush = null; cv.classList.remove('brush'); renderBrush(); }
   document.querySelectorAll('.tool').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
@@ -1629,23 +1904,29 @@ $('exBtn').onclick = openExamples; $('emptyEx').onclick = openExamples; $('empty
 $('exClose').onclick = () => $('exDlg').close();
 
 // ---------------------------------------------------------------- share link
+// the whole setup as plain data (share links and undo)
+function stateObj() {
+  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, fl: S.flow,
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, e: s.edges.map(e => [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) }));
+}
 function saveHash() {
-  const st = { v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, fl: S.flow,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, e: s.edges.map(e => [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) };
+  const st = stateObj();
+  recordUndo(st);
   history.replaceState(null, '', location.search + '#s=' + btoa(unescape(encodeURIComponent(JSON.stringify(st)))));
 }
 function loadHash() {
   const m = location.hash.match(/#s=(.+)/); if (!m) return false;
-  try {
-    const st = JSON.parse(decodeURIComponent(escape(atob(m[1]))));
+  try { loadState(JSON.parse(decodeURIComponent(escape(atob(m[1]))))); return true; } catch { return false; }
+}
+function loadState(st) {
+  {
     Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0]) => ({ t, a, b, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
     S.touched = { material: true, edges: true, fluid: true };
     S.physics = ['solid', 'flow'].includes(st.ph) ? st.ph : 'heat'; setTabs();
     $('res').value = String(S.N); layout(); syncSolidControls(); syncFlowControls(); apply(false); setSpeed(st.sp || 10);
-    return true;
-  } catch { return false; }
+  }
 }
 $('shareBtn').onclick = async () => { saveHash(); try { await navigator.clipboard.writeText(location.href); flash('Link copied: it reopens this exact setup.'); } catch { flash('Copy the address bar: it holds this setup.'); } };
 
@@ -1674,10 +1955,14 @@ if (+q.get('t') > 0 && S.physics === 'flow') flowAdvanceTo(+q.get('t'));
 if (q.get('examples')) openExamples();
 if (q.get('study')) await runStudy();
 if (q.get('run')) { S.running = true; setPlay(); }
+if (q.get('sel')) { S.sel = { s: +q.get('sel') }; renderSel(); }
+if (q.get('v3d')) set3D(true);
+if (q.get('ctx')) { const [x, y] = q.get('ctx').split(',').map(Number), [px, py] = toPx(x, y), k = probeAt(px, py), hit = k >= 0 ? { probe: k } : pick(px, py); if (hit && hit.probe == null) S.sel = hit; S.hover = hit; renderSel(); menuFor(hit, px, py); }
 renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
   S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, flowAdvanceTo,
+  undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0 }),
   flowState: () => {
     let tspan = NaN;
     if (flow && S.flow.heat) { flowBufs(fA); W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n); let lo = Infinity, hi = -Infinity; for (let c = 0; c < fA.n; c++) if (!fA.solid[c]) { lo = Math.min(lo, T[c]); hi = Math.max(hi, T[c]); } tspan = hi - lo; }
