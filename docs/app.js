@@ -42,9 +42,12 @@ const FBC = [
   { name: 'Moving wall', col: '#00a888', p: [['a', 'U', 'm/s', 'Speed of the wall along itself: +x on the bottom and top, +y on the left and right']], def: () => ({ t: 3, a: 0.02 }) },
   { name: 'Slip', col: '#d28e05', def: () => ({ t: 4, a: 0 }) },
 ];
-// properties near 300 K (Incropera A.4, A.6): kinematic viscosity, density, thermal diffusivity, heat capacity, conductivity
-const FLUIDS = { air: { name: 'air', nu: 15.89e-6, rho: 1.1614, alpha: 22.5e-6, cp: 1007, k: 0.0263 },
-  water: { name: 'water', nu: 0.858e-6, rho: 997, alpha: 0.147e-6, cp: 4179, k: 0.613 } };
+// properties near 300 K (Incropera A.4, A.6): kinematic viscosity, density, thermal diffusivity, heat capacity, conductivity,
+// thermal expansion coefficient β (1/K; air: ideal gas, β = 1/T)
+const FLUIDS = { air: { name: 'air', nu: 15.89e-6, rho: 1.1614, alpha: 22.5e-6, cp: 1007, k: 0.0263, beta: null },
+  water: { name: 'water', nu: 0.858e-6, rho: 997, alpha: 0.147e-6, cp: 4179, k: 0.613, beta: 2.76e-4 } };
+const GRAV = 9.81;
+const betaOf = (fl, Tc) => fl.beta ?? 1 / (Tc + 273.15);
 const SIDE_NAMES = ['left', 'right', 'bottom', 'top']; // FFI order: XM, XP, YM, YP
 const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23']; // dark-mode categorical order
 const CHROME = { surface: '#191919', ink: '#efefef', ink2: '#9c9c9c', grid: '#303030', axis: '#474747' };
@@ -68,7 +71,7 @@ const S = {
   touched: { material: false, edges: false, fluid: false },
 };
 // side.T: inflow temperature, or a wall's fixed temperature (null = insulated); used when heat is on
-const defaultFlow = () => ({ fluid: 'air', view: 'speed', tracers: true, heat: false, sides: [{ t: 1, a: 0.05, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] });
+const defaultFlow = () => ({ fluid: 'air', view: 'speed', tracers: true, heat: false, buoy: false, sides: [{ t: 1, a: 0.05, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] });
 S.flow = defaultFlow();
 const newEdge = () => ({ t: 3, a: 10, b: 20, m: { t: 0, a: 0, b: 0 } });
 const cloneEdge = e => ({ t: e.t, a: e.a, b: e.b, m: { ...e.m } });
@@ -284,15 +287,28 @@ const fget = what => flow ? W.ws_flow_get(flow, what) : 0;
 const isObstacle = s => !MAT[s.mat].fluid;
 // a side's temperature for the solver: inflow (default 20 °C), fixed wall, else NaN (insulated / not applicable)
 const sideTemp = s => s.t === 1 ? (Number.isFinite(s.T) ? s.T : 20) : (s.t === 0 || s.t === 3) && Number.isFinite(s.T) ? s.T : NaN;
-function flowT0() { const inl = S.flow.sides.find(s => s.t === 1); return inl ? sideTemp(inl) : 20; }
+const setTemps = () => [...S.flow.sides.map(sideTemp).filter(Number.isFinite), ...S.shapes.filter(isObstacle).map(s => s.T0)];
+// starting and reference temperature: the inflow's, else the middle of the set temperatures, else 20 °C
+function flowT0() {
+  const inl = S.flow.sides.find(s => s.t === 1); if (inl) return sideTemp(inl);
+  const ts = setTemps(); return ts.length ? 0.5 * (Math.max(...ts) + Math.min(...ts)) : 20;
+}
 // spread of the set temperatures (sides and obstacles): the scale for "how fast is T still changing"
 function tempSpan() {
-  const ts = [flowT0(), ...S.flow.sides.map(sideTemp).filter(Number.isFinite), ...S.shapes.filter(isObstacle).map(s => s.T0)];
+  const ts = [flowT0(), ...setTemps()];
   return Math.max(Math.max(...ts) - Math.min(...ts), 1e-9);
 }
+// natural convection (Boussinesq): warm fluid gets an upward force g·β·(T − Tref) per unit mass
+const buoyOn = () => !!(S.flow.heat && S.flow.buoy);
+function rayleigh() { // Ra = g·β·ΔT·H³/(ν·α), ΔT = spread of the set temperatures, H = box height
+  const fl = fluidNow(), ts = setTemps(); if (ts.length < 2) return 0;
+  return GRAV * betaOf(fl, flowT0()) * (Math.max(...ts) - Math.min(...ts)) * S.H ** 3 / (fl.nu * fl.alpha);
+}
+const buoySpeed = () => buoyOn() ? fluidNow().alpha / S.H * Math.sqrt(Math.max(rayleigh(), 1)) : 0; // convective velocity scale α√Ra/H
 // Churchill & Bernstein (1977) correlation for the mean Nusselt number of a cylinder in cross-flow
 const churchillBernstein = (Re, Pr) => 0.3 + 0.62 * Re ** 0.5 * Pr ** (1 / 3) / (1 + (0.4 / Pr) ** (2 / 3)) ** 0.25 * (1 + (Re / 282000) ** (5 / 8)) ** 0.8;
-function driverSpeed() { return Math.max(1e-9, ...S.flow.sides.map(s => s.t === 1 || s.t === 3 ? Math.abs(s.a) : 0)); }
+function forcedSpeed() { return Math.max(1e-9, ...S.flow.sides.map(s => s.t === 1 || s.t === 3 ? Math.abs(s.a) : 0)); }
+function driverSpeed() { return Math.max(forcedSpeed(), buoySpeed()); }
 function setupFlow(keep) {
   const A = cur;
   const same = flow && fA && fA.g.nx === A.g.nx && fA.g.ny === A.g.ny;
@@ -307,6 +323,7 @@ function setupFlow(keep) {
   const body = new Float64Array(A.n);
   for (let c = 0; c < A.n; c++) if (solid[c]) body[c] = S.shapes[A.owner[c]].T0;
   withBufs([Float64Array.from(S.flow.sides.map(sideTemp)), body], (pt, pb) => W.ws_flow_heat(flow, S.flow.heat ? 1 : 0, fluidNow().alpha, pt, pb, flowT0(), keep && same ? 1 : 0));
+  W.ws_flow_buoyancy(flow, buoyOn() ? GRAV : 0, betaOf(fluidNow(), flowT0()), flowT0());
   flowCase = detectFlowCase();
   if (!(keep && same)) { fhist = { t: [], probes: S.probes.map(() => []), wake: [] }; initTracers(); flowFF = false; }
   readFlow(); sampleFlow(true);
@@ -392,7 +409,7 @@ function advanceFlow(dtReal) {
   if (flowFF) {
     const U = driverSpeed(), L = Math.max(S.W, S.H);
     if (fget(6) * L / (U * U) < 1e-5 && (!S.flow.heat || fget(10) * L / U / tempSpan() < 1e-5)) { flowFF = false; S.running = false; setPlay(); flash('Steady state: the flow no longer changes.'); }
-    else if (fget(0) > 300 * L / U) { flowFF = false; S.running = false; setPlay(); flash('No steady state: this flow keeps changing (it is unsteady).'); }
+    else if (fget(0) > Math.max(300 * L / U, buoyOn() ? 1.5 * S.H * S.H / fluidNow().alpha : 0)) { flowFF = false; S.running = false; setPlay(); flash('No steady state: this flow keeps changing (it is unsteady).'); }
   }
 }
 let msPerFlowStep = 2;
@@ -406,14 +423,27 @@ function sampleFlow(force) {
 }
 function detectFlowCase() {
   const obst = S.shapes.filter(isObstacle), [L, R, B, T] = S.flow.sides, nu = fluidNow().nu;
-  if (!obst.length && Math.abs(S.W - S.H) < 1e-9 * S.W && L.t === 0 && R.t === 0 && B.t === 0 && T.t === 3 && T.a !== 0) {
+  const square = Math.abs(S.W - S.H) < 1e-9 * S.W;
+  // natural convection in a square box: one side wall hot, the other cold, top and bottom insulated
+  if (!obst.length && square && S.flow.heat && [L, R, B, T].every(s => s.t === 0) && Number.isFinite(L.T) && Number.isFinite(R.T) && L.T !== R.T && !Number.isFinite(B.T) && !Number.isFinite(T.T)) {
+    const Ra = rayleigh(), k = Math.min(6, Math.max(3, Math.round(Math.log10(Math.max(Ra, 1)))));
+    const fixRa = ra => () => { const fl = fluidNow(), Tm = 0.5 * (L.T + R.T), s = Math.sign(L.T - R.T);
+      const dT = ra * fl.nu * fl.alpha / (GRAV * betaOf(fl, Tm) * S.H ** 3);
+      L.T = Tm + s * dT / 2; R.T = Tm - s * dT / 2; S.flow.buoy = true; setupFlow(false); renderAll(); saveHash(); };
+    if (!S.flow.buoy) return { kind: 'hint', name: 'Box heated from the side', text: 'Without buoyancy the fluid stays still and heat only conducts across (Nu = 1). Turn on buoyancy to let warm fluid rise: then it compares with the de Vahl Davis benchmark.', fix: fixRa(10 ** k), fixLabel: 'Turn on buoyancy' };
+    if (Math.abs(Ra / 10 ** k - 1) <= 0.02) return { kind: 'heatcavity', badge: 'ref', Ra, k, hot: L.T > R.T ? 0 : 1, dT: Math.abs(L.T - R.T), name: `Natural convection in a heated box at Ra = 10${'³⁴⁵⁶'[k - 3]} vs de Vahl Davis (1983)`,
+      formula: 'benchmark mean Nusselt number of the hot wall, Nu = h·H/k, and the peak velocities on the centrelines (Pr = 0.71; fine-grid solution); compare once steady' };
+    const kk = Math.min(5, k);
+    return { kind: 'hint', Ra, name: 'Box heated from the side', text: `Benchmark data exist for Ra = 10³, 10⁴, 10⁵ and 10⁶. Now Ra = gβΔT·H³/(να) = ${Ra.toPrecision(3)}: set the temperature difference to ${(10 ** kk * fluidNow().nu * fluidNow().alpha / (GRAV * betaOf(fluidNow(), 0.5 * (L.T + R.T)) * S.H ** 3)).toPrecision(3)} K for Ra = 10${'³⁴⁵'[kk - 3]}.`, fix: fixRa(10 ** kk) };
+  }
+  if (!obst.length && square && L.t === 0 && R.t === 0 && B.t === 0 && T.t === 3 && T.a !== 0) {
     const Re = Math.abs(T.a) * S.W / nu, U100 = 100 * nu / S.W;
     if (Math.abs(Re / 100 - 1) <= 0.02) return { kind: 'cavity', badge: 'ref', Re, U: T.a, name: 'Lid-driven cavity at Re = 100 vs Ghia, Ghia & Shin (1982)', formula: 'benchmark centreline velocities (fine-grid multigrid solution); compare once the flow is steady' };
     return { kind: 'hint', Re, name: 'Lid-driven cavity', text: `Benchmark data exist for Re = 100. Now Re = ${Re.toPrecision(3)}: set the lid speed to ${fmtSpeed(U100)} to compare.`, fix: () => { S.flow.sides[3].a = Math.sign(T.a) * U100; setupFlow(false); renderAll(); saveHash(); } };
   }
   if (!obst.length && L.t === 1 && L.a > 0 && R.t === 2 && B.t === 0 && T.t === 0) {
     const Re = L.a * S.H / nu, Le = 0.05 * Re * S.H;
-    if (S.flow.heat && Number.isFinite(B.T) && B.T === T.T && Math.abs(B.T - sideTemp(L)) > 1e-9) {
+    if (S.flow.heat && !buoyOn() && Number.isFinite(B.T) && B.T === T.T && Math.abs(B.T - sideTemp(L)) > 1e-9) {
       const Pe = L.a * 2 * S.H / fluidNow().alpha, Lt = 0.0115 * Pe * 2 * S.H; // thermal entrance (Shah & London)
       return { kind: 'heatchannel', badge: 'exact', Re, U: L.a, Le, Lt, Pe, Tw: B.T, Tin: sideTemp(L), name: 'Heated channel: the developed Nusselt number',
         formula: 'both walls at one temperature, flow and temperature profile fully developed: Nu = h·2H/k = 7.541 (Shah & London 1978)' };
@@ -435,9 +465,28 @@ function detectFlowCase() {
 function flowCheck() {
   const cs = flowCase; if (!cs || !fu || fget(0) <= 0) return null;
   const { nx, ny, dx, dy } = fA.g;
+  // u on the vertical centreline (cell row j), v on the horizontal centreline (cell column i)
+  const col = j => nx % 2 === 0 ? fu[j * (nx + 1) + nx / 2] : 0.5 * (fu[j * (nx + 1) + (nx - 1) / 2] + fu[j * (nx + 1) + (nx + 1) / 2]);
+  const row = i => ny % 2 === 0 ? fv[(ny / 2) * nx + i] : 0.5 * (fv[((ny - 1) / 2) * nx + i] + fv[((ny + 1) / 2) * nx + i]);
+  if (cs.kind === 'heatcavity') {
+    const B = DVD[cs.k], s = cs.hot === 0 ? 1 : -1, sc = fluidNow().alpha / S.H; // velocities in units of α/H, mirrored so the hot wall is at x = 0
+    const up = Array.from({ length: ny }, (_, j) => [(j + 0.5) / ny, s * col(j) / sc]);
+    const vp = Array.from({ length: nx }, (_, i) => [s > 0 ? (i + 0.5) / nx : 1 - (i + 0.5) / nx, row(i) / sc]).sort((a, b) => a[0] - b[0]);
+    const [yu, um] = peak(up), [xv, vm] = peak(vp);
+    // Nu = (heat through the wall per unit depth)/(k·ΔT); side_heat is the wall-normal gradient summed over the wall (into the fluid > 0)
+    const nuL = W.ws_flow_side_heat(flow, 0) / (S.flow.sides[0].T - S.flow.sides[1].T), nuR = -W.ws_flow_side_heat(flow, 1) / (S.flow.sides[0].T - S.flow.sides[1].T);
+    const [nuH, nuC] = cs.hot === 0 ? [nuL, nuR] : [nuR, nuL];
+    const warm = fget(10) * S.H / driverSpeed() / cs.dT, cells = Math.round(S.H / dy);
+    const notes = [`cold wall Nu = ${nuC.toFixed(3)}`, `peak u on the vertical centreline ${um.toFixed(2)} at y/H = ${yu.toFixed(3)} (benchmark ${B.u} at ${B.yu})`,
+      `peak v on the horizontal centreline ${vm.toFixed(2)} at x/H = ${xv.toFixed(3)} from the hot wall (benchmark ${B.v} at ${B.xv}), velocities in units of α/H = ${fmtSpeed(sc)}`,
+      `${cells} cells across${cells < B.n ? `: the wall layers are thin at this Ra, use at least ${B.n} for ~1%` : ''}`,
+      warm > 1e-3 ? 'still developing: compare once steady (Steady state button)' : 'steady'];
+    return { main: Math.abs(nuH / B.nu - 1), label: 'Nusselt number difference', extra: `hot wall Nu = ${nuH.toFixed(3)} vs benchmark ${B.nu}; ${notes.join('; ')}.`,
+      chart: { xlabel: 'position along the centreline (y/H for u, x/H from the hot wall for v)', ylabel: 'velocity / (α/H)', series: [
+        { name: 'u(y) sim', color: SERIES[0], pts: up }, { name: 'u ref', color: SERIES[0], pts: [[B.yu, B.u]], dots: true },
+        { name: 'v(x) sim', color: SERIES[1], pts: vp }, { name: 'v ref', color: SERIES[1], pts: [[B.xv, B.v]], dots: true }] } };
+  }
   if (cs.kind === 'cavity') {
-    const col = j => nx % 2 === 0 ? fu[j * (nx + 1) + nx / 2] : 0.5 * (fu[j * (nx + 1) + (nx - 1) / 2] + fu[j * (nx + 1) + (nx + 1) / 2]);
-    const row = i => ny % 2 === 0 ? fv[(ny / 2) * nx + i] : 0.5 * (fv[((ny - 1) / 2) * nx + i] + fv[((ny + 1) / 2) * nx + i]);
     const up = [[0, 0], ...Array.from({ length: ny }, (_, j) => [(j + 0.5) / ny, col(j) / cs.U]), [1, 1]];
     const vp = [[0, 0], ...Array.from({ length: nx }, (_, i) => [(i + 0.5) / nx, row(i) / cs.U]), [1, 0]];
     const gu = [], gv = [];
@@ -495,6 +544,18 @@ function cylHeat(cs) {
   if (Math.abs(dT) < 1e-9) return '';
   const Nu = fget(11) / (Math.PI * fl.alpha * dT), ref = churchillBernstein(cs.Re, fl.nu / fl.alpha);
   return ` Heat: mean Nu = hD/k = ${Nu.toFixed(2)} (${fmtE(fget(11) * fl.rho * fl.cp)} W per metre of cylinder); the Churchill–Bernstein correlation gives ${ref.toFixed(2)} for an unconfined cylinder (correlations scatter ±20%, and the stepped surface on this grid adds error: information, not a validation).`;
+}
+// de Vahl Davis (1983) benchmark, square cavity heated from the side, Pr = 0.71: mean Nusselt number, peak u on the vertical
+// centreline (units α/H) and where, peak v on the horizontal centreline and where; n = cells across for about 1% in Nu here
+const DVD = { 3: { nu: 1.118, u: 3.649, yu: 0.813, v: 3.697, xv: 0.178, n: 24 }, 4: { nu: 2.243, u: 16.178, yu: 0.823, v: 19.617, xv: 0.119, n: 40 },
+  5: { nu: 4.519, u: 34.73, yu: 0.855, v: 68.59, xv: 0.066, n: 72 }, 6: { nu: 8.800, u: 64.63, yu: 0.850, v: 219.36, xv: 0.0379, n: 160 } };
+// peak of a sampled profile [[x, y]…], refined by a parabola through the largest sample and its neighbours
+function peak(tab) {
+  let m = 0; for (let k = 1; k < tab.length; k++) if (tab[k][1] > tab[m][1]) m = k;
+  if (m === 0 || m === tab.length - 1) return tab[m];
+  const [[x0, a], [x1, b], [x2, c]] = [tab[m - 1], tab[m], tab[m + 1]], d = a - 2 * b + c, h = 0.5 * (x2 - x0);
+  if (!(d < 0)) return tab[m];
+  const t = 0.5 * (a - c) / d; return [x1 + t * h, b - 0.25 * (a - c) * t];
 }
 function interp(tab, x) {
   for (let k = 1; k < tab.length; k++) if (x <= tab[k][0]) { const [a, b] = [tab[k - 1], tab[k]]; return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0] || 1); }
@@ -696,7 +757,7 @@ function draw() {
   for (let y = 0; y <= S.H + 1e-12; y += step) { const [, py] = toPx(0, y); ctx.moveTo(x0, py); ctx.lineTo(x0 + wpx, py); }
   ctx.stroke();
   ctx.fillStyle = CHROME.ink2; ctx.font = '11px system-ui'; ctx.textAlign = 'left';
-  ctx.fillText(`${fmtLen(S.W)} × ${fmtLen(S.H)} · grid lines every ${fmtLen(step)}`, x0, y0 - 8);
+  ctx.fillText(`${fmtLen(S.W)} × ${fmtLen(S.H)} · grid lines every ${fmtLen(step)}${S.physics === 'flow' && buoyOn() ? ' · gravity ↓ (warm rises)' : ''}`, x0, y0 - 8);
 
   if (S.physics === 'flow' && fA && fu) drawFlow(x0, y0, wpx, hpx);
   else if (cur && cur.nb > 0) {
@@ -841,6 +902,11 @@ function scene3D() {
     { p: [W3 / 2, 0, 0], text: `width ${fmtLen(W3)}` }, { p: [0, H3 / 2, 0], text: `height ${fmtLen(H3)}` },
     { p: [W3, H3, -depth / 2], text: `depth z: ${di.word}`, color: '#7fd1c6' },
   ];
+  if (S.physics === 'flow' && buoyOn()) { // which way is down: an arrow beside the box
+    const x = W3 * 1.08, a = [x, H3 * 0.8, 0], b = [x, H3 * 0.3, 0], amber = [0.82, 0.56, 0.02], d = 0.04 * H3;
+    seg(a, b, amber); seg(b, [x - d, b[1] + 1.5 * d, 0], amber); seg(b, [x + d, b[1] + 1.5 * d, 0], amber);
+    labels.push({ p: [x, H3 * 0.86, 0], text: 'gravity', color: '#d28e05' });
+  }
   if (sel) { const c = sel.pts.reduce((a, p) => [a[0] + p[0] / sel.pts.length, a[1] + p[1] / sel.pts.length], [0, 0]); labels.push({ p: [c[0], c[1], zf], text: describeHit(S.sel), color: '#ffffff' }); }
   if (S.physics === 'flow' && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
   return { bounds: { W: W3, H: H3, depth }, solid: mesh, glass: { pos: new Float32Array(glass.pos), col: new Float32Array(glass.col), nrm: new Float32Array(glass.nrm) }, lines, labels, legend: legendInfo(), caption: di.text };
@@ -1142,7 +1208,8 @@ function frame() {
 function heatStatus() {
   if (!S.flow.heat || !flow) return [];
   const fl = fluidNow(), k = fl.rho * fl.cp, qb = fget(11) * k, qw = fget(12) * k, hi = fget(13) * k, ho = fget(14) * k;
-  const gain = qb + qw + hi, mis = Math.abs(gain - ho) / Math.max(Math.abs(gain), Math.abs(ho), 1e-30);
+  // relative to the larger of the flows and the conduction scale k·ΔT (a closed box carries nothing out: walls in ≈ walls out)
+  const gain = qb + qw + hi, mis = Math.abs(gain - ho) / Math.max(Math.abs(gain), Math.abs(ho), fl.k * tempSpan(), 1e-30);
   const rate = fget(10) * Math.max(S.W, S.H) / driverSpeed() / tempSpan();
   return [`heat in: bodies ${fmtE(qb)} W/m, walls ${fmtE(qw)} W/m, inflow ${fmtE(hi)} W/m · out with the flow ${fmtE(ho)} W/m${ho || gain ? ` (mismatch ${mis.toExponential(1)}, → 0 when steady)` : ''}`,
     `temperature change rate ${fmtE(rate)}`];
@@ -1190,16 +1257,16 @@ function setHint() {
 
 // ---------------------------------------------------------------- guide (steps + next)
 function flowGuide() {
-  const sd = S.flow.sides, driven = sd.some(s => (s.t === 1 || s.t === 3) && s.a !== 0);
+  const sd = S.flow.sides, driven = sd.some(s => (s.t === 1 || s.t === 3) && s.a !== 0) || (buoyOn() && rayleigh() > 0);
   const inflow = sd.some(s => s.t === 1 && s.a !== 0), out = sd.some(s => s.t === 2);
   const chk = lastFlowCheck && Number.isFinite(lastFlowCheck.main);
   const st = { shape: true, material: S.touched.fluid, edges: driven && (!inflow || out), run: fget(0) > 0, check: !!(flowCase && flowCase.kind !== 'hint' && chk) };
   let next;
   if (!st.material) next = { step: 'material', txt: `The whole box is ${fluidNow().name}; shapes you draw become obstacles. Pick the fluid in the bar below the canvas, or keep ${fluidNow().name}.`, act: [`Keep ${fluidNow().name}`, () => { S.touched.fluid = true; renderGuide(); }] };
-  else if (!driven) next = { step: 'edges', txt: 'Make the fluid move: pick Inflow (or Moving wall) below and click a side of the box.', act: ['Inflow', () => armBrush(1)] };
+  else if (!driven) next = { step: 'edges', txt: 'Make the fluid move: pick Inflow (or Moving wall) below and click a side of the box, or heat one side and tick “warm rises”.', act: ['Inflow', () => armBrush(1)] };
   else if (inflow && !out) next = { step: 'edges', txt: 'Fluid coming in needs a way out: pick Outflow and click the opposite side.', act: ['Outflow', () => armBrush(2)] };
   else if (!st.run) next = { step: 'run', txt: 'Press Run and watch the tracer particles. Draw shapes to put obstacles in the flow.', act: ['Run', toggleRun] };
-  else if (flowCase && flowCase.kind === 'hint') next = { step: 'check', txt: flowCase.text, act: flowCase.fix ? ['Set it', flowCase.fix] : null };
+  else if (flowCase && flowCase.kind === 'hint') next = { step: 'check', txt: flowCase.text, act: flowCase.fix ? [flowCase.fixLabel || 'Set it', flowCase.fix] : null };
   else if (!flowCase) next = { step: 'check', txt: 'No reference solution matches this setup: the mass balance in the status bar is still checked. Examples marked "exact" or "reference" compare with known results.', act: ['Examples', openExamples] };
   else if (!st.check) next = { step: 'check', txt: flowCase.kind === 'cylinder' ? 'Keep running: once the wake sheds vortices the Strouhal number is measured.' : 'Keep running (or press Steady state): the comparison is meaningful once the flow has settled.', act: flowCase.kind === 'cylinder' ? null : ['Steady state', () => $('steadyBtn').click()] };
   else next = { step: 'check', txt: 'Compare with the reference in Check. Try a finer grid and watch the difference shrink.', act: null };
@@ -1337,13 +1404,13 @@ function renderVal() {
     $('studyBody').innerHTML = '';
     const cs = flowCase;
     if (!cs) { lastFlowCheck = null; b.innerHTML = `<div class="small muted">No reference solution matches this setup. The mass balance (flow in vs out) and the divergence are still checked in the status bar. Examples marked <span class="badge ok">exact</span> or <span class="badge ref">reference</span> compare with known results.</div>`; return; }
-    if (cs.kind === 'hint') { lastFlowCheck = null; b.innerHTML = `<div class="small"><span class="badge warn">almost</span> ${cs.name}</div><div class="small" style="margin-top:4px">${cs.text}</div>` + (cs.fix ? '<div style="margin-top:6px"><button id="hintFix" class="primary">Set it</button></div>' : ''); if (cs.fix) $('hintFix').onclick = cs.fix; return; }
+    if (cs.kind === 'hint') { lastFlowCheck = null; b.innerHTML = `<div class="small"><span class="badge warn">almost</span> ${cs.name}</div><div class="small" style="margin-top:4px">${cs.text}</div>` + (cs.fix ? `<div style="margin-top:6px"><button id="hintFix" class="primary">${cs.fixLabel || 'Set it'}</button></div>` : ''); if (cs.fix) $('hintFix').onclick = cs.fix; return; }
     const e = lastFlowCheck = flowCheck();
     const steady = fget(6) * Math.max(S.W, S.H) / driverSpeed() ** 2;
     const val = !e ? '<span class="muted small">Press Run to compare.</span>' : !Number.isFinite(e.main) ? `<div class="small">${e.extra}</div>` :
       `<div class="big">${e.main < 1e-3 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>` +
       (cs.kind !== 'cylinder' && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
-    b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} (Re = ${cs.Re.toPrecision(3)})</div>
+    b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} (${cs.Re != null ? `Re = ${cs.Re.toPrecision(3)}` : `Ra = ${cs.Ra.toPrecision(3)}`})</div>
       <div class="small muted" style="margin:4px 0">${cs.formula}</div>${val}`;
     return;
   }
@@ -1734,9 +1801,14 @@ $('tol').onchange = () => { S.tol = +$('tol').value; W.ws_sim_set_tol(sim, S.tol
 // air-flow controls
 function syncFlowControls() {
   $('fluid').value = S.flow.fluid; $('flowView').value = S.flow.view; $('tracers').checked = S.flow.tracers; $('flowHeat').checked = !!S.flow.heat;
-  const cyl = flowCase && flowCase.kind === 'cylinder', U = driverSpeed(), L = cyl ? flowCase.D : Math.min(S.W, S.H), nu = fluidNow().nu;
-  $('reTxt').innerHTML = U > 1e-9 ? `Re = U·${cyl ? 'D' : 'L'}/ν ≈ <b>${(U * L / nu).toPrecision(3)}</b> <span class="muted">(U = ${fmtSpeed(U)}, ${cyl ? 'D = cylinder diameter' : 'L'} = ${fmtLen(L)})</span>` : '<span class="muted">nothing drives the flow yet</span>';
+  $('flowBuoy').checked = buoyOn(); $('flowBuoy').disabled = !S.flow.heat;
+  const cyl = flowCase && flowCase.kind === 'cylinder', U = forcedSpeed(), L = cyl ? flowCase.D : Math.min(S.W, S.H), nu = fluidNow().nu;
+  const re = U > 1e-9 ? `Re = U·${cyl ? 'D' : 'L'}/ν ≈ <b>${(U * L / nu).toPrecision(3)}</b> <span class="muted">(U = ${fmtSpeed(U)}, ${cyl ? 'D = cylinder diameter' : 'L'} = ${fmtLen(L)})</span>` : '';
+  const ra = buoyOn() ? `Ra = gβΔT·H³/(να) ≈ <b>${rayleigh().toPrecision(3)}</b> <span class="muted">(ΔT = spread of the set temperatures, H = ${fmtLen(S.H)})</span>` : '';
+  $('reTxt').innerHTML = [re, ra].filter(Boolean).join('<br>') || '<span class="muted">nothing drives the flow yet</span>';
 }
+function setFlowBuoy(on) { S.flow.buoy = on; if (on && !S.flow.heat) { setFlowHeat(true); return; } setupFlow(true); renderAll(); saveHash(); }
+$('flowBuoy').onchange = () => setFlowBuoy($('flowBuoy').checked);
 $('fluid').onchange = () => { S.flow.fluid = $('fluid').value; S.touched.fluid = true; setupFlow(true); syncFlowControls(); renderAll(); saveHash(); };
 function setFlowHeat(on) {
   S.flow.heat = on;
@@ -1856,6 +1928,9 @@ const EXAMPLES = [
   { id: 'heatchannel', phys: 'flow', badge: 'exact', title: 'Heated channel', desc: 'Cool air enters between two hot walls and warms up. Once developed, the heat transfer matches the exact Nusselt number 7.54.',
     make: () => { const H = 0.02, U = 50 * FLUIDS.air.nu / H;
       return { W: 0.3, H, N: 240, shapes: [], probes: [{ x: 0.2, y: 0.01 }, { x: 0.05, y: 0.01 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: U, T: 20 }, { t: 2, a: 0 }, { t: 0, a: 0, T: 60 }, { t: 0, a: 0, T: 60 }] } }; } },
+  { id: 'heatbox', phys: 'flow', badge: 'ref', title: 'Warm air rises', desc: 'A 5 cm box of air, one side about 4 °C above 20 °C and the other about 4 °C below: warm air rises, cool air sinks (natural convection at Ra = 10⁵). Heat transfer vs the de Vahl Davis benchmark.',
+    make: () => { const H = 0.05, Tm = 20, dT = 1e5 * FLUIDS.air.nu * FLUIDS.air.alpha / (GRAV * betaOf(FLUIDS.air, Tm) * H ** 3);
+      return { W: H, H, N: 60, shapes: [], probes: [{ x: 0.005, y: 0.025 }, { x: 0.025, y: 0.025 }], flow: { view: 'temp', heat: true, buoy: true, sides: [{ t: 0, a: 0, T: Tm + dT / 2 }, { t: 0, a: 0, T: Tm - dT / 2 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }; } },
   { id: 'hotpipe', phys: 'flow', badge: null, title: 'Cooling a hot pipe', desc: 'A pipe at 80 °C in a 20 °C air stream (Re = 100): the wake carries the heat away in pulses. Heat loss vs the Churchill–Bernstein correlation.',
     make: () => { const D = 0.01, cx = 0.05, cy = 0.0503, pts = Array.from({ length: 48 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 48), cy + D / 2 * Math.sin(2 * Math.PI * k / 48)]);
       return { W: 0.2, H: 0.1, N: 120, shapes: [{ pts, mat: 'copper', T0: 80, edges: pts.map(() => E(0)) }], probes: [{ x: 0.08, y: 0.05 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: 100 * FLUIDS.air.nu / D, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] } }; } },

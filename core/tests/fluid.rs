@@ -101,6 +101,40 @@ fn heated_channel_reaches_developed_nusselt() {
     assert!(bal.abs() < 1e-6, "balance {bal}");
 }
 
+/// Differentially heated square cavity (de Vahl Davis 1983), L = 1, α = 1, Pr = 0.71:
+/// left wall T = +½, right −½, top and bottom insulated. Returns (Nu hot, Nu cold, dT/dt).
+fn heated_cavity(n: usize, ra: f64) -> (f64, f64, f64) {
+    let h = 1.0 / n as f64;
+    let mut f = Flow::new(n, n, h, h);
+    f.configure(vec![false; n * n], sides(Side::Wall, Side::Wall, Side::Wall, Side::Wall), 0.71, false);
+    f.set_heat(true, 1.0, [0.5, -0.5, f64::NAN, f64::NAN], &vec![0.0; n * n], 0.0, false);
+    f.set_buoyancy(1.0, 0.71 * ra, 0.0); // g β ΔT L³ / (ν α) = Ra
+    assert_eq!(f.advance_to(0.6, 1_000_000), 1);
+    (f.side_heat(XM), -f.side_heat(XP), f.tresid)
+}
+
+#[test]
+fn heated_cavity_matches_de_vahl_davis() {
+    let bench = 2.243; // Ra = 1e4, mean Nusselt number of the hot wall
+    let (h32, c32, _) = heated_cavity(32, 1e4);
+    let (h48, c48, r) = heated_cavity(48, 1e4);
+    let (e32, e48) = ((h32 / bench - 1.0).abs(), (h48 / bench - 1.0).abs());
+    println!("Ra 1e4: Nu hot/cold 32² {h32:.4}/{c32:.4} ({:.2}%), 48² {h48:.4}/{c48:.4} ({:.2}%) vs {bench}; dT/dt {r:.1e}", 100.0 * e32, 100.0 * e48);
+    assert!(r < 1e-4, "not steady: {r}");
+    assert!(e48 < 0.01 && e48 < e32, "{h32} {h48}");
+    assert!((h48 / c48 - 1.0).abs() < 1e-3, "hot and cold walls disagree: {h48} {c48}");
+}
+
+/// Slower check at Ra = 1e5 (benchmark 4.519): `cargo test --release --test fluid -- --ignored`.
+#[test]
+#[ignore]
+fn heated_cavity_ra_1e5() {
+    for n in [40, 60] {
+        let (hot, cold, r) = heated_cavity(n, 1e5);
+        println!("Ra 1e5 {n}²: Nu {hot:.4}/{cold:.4} ({:.2}%) dT/dt {r:.1e}", 100.0 * (hot / 4.519 - 1.0));
+    }
+}
+
 #[test]
 fn uniform_temperature_stays_uniform_around_an_obstacle() {
     let (nx, ny) = (60, 30);

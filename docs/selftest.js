@@ -149,6 +149,19 @@
     WS.preset('cavity'); S.flow.heat = true; WS.apply(false); WS.flowAdvanceTo(1, 4); fs = WS.flowState();
     check('closed box at one temperature stays at it', fs.tspan < 1e-9, fs.tspan);
     S.flow.heat = false;
+    // 24. natural convection: warm air rises (de Vahl Davis, Ra = 1e4 on a 40² grid)
+    WS.preset('heatbox'); S.flow.buoy = false; WS.apply(false);
+    check('heated box without buoyancy: hint to turn it on', WS.flowState().case.kind === 'hint' && /buoyancy/.test(WS.flowState().case.text));
+    WS.preset('heatbox'); S.N = 40; for (const s of S.flow.sides.slice(0, 2)) s.T = 20 + (s.T - 20) / 10; WS.apply(false);
+    fs = WS.flowState();
+    check('heated box at Ra = 1e4 detected (de Vahl Davis benchmark)', fs.case.kind === 'heatcavity' && fs.case.k === 4, fs.case && (fs.case.Ra || fs.case.text));
+    check('Rayleigh number shown', /Ra = gβΔT/.test($('reTxt').textContent));
+    WS.flowAdvanceTo(60, 30); fs = WS.flowState();
+    check('heated box: hot-wall Nu within 1.5% of 2.243 on 40²', fs.check && fs.check.main < 0.015, fs.check && fs.check.extra);
+    const uPeak = fs.check && +fs.check.extra.match(/peak u on the vertical centreline ([\d.]+)/)[1];
+    check('heated box: peak centreline velocity within 3% of 16.18 α/H', Math.abs(uPeak / 16.178 - 1) < 0.03, uPeak);
+    check('heated box: warm fluid rises next to the hot wall', fs.check && fs.check.chart.series[2].pts.slice(0, 5).every(([, v]) => v > 0));
+    S.flow.buoy = false; S.flow.heat = false;
     // 23. right-click menu, drag, undo, 3D view
     WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); await tick();
     const rc = (x, y) => cv.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, ...at(x, y) }));

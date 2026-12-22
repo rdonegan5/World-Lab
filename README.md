@@ -31,7 +31,8 @@ simulation can show its error against a known analytic or reference solution.
   - `cases.rs` validation cases; `bench.rs` timed workloads; `ffi.rs` WASM exports
   - `src/bin/spike.rs` convergence/timing report, `tests/validation.rs`,
     `tests/solid.rs` (patch tests, pure bending, cantilever vs Timoshenko),
-    `tests/fluid.rs` (Poiseuille order, Ghia cavity, mass balance)
+    `tests/fluid.rs` (Poiseuille order, Ghia cavity, mass balance, heated channel,
+    de Vahl Davis natural convection)
 - `tools/wasm_check.mjs` runs the WASM build in Node: cross-check against the
   Heat Transfer JS core, validation cases, timing.
 
@@ -79,9 +80,28 @@ once steady). Validated: the heated channel reaches the exact developed Nusselt
 number 7.541 (0.13% on 16 cells across); a hot cylinder's mean Nu is shown next to
 the Churchill–Bernstein correlation for information.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|hotpipe|wing|step|blank`,
+"Warm rises" adds buoyancy (natural convection, Boussinesq): each fluid cell gets
+an upward force g·β·(T − Tref) per unit mass, β = 1/T for air and 2.76×10⁻⁴ /K for
+water, Tref = the inflow's temperature or the middle of the set temperatures. The
+bar below the canvas shows the Rayleigh number. Validated: a square box with one hot
+and one cold side (top and bottom insulated) vs de Vahl Davis (1983): hot-wall
+Nu 2.262 vs 2.243 at Ra = 10⁴ on 40² (0.85%) and 4.578 vs 4.519 at Ra = 10⁵ on 60²
+(1.3%), with the peak centreline velocities within 1%. Natively the error halves
+or better with each grid refinement (Ra = 10⁴: 1.39% on 32², 0.61% on 48²).
+
+Working with shapes: left-drag moves a shape, the arrow keys nudge it (Shift for
+fine steps), Ctrl+D duplicates, Delete removes, Ctrl+Z / Ctrl+Shift+Z undo and redo.
+Hovering highlights what a click would hit; a right-click opens a menu for that
+thing (a shape's material and temperature, an edge's condition, a box side, a
+probe, or empty space for tools and examples). The **3D view** button (or V)
+shows the 2D section extruded into the object it stands for: a long bar or wall
+for heat and plane strain, a thin plate for plane stress, a long channel with
+glass sides for air flow. Left-drag orbits, right-drag pans, the wheel zooms and a
+double-click resets it (`docs/view3d.js`, plain WebGL).
+
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotpipe|wing|step|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
-`&view=mat`, `&examples=1`. "Copy link" stores the whole setup in the `#s=` hash.
+`&view=mat`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
 
 ## Start it on your PC
 
@@ -99,13 +119,16 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 17 tests (heat: space/time convergence orders, adaptive
+- `cargo test --release`: 18 tests (heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
-  temperature preserved, heat balance round a hot body).
-- `node --test tests/wasm.test.mjs`: 9 tests of the WASM build (air flow: mass
-  balance and divergence round an obstacle, heat from a hot body, reference helpers; solid API: exact
+  temperature preserved, heat balance round a hot body, de Vahl Davis heated box at
+  Ra = 10⁴ on two grids). `cargo test --release --test fluid -- --ignored` adds the
+  slower Ra = 10⁵ check.
+- `node --test tests/wasm.test.mjs`: 10 tests of the WASM build (air flow: mass
+  balance and divergence round an obstacle, heat from a hot body, heated box at
+  Ra = 10³, reference helpers; solid API: exact
   tension, cantilever vs beam theory; validation cases
   match native, analytic helpers, exact steady linear profile, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
@@ -118,7 +141,8 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   and a deformation share link, then air flow: side brush, obstacles, mass
   balance, divergence, the cavity and channel checks and a flow share link, then
   heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
-  stays at one temperature (60 checks).
+  stays at one temperature; natural convection vs de Vahl Davis; right-click menus,
+  dragging, undo/redo and the 3D view (83 checks).
 
 ## Build and check
 

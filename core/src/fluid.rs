@@ -70,6 +70,11 @@ pub struct Flow {
     pub side_t: [f64; 4],
     /// max |ΔT|/Δt of the last step (K/s)
     pub tresid: f64,
+    /// buoyancy (natural convection): gravity in −y (m/s²), expansion coefficient (1/K),
+    /// reference temperature (°C); off while gravity · beta = 0
+    pub gravity: f64,
+    pub beta: f64,
+    pub t_ref: f64,
     uk: Vec<u8>,
     vk: Vec<u8>,
     ufix: Vec<f64>,
@@ -125,6 +130,9 @@ impl Flow {
             temp: vec![0.0; nx * ny],
             side_t: [f64::NAN; 4],
             tresid: 0.0,
+            gravity: 0.0,
+            beta: 0.0,
+            t_ref: 0.0,
             uk: vec![],
             vk: vec![],
             ufix: vec![],
@@ -532,6 +540,65 @@ impl Flow {
         self.max_div = md;
     }
 
+    /// Boussinesq buoyancy on the active v faces: g β (T − T_ref), upwards for warm fluid
+    /// (gravity points in −y). Does nothing without heat or with g β = 0.
+    fn buoyancy(&self, tt: &[f64], fv: &mut [f64]) {
+        let gb = self.gravity * self.beta;
+        if !self.heat || gb == 0.0 || tt.is_empty() {
+            return;
+        }
+        let nx = self.nx;
+        for j in 1..self.ny {
+            for i in 0..nx {
+                let k = self.vi(i, j);
+                if self.vk[k] == ACTIVE {
+                    fv[k] += gb * (0.5 * (tt[(j - 1) * nx + i] + tt[j * nx + i]) - self.t_ref);
+                }
+            }
+        }
+    }
+
+    /// Gravity (m/s², pointing in −y), thermal expansion coefficient β (1/K) and the
+    /// reference temperature of the Boussinesq approximation.
+    pub fn set_buoyancy(&mut self, gravity: f64, beta: f64, t_ref: f64) {
+        self.gravity = gravity;
+        self.beta = beta;
+        self.t_ref = t_ref;
+    }
+
+    /// Heat conducted into the fluid through a fixed-temperature side, per metre of depth
+    /// and divided by k (K): Σ ∂T/∂n · face length with a second-order one-sided gradient.
+    /// The mean Nusselt number of that side is this × L / (L ΔT) = this / ΔT.
+    pub fn side_heat(&self, s: usize) -> f64 {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
+        let tw = self.side_t[s];
+        if !tw.is_finite() || !self.heat {
+            return f64::NAN;
+        }
+        let t = |i: usize, j: usize| self.temp[j * nx + i];
+        let f = |i0: usize, j0: usize, i1: usize, j1: usize| !self.solid[j0 * nx + i0] && !self.solid[j1 * nx + i1];
+        let mut q = 0.0;
+        match s {
+            XM | XP => {
+                for j in 0..ny {
+                    let (a, b) = if s == XM { (0, 1) } else { (nx - 1, nx - 2) };
+                    if f(a, j, b, j) {
+                        q += (8.0 * tw - 9.0 * t(a, j) + t(b, j)) / (3.0 * dx) * dy;
+                    }
+                }
+            }
+            _ => {
+                for i in 0..nx {
+                    let (a, b) = if s == YM { (0, 1) } else { (ny - 1, ny - 2) };
+                    if f(i, a, i, b) {
+                        q += (8.0 * tw - 9.0 * t(i, a) + t(i, b)) / (3.0 * dy) * dx;
+                    }
+                }
+            }
+        }
+        q
+    }
+
     /// Turn the temperature transport on or off. `side_t`: see the field; `body`: one
     /// value per cell, the fixed temperature of obstacle cells; `t_init`: the starting
     /// fluid temperature (used unless `keep` and the field already exists).
@@ -704,24 +771,29 @@ impl Flow {
     /// One Heun step of size dt.
     pub fn step(&mut self, dt: f64) {
         let (u0, v0) = (self.u.clone(), self.v.clone());
+        let t0 = if self.heat { self.temp.clone() } else { vec![] };
         let mut fu = vec![0.0; u0.len()];
         let mut fv = vec![0.0; v0.len()];
         self.rhs(&u0, &v0, &mut fu, &mut fv);
+        self.buoyancy(&t0, &mut fv);
         let mut u1: Vec<f64> = u0.iter().zip(&fu).map(|(a, f)| a + dt * f).collect();
         let mut v1: Vec<f64> = v0.iter().zip(&fv).map(|(a, f)| a + dt * f).collect();
         self.project(&mut u1, &mut v1, dt);
         // temperature: Heun with the same (divergence-free) velocities as each stage
+        let mut t1 = vec![];
+        let mut ft = vec![0.0; t0.len()];
         if self.heat {
-            let t0 = &self.temp;
-            let mut ft = vec![0.0; t0.len()];
-            self.tflux(&u0, &v0, t0, &mut ft);
-            let t1: Vec<f64> = t0.iter().zip(&ft).map(|(a, f)| a + dt * f).collect();
-            self.tflux(&u1, &v1, &t1, &mut ft);
-            let t2: Vec<f64> = (0..t0.len()).map(|k| 0.5 * (t0[k] + t1[k] + dt * ft[k])).collect();
-            self.tresid = t2.iter().zip(t0).fold(0.0f64, |m, (a, b)| m.max((a - b).abs())) / dt;
-            self.temp = t2;
+            self.tflux(&u0, &v0, &t0, &mut ft);
+            t1 = t0.iter().zip(&ft).map(|(a, f)| a + dt * f).collect();
         }
         self.rhs(&u1, &v1, &mut fu, &mut fv);
+        self.buoyancy(&t1, &mut fv);
+        if self.heat {
+            self.tflux(&u1, &v1, &t1, &mut ft);
+            let t2: Vec<f64> = (0..t0.len()).map(|k| 0.5 * (t0[k] + t1[k] + dt * ft[k])).collect();
+            self.tresid = t2.iter().zip(&t0).fold(0.0f64, |m, (a, b)| m.max((a - b).abs())) / dt;
+            self.temp = t2;
+        }
         let mut u2: Vec<f64> = (0..u0.len()).map(|k| 0.5 * (u0[k] + u1[k] + dt * fu[k])).collect();
         let mut v2: Vec<f64> = (0..v0.len()).map(|k| 0.5 * (v0[k] + v1[k] + dt * fv[k])).collect();
         self.project(&mut u2, &mut v2, 0.5 * dt);

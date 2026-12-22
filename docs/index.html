@@ -215,6 +215,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <option value="speed">speed</option><option value="vort">vorticity (spin)</option><option value="p">pressure</option><option value="u">u (x velocity)</option><option value="v">v (y velocity)</option><option value="temp">temperature</option></select></label>
         <label class="small"><input type="checkbox" id="tracers" checked> tracer particles</label>
         <label class="small" title="Let the flow carry heat: obstacles keep their surface temperature, sides can be heated, cooled or insulated (forced convection)"><input type="checkbox" id="flowHeat"> carry heat</label>
+        <label class="small" title="Natural convection: warm fluid is lighter and rises, cool fluid sinks (Boussinesq approximation, gravity 9.81 m/s² downwards). Needs carry heat."><input type="checkbox" id="flowBuoy"> warm rises (buoyancy)</label>
         <span class="sep"></span>
         <label class="small">fluid <select id="fluid"><option value="air">air (ν = 1.59×10⁻⁵ m²/s)</option><option value="water">water (ν = 8.6×10⁻⁷ m²/s)</option></select></label>
         <span id="reTxt" class="small"></span>
@@ -313,6 +314,10 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <details><summary>Heat carried by the flow</summary>
         <p>With "carry heat" on, the temperature obeys ∂T/∂t + u·∇T = α∇²T: the flow carries heat along (advection) while it also spreads by conduction (α = k/ρc<sub>p</sub>; 2.25×10⁻⁵ m²/s for air). It uses the same steps and limiter as the velocity. Obstacles keep a fixed surface temperature (set it in the Inspector); each side of the box can bring fluid in at a temperature, be held at a temperature, or be insulated. This is forced convection: the temperature does not change the flow (no buoyancy).</p>
         <p>The Nusselt number Nu = h·L/k compares the heat actually carried away with pure conduction over the length L. Between two walls at the same temperature it settles at exactly 7.541 (L = 2H) once the flow and temperature profiles have developed. The "Heated channel" example checks that. The status bar keeps a heat budget: heat from bodies and walls plus heat brought in must equal the heat carried out once steady.</p>
+      </details>
+      <details><summary>Warm rises: natural convection</summary>
+        <p>Warm fluid is slightly lighter than cool fluid. With "warm rises" ticked, each bit of fluid gets an upward push <i>g·β·(T − T<sub>ref</sub>)</i> per unit mass: gravity g = 9.81 m/s², β is how much the fluid expands per kelvin (1/T for air as an ideal gas, 2.76×10⁻⁴ /K for water) and T<sub>ref</sub> is the reference temperature (the inflow's, or the middle of the set temperatures). This is the Boussinesq approximation: density changes only matter through this push, which is accurate for differences of a few tens of kelvin.</p>
+        <p>How strongly the fluid churns is set by the Rayleigh number Ra = g·β·ΔT·H³/(ν·α): below about 10³ heat mostly conducts across; above it the fluid turns over and carries heat faster, with thinner layers along the walls. A square box with one hot side and one cold side (top and bottom insulated) is the classic benchmark (de Vahl Davis 1983): its hot-wall Nusselt number is 1.118, 2.243, 4.519 and 8.800 at Ra = 10³, 10⁴, 10⁵ and 10⁶. The "Warm air rises" example compares with it. Thin wall layers at high Ra need more cells across the box.</p>
       </details>
       </div>
       <details><summary>Materials</summary>

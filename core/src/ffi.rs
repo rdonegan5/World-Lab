@@ -286,6 +286,29 @@ pub unsafe extern "C" fn ws_flow_heat(h: *mut Flow, on: u32, alpha: f64, st: *co
     f.set_heat(on != 0, alpha, [s[0], s[1], s[2], s[3]], sl(body, n), t_init, keep != 0);
 }
 
+/// Buoyancy: gravity (m/s², along −y), thermal expansion β (1/K), reference temperature.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_buoyancy(h: *mut Flow, gravity: f64, beta: f64, t_ref: f64) {
+    (*h).set_buoyancy(gravity, beta, t_ref);
+}
+
+/// Heat into the fluid through fixed-temperature side s (0 left, 1 right, 2 bottom,
+/// 3 top) per metre of depth and per unit conductivity (K); mean Nu = this / ΔT.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_side_heat(h: *mut Flow, s: u32) -> f64 {
+    if s < 4 {
+        (*h).side_heat(s as usize)
+    } else {
+        f64::NAN
+    }
+}
+
 /// Nusselt number on column i of a channel with fixed-temperature bottom and top walls
 /// (hydraulic diameter dh).
 ///

@@ -152,6 +152,22 @@ test('air flow: channel with an obstacle keeps mass and stays divergence-free', 
   assert.ok(Math.abs(W.ws_strouhal(100) - (0.2731 - 1.1129 / 10 + 0.004821)) < 1e-12);
 });
 
+test('natural convection: heated box at Ra = 1e3 vs de Vahl Davis (Nu 1.118)', () => {
+  const N = 20, n = N * N, alpha = 1, nu = 0.71, Ra = 1e3; // dimensionless: H = 1
+  const h = W.ws_flow_new(N, N, 1 / N, 1 / N), solid = W.ws_alloc(n), st = W.ws_alloc(4), sa = W.ws_alloc(4), tt = W.ws_alloc(4), body = W.ws_alloc(n);
+  f64(solid, n).fill(0); f64(st, 4).set([0, 0, 0, 0]); f64(sa, 4).fill(0); f64(tt, 4).set([0.5, -0.5, NaN, NaN]); f64(body, n).fill(0);
+  W.ws_flow_setup(h, solid, st, sa, nu, 0);
+  W.ws_flow_heat(h, 1, alpha, tt, body, 0, 0);
+  W.ws_flow_buoyancy(h, 1, nu * Ra, 0); // g·β with ΔT = H = α = 1 gives Ra = gβ/ν
+  assert.equal(W.ws_flow_advance(h, 0.5, 1000000), 1);
+  const hot = W.ws_flow_side_heat(h, 0), cold = -W.ws_flow_side_heat(h, 1);
+  assert.ok(Math.abs(hot / 1.118 - 1) < 0.02, `Nu ${hot}`);
+  assert.ok(Math.abs(hot - cold) < 1e-3 * hot, `hot ${hot} cold ${cold}`);
+  assert.ok(Number.isNaN(W.ws_flow_side_heat(h, 2)), 'insulated side: NaN');
+  for (const [p, len] of [[solid, n], [st, 4], [sa, 4], [tt, 4], [body, n]]) W.ws_free(p, len);
+  W.ws_flow_free(h);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));
