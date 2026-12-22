@@ -71,7 +71,15 @@ lid-driven cavity at Re = 100 (Ghia, Ghia & Shin 1982, ≈1% of the lid speed on
 47 ≤ Re ≤ 180 (Strouhal number from the wake vs Williamson & Brown, ≈3% on 120×60
 with a 10% blockage). `tools/flowbench.mjs` times the cylinder in Node.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|wing|step|blank`,
+"Carry heat" lets the flow carry temperature (forced convection, no buoyancy):
+∂T/∂t + u·∇T = α∇²T with the same MUSCL/Heun steps. Obstacles keep a fixed
+surface temperature, sides bring fluid in at a temperature, are held at one, or
+are insulated; the status bar keeps a heat budget (bodies + walls + inflow = out
+once steady). Validated: the heated channel reaches the exact developed Nusselt
+number 7.541 (0.13% on 16 cells across); a hot cylinder's mean Nu is shown next to
+the Churchill–Bernstein correlation for information.
+
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|hotpipe|wing|step|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
 `&view=mat`, `&examples=1`. "Copy link" stores the whole setup in the `#s=` hash.
 
@@ -91,12 +99,13 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 15 tests (heat: space/time convergence orders, adaptive
+- `cargo test --release`: 17 tests (heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
-  conservation around an obstacle).
+  conservation around an obstacle, heated-channel Nusselt number, uniform
+  temperature preserved, heat balance round a hot body).
 - `node --test tests/wasm.test.mjs`: 9 tests of the WASM build (air flow: mass
-  balance and divergence round an obstacle, reference helpers; solid API: exact
+  balance and divergence round an obstacle, heat from a hot body, reference helpers; solid API: exact
   tension, cantilever vs beam theory; validation cases
   match native, analytic helpers, exact steady linear profile, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
@@ -107,8 +116,9 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   validated cases and a convergence study, then the guide, the edge brush, the
   deformation solve and its validated cases, thermal stress from the heat field
   and a deformation share link, then air flow: side brush, obstacles, mass
-  balance, divergence, the cavity and channel checks and a flow share link
-  (54 checks).
+  balance, divergence, the cavity and channel checks and a flow share link, then
+  heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
+  stays at one temperature (60 checks).
 
 ## Build and check
 

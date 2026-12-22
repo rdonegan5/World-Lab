@@ -271,6 +271,36 @@ pub unsafe extern "C" fn ws_flow_setup(h: *mut Flow, solid: *const f64, st: *con
     f.configure(s, side, if nu.is_finite() { nu } else { 1e-6 }, keep != 0);
 }
 
+/// Heat carried by the flow. `on` 0/1; `alpha` thermal diffusivity (m²/s); `st`: four
+/// side temperatures (inflow temperature or fixed wall temperature, NaN = insulated);
+/// `body`: nx·ny values, the fixed temperature of obstacle cells; `t_init` starting fluid
+/// temperature; `keep` = 1 keeps the current temperature field.
+///
+/// # Safety
+/// Pointers must hold 4 and nx·ny values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_heat(h: *mut Flow, on: u32, alpha: f64, st: *const f64, body: *const f64, t_init: f64, keep: u32) {
+    let f = &mut *h;
+    let n = f.nx * f.ny;
+    let s = sl(st, 4);
+    f.set_heat(on != 0, alpha, [s[0], s[1], s[2], s[3]], sl(body, n), t_init, keep != 0);
+}
+
+/// Nusselt number on column i of a channel with fixed-temperature bottom and top walls
+/// (hydraulic diameter dh).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_nusselt(h: *mut Flow, i: u32, dh: f64) -> f64 {
+    let f = &*h;
+    if (i as usize) < f.nx && f.heat {
+        f.wall_nusselt(i as usize, dh)
+    } else {
+        f64::NAN
+    }
+}
+
 /// Advance to t_end (s) with at most max_steps steps: 1 reached, 2 budget used, 0 blew up.
 ///
 /// # Safety
@@ -281,7 +311,9 @@ pub unsafe extern "C" fn ws_flow_advance(h: *mut Flow, t_end: f64, max_steps: u3
 }
 
 /// 0 t, 1 last dt, 2 steps, 3 CG iterations, 4 pressure solves, 5 max |∇·u| (1/s),
-/// 6 max |Δu/Δt| (m/s², steadiness), 7 max speed, 8 volume flux in, 9 flux out (m²/s).
+/// 6 max |Δu/Δt| (m/s², steadiness), 7 max speed, 8 volume flux in, 9 flux out (m²/s),
+/// 10 max |ΔT/Δt| (K/s); heat flows in K·m²/s (× ρc_p = W/m): 11 from bodies into the
+/// fluid, 12 from walls, 13 carried in through inflows, 14 carried out through outflows.
 ///
 /// # Safety
 /// `h` must be a live handle.
@@ -299,12 +331,15 @@ pub unsafe extern "C" fn ws_flow_get(h: *mut Flow, what: u32) -> f64 {
         7 => f.max_speed(),
         8 => f.side_flux().0,
         9 => f.side_flux().1,
+        10 => f.tresid,
+        11..=14 => f.heat_flows()[what as usize - 11],
         _ => f64::NAN,
     }
 }
 
 /// Fields into `out`: 0 u, 1 v (cell centres), 2 kinematic pressure, 3 vorticity,
-/// 4 speed (nx·ny values, NaN in obstacles); 5 u faces ((nx+1)·ny); 6 v faces (nx·(ny+1)).
+/// 4 speed (nx·ny values, NaN in obstacles); 5 u faces ((nx+1)·ny); 6 v faces (nx·(ny+1));
+/// 7 temperature (nx·ny, obstacles hold their surface temperature; NaN when heat is off).
 ///
 /// # Safety
 /// `out` must hold enough values.
@@ -314,6 +349,7 @@ pub unsafe extern "C" fn ws_flow_field(h: *mut Flow, what: u32, out: *mut f64) {
     match what {
         5 => std::slice::from_raw_parts_mut(out, f.u.len()).copy_from_slice(&f.u),
         6 => std::slice::from_raw_parts_mut(out, f.v.len()).copy_from_slice(&f.v),
+        7 => f.field(5, std::slice::from_raw_parts_mut(out, f.nx * f.ny)),
         _ => f.field(what, std::slice::from_raw_parts_mut(out, f.nx * f.ny)),
     }
 }

@@ -1,5 +1,7 @@
 //! Air-flow validation: Poiseuille channel (exact), lid-driven cavity vs Ghia et al.
-//! (benchmark data), mass conservation around an obstacle.
+//! (benchmark data), mass conservation around an obstacle; heat carried by the flow:
+//! developed Nusselt number in a heated channel (exact 7.5407), uniform temperature
+//! preserved, steady heat balance around a hot body.
 use worldsim_core::fluid::{ghia_error, Flow, Side, XM, XP, YM, YP};
 
 fn sides(l: Side, r: Side, b: Side, t: Side) -> [Side; 4] {
@@ -70,4 +72,60 @@ fn obstacle_flow_conserves_mass() {
     g.configure(vec![false; 400], sides(Side::Wall, Side::Wall, Side::Wall, Side::Moving(1.0)), 0.01, false);
     g.advance_to(1.0, 100_000);
     assert!(g.side_flux().0 < 1e-12 && g.max_div < 1e-6);
+}
+
+/// Channel (H = 1, mean speed 1, Re_H = 50, Pr = 0.71) with both walls at T = 1 and
+/// inflow at T = 0: Nu (on D_h = 2H) at x = 9H, and the steady heat balance.
+fn heated_channel(ny: usize) -> (f64, [f64; 4]) {
+    let (l, nu, pr) = (14.0, 0.02, 0.71);
+    let nx = 14 * ny;
+    let h = 1.0 / ny as f64;
+    let mut f = Flow::new(nx, ny, h, h);
+    f.configure(vec![false; nx * ny], sides(Side::Inflow(1.0), Side::Outflow, Side::Wall, Side::Wall), nu, false);
+    f.set_heat(true, nu / pr, [0.0, f64::NAN, 1.0, 1.0], &vec![0.0; nx * ny], 0.0, false);
+    assert_eq!(f.advance_to(5.0 * l, 1_000_000), 1);
+    let nu_x = f.wall_nusselt((9.0 / h) as usize, 2.0);
+    (nu_x, f.heat_flows())
+}
+
+#[test]
+fn heated_channel_reaches_developed_nusselt() {
+    let exact = 7.5407; // parallel plates, equal constant wall temperatures, developed
+    let (n8, _) = heated_channel(8);
+    let (n16, q) = heated_channel(16);
+    let (e8, e16) = ((n8 / exact - 1.0).abs(), (n16 / exact - 1.0).abs());
+    println!("Nu: ny=8 {n8:.4} ({:.2}%), ny=16 {n16:.4} ({:.2}%) vs {exact}; flows {q:?}", 100.0 * e8, 100.0 * e16);
+    assert!(e16 < 0.01 && e16 < e8, "{n8} {n16}");
+    // steady: heat from the walls + heat carried in = heat carried out
+    let bal = (q[1] + q[2] - q[3]) / q[1];
+    assert!(bal.abs() < 1e-6, "balance {bal}");
+}
+
+#[test]
+fn uniform_temperature_stays_uniform_around_an_obstacle() {
+    let (nx, ny) = (60, 30);
+    let mut solid = vec![false; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, y) = (i as f64 + 0.5 - 15.0, j as f64 + 0.5 - 15.3);
+            solid[j * nx + i] = x * x + y * y < 16.0;
+        }
+    }
+    let mut f = Flow::new(nx, ny, 0.01, 0.01);
+    f.configure(solid, sides(Side::Inflow(0.1), Side::Outflow, Side::Slip, Side::Wall), 1e-4, false);
+    f.set_heat(true, 1.4e-4, [5.0, f64::NAN, f64::NAN, 5.0], &vec![5.0; nx * ny], 5.0, false);
+    assert_eq!(f.advance_to(2.0, 100_000), 1);
+    let dev = f.temp.iter().fold(0.0f64, |m, t| m.max((t - 5.0).abs()));
+    println!("max |T - 5| = {dev:.1e}");
+    assert!(dev < 1e-9);
+    // a hot body in a slow (steady, Re 8) stream: what it gives the fluid leaves
+    // through the outflow once steady
+    let body: Vec<f64> = f.solid.iter().map(|&s| if s { 50.0 } else { 0.0 }).collect();
+    let solid = f.solid.clone();
+    f.configure(solid, sides(Side::Inflow(0.1), Side::Outflow, Side::Slip, Side::Wall), 1e-3, true);
+    f.set_heat(true, 1.4e-3, [5.0, f64::NAN, f64::NAN, f64::NAN], &body, 5.0, true);
+    f.advance_to(30.0, 1_000_000);
+    let q = f.heat_flows();
+    println!("hot body: flows {q:?}, dT/dt {:.1e}", f.tresid);
+    assert!(q[0] > 0.0 && ((q[0] + q[2] - q[3]) / q[0]).abs() < 1e-4, "{q:?}");
 }

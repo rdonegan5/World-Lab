@@ -135,6 +135,20 @@
     WS.preset('cylinder'); WS.saveHash(); const link3 = location.hash;
     WS.preset('plate'); history.replaceState(null, '', link3); WS.loadHash(); await tick();
     check('share link restores the air-flow setup', S.physics === 'flow' && S.flow.sides[0].t === 1 && WS.flowState().case && WS.flowState().case.kind === 'cylinder');
+    // 22. heat carried by the flow
+    WS.preset('heatchannel'); S.N = 120; WS.apply(false); WS.flowAdvanceTo(45, 20); fs = WS.flowState();
+    check('heated channel detected (exact Nusselt number)', fs.case && fs.case.kind === 'heatchannel');
+    check('heated channel: Nu within 2% of 7.541 on 8 cells across', fs.check && fs.check.main < 0.02, fs.check && fs.check.extra);
+    const [qb, qw, hin, hout] = fs.heat, hmis = Math.abs(qb + qw + hin - hout) / hout;
+    check('heat budget closes once steady (walls + inflow = outflow)', qw > 0 && hmis < 1e-4, `${fs.heat} mismatch ${hmis}`);
+    await tick();
+    check('status shows the heat budget', /heat in:/.test($('status').textContent));
+    WS.saveHash(); const link4 = location.hash;
+    WS.preset('cavity'); history.replaceState(null, '', link4); WS.loadHash(); await tick();
+    check('share link keeps heat and wall temperatures', S.flow.heat === true && S.flow.sides[2].T === 60 && S.flow.view === 'temp');
+    WS.preset('cavity'); S.flow.heat = true; WS.apply(false); WS.flowAdvanceTo(1, 4); fs = WS.flowState();
+    check('closed box at one temperature stays at it', fs.tspan < 1e-9, fs.tspan);
+    S.flow.heat = false;
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);

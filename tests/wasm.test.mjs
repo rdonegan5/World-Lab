@@ -135,7 +135,16 @@ test('air flow: channel with an obstacle keeps mass and stays divergence-free', 
   assert.ok(W.ws_flow_get(h, 5) < 1e-6 * U / dx, `div ${W.ws_flow_get(h, 5)}`);
   const sp = W.ws_alloc(n); W.ws_flow_field(h, 4, sp);
   assert.ok(Number.isNaN(f64(sp, n)[5 * nx + 16]) && f64(sp, n)[2 * nx + 16] > U, 'obstacle NaN, flow speeds up beside it');
-  for (const [p, len] of [[solid, n], [st, 4], [sa, 4], [sp, n]]) W.ws_free(p, len);
+  // heat: a hot obstacle in the stream warms the fluid; a uniform temperature stays uniform
+  const tt = W.ws_alloc(4), body = W.ws_alloc(n), T = W.ws_alloc(n);
+  f64(tt, 4).set([20, NaN, NaN, NaN]); f64(body, n).fill(20);
+  W.ws_flow_heat(h, 1, 22.5e-6, tt, body, 20, 0);
+  W.ws_flow_advance(h, W.ws_flow_get(h, 0) + 0.2, 100000); W.ws_flow_field(h, 7, T);
+  assert.ok(f64(T, n).every(x => Math.abs(x - 20) < 1e-9), 'uniform temperature stays uniform');
+  f64(body, n).fill(60); W.ws_flow_heat(h, 1, 22.5e-6, tt, body, 20, 1);
+  W.ws_flow_advance(h, W.ws_flow_get(h, 0) + 0.5, 100000); W.ws_flow_field(h, 7, T);
+  assert.ok(W.ws_flow_get(h, 11) > 0 && f64(T, n)[5 * nx + 16] === 60 && f64(T, n)[5 * nx + 25] > 20, 'heat flows from the body downstream');
+  for (const [p, len] of [[solid, n], [st, 4], [sa, 4], [sp, n], [tt, 4], [body, n], [T, n]]) W.ws_free(p, len);
   W.ws_flow_free(h);
   // reference helpers: Ghia table ends, Williamson–Brown fit at Re 100
   assert.equal(W.ws_ghia(0, 0, 0), 1); assert.equal(W.ws_ghia(0, 0, 1), 1); assert.equal(W.ws_ghia(0, 16, 0), 0);

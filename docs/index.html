@@ -183,8 +183,9 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </div>
       <div class="bar only-flow">
         <label class="small">show <select id="flowView">
-          <option value="speed">speed</option><option value="vort">vorticity (spin)</option><option value="p">pressure</option><option value="u">u (x velocity)</option><option value="v">v (y velocity)</option></select></label>
+          <option value="speed">speed</option><option value="vort">vorticity (spin)</option><option value="p">pressure</option><option value="u">u (x velocity)</option><option value="v">v (y velocity)</option><option value="temp">temperature</option></select></label>
         <label class="small"><input type="checkbox" id="tracers" checked> tracer particles</label>
+        <label class="small" title="Let the flow carry heat: obstacles keep their surface temperature, sides can be heated, cooled or insulated (forced convection)"><input type="checkbox" id="flowHeat"> carry heat</label>
         <span class="sep"></span>
         <label class="small">fluid <select id="fluid"><option value="air">air (ν = 1.59×10⁻⁵ m²/s)</option><option value="water">water (ν = 8.6×10⁻⁷ m²/s)</option></select></label>
         <span id="reTxt" class="small"></span>
@@ -279,6 +280,10 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </details>
       <details><summary>Tracer particles</summary>
         <p>The dots are massless particles carried by the computed velocity, like smoke or dye in a wind tunnel. Their streaks show the direction and speed of the flow; they live a few seconds and are then reborn somewhere else.</p>
+      </details>
+      <details><summary>Heat carried by the flow</summary>
+        <p>With "carry heat" on, the temperature obeys ∂T/∂t + u·∇T = α∇²T: the flow carries heat along (advection) while it also spreads by conduction (α = k/ρc<sub>p</sub>; 2.25×10⁻⁵ m²/s for air). It uses the same steps and limiter as the velocity. Obstacles keep a fixed surface temperature (set it in the Inspector); each side of the box can bring fluid in at a temperature, be held at a temperature, or be insulated. This is forced convection: the temperature does not change the flow (no buoyancy).</p>
+        <p>The Nusselt number Nu = h·L/k compares the heat actually carried away with pure conduction over the length L. Between two walls at the same temperature it settles at exactly 7.541 (L = 2H) once the flow and temperature profiles have developed. The "Heated channel" example checks that. The status bar keeps a heat budget: heat from bodies and walls plus heat brought in must equal the heat carried out once steady.</p>
       </details>
       </div>
       <details><summary>Materials</summary>

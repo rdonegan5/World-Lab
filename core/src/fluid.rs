@@ -59,6 +59,17 @@ pub struct Flow {
     pub resid: f64,
     /// Courant number used for the time step
     pub cfl: f64,
+    /// Temperature carried by the flow (forced convection), off unless `set_heat` is called.
+    pub heat: bool,
+    /// thermal diffusivity of the fluid, m²/s
+    pub alpha: f64,
+    /// cell temperatures; obstacle cells hold their (fixed) surface temperature
+    pub temp: Vec<f64>,
+    /// side temperatures (left, right, bottom, top): inflow temperature, or a fixed wall
+    /// temperature; NaN = insulated wall. Ignored on outflow and slip sides.
+    pub side_t: [f64; 4],
+    /// max |ΔT|/Δt of the last step (K/s)
+    pub tresid: f64,
     uk: Vec<u8>,
     vk: Vec<u8>,
     ufix: Vec<f64>,
@@ -109,6 +120,11 @@ impl Flow {
             max_div: 0.0,
             resid: 0.0,
             cfl: 0.8,
+            heat: false,
+            alpha: 0.0,
+            temp: vec![0.0; nx * ny],
+            side_t: [f64::NAN; 4],
+            tresid: 0.0,
             uk: vec![],
             vk: vec![],
             ufix: vec![],
@@ -516,6 +532,149 @@ impl Flow {
         self.max_div = md;
     }
 
+    /// Turn the temperature transport on or off. `side_t`: see the field; `body`: one
+    /// value per cell, the fixed temperature of obstacle cells; `t_init`: the starting
+    /// fluid temperature (used unless `keep` and the field already exists).
+    pub fn set_heat(&mut self, on: bool, alpha: f64, side_t: [f64; 4], body: &[f64], t_init: f64, keep: bool) {
+        let n = self.nx * self.ny;
+        if !keep || !self.heat || self.temp.len() != n {
+            self.temp = vec![t_init; n];
+        }
+        self.heat = on;
+        self.alpha = alpha.max(0.0);
+        self.side_t = side_t;
+        for c in 0..n {
+            if self.solid[c] {
+                self.temp[c] = body[c];
+            }
+        }
+        self.tresid = 0.0;
+    }
+
+    /// Visit every face that carries heat with (low cell, high cell, flux × face length,
+    /// kind). Flux is advective + diffusive, positive towards +x / +y, in K·m²/s per metre
+    /// of depth. Kinds: 0 between fluid cells, 1 body surface, 2 wall at a fixed
+    /// temperature, 3 inflow side, 4 outflow side. Also passes the volume flux × length.
+    fn tfaces(&self, u: &[f64], v: &[f64], tt: &[f64], mut f: impl FnMut(Option<usize>, Option<usize>, f64, f64, u8)) {
+        let (nx, ny, dx, dy, a) = (self.nx, self.ny, self.dx, self.dy, self.alpha);
+        let fluid = |c: usize| !self.solid[c];
+        // boundary face: fluid cell value tc, normal velocity w (+ direction), spacing h;
+        // `fluid_hi`: the fluid cell is on the + side of the face (a low-side boundary)
+        let bflux = |s: usize, tc: f64, w: f64, h: f64, fluid_hi: bool| -> Option<(f64, u8)> {
+            let tb = self.side_t[s];
+            let dif = |tb: f64| {
+                let d = if fluid_hi { tc - tb } else { tb - tc };
+                -a * d / (0.5 * h)
+            };
+            match self.side[s] {
+                Side::Inflow(_) => {
+                    let tb = if tb.is_finite() { tb } else { tc };
+                    Some((w * tb + dif(tb), 3))
+                }
+                Side::Outflow => Some((w * tc, 4)),
+                Side::Wall | Side::Moving(_) if tb.is_finite() => Some((dif(tb), 2)),
+                _ => None,
+            }
+        };
+        let mut one = |lo: Option<usize>, hi: Option<usize>, w: f64, h: f64, len: f64, q: [f64; 4], s_lo: usize, s_hi: usize| {
+            let r = match (lo, hi) {
+                (Some(l), Some(r)) => match (fluid(l), fluid(r)) {
+                    (true, true) => Some((w * face(q[0], q[1], q[2], q[3], w) - a * (tt[r] - tt[l]) / h, 0)),
+                    (false, false) => None,
+                    _ => Some((-a * (tt[r] - tt[l]) / (0.5 * h), 1)),
+                },
+                (None, Some(r)) if fluid(r) => bflux(s_lo, tt[r], w, h, true),
+                (Some(l), None) if fluid(l) => bflux(s_hi, tt[l], w, h, false),
+                _ => None,
+            };
+            if let Some((fl, kind)) = r {
+                let vol = if kind == 1 || kind == 2 { 0.0 } else { w * len };
+                f(lo, hi, fl * len, vol, kind);
+            }
+        };
+        for j in 0..ny {
+            let val = |ii: isize, fb: f64| if ii >= 0 && (ii as usize) < nx && fluid(j * nx + ii as usize) { tt[j * nx + ii as usize] } else { fb };
+            for i in 0..=nx {
+                let lo = (i > 0).then(|| j * nx + i - 1);
+                let hi = (i < nx).then(|| j * nx + i);
+                let (ii, w) = (i as isize, u[self.ui(i, j)]);
+                let (q1, q2) = (lo.map_or(f64::NAN, |c| tt[c]), hi.map_or(f64::NAN, |c| tt[c]));
+                one(lo, hi, w, dx, dy, [val(ii - 2, q1), q1, q2, val(ii + 1, q2)], XM, XP);
+            }
+        }
+        for i in 0..nx {
+            let val = |jj: isize, fb: f64| if jj >= 0 && (jj as usize) < ny && fluid(jj as usize * nx + i) { tt[jj as usize * nx + i] } else { fb };
+            for j in 0..=ny {
+                let lo = (j > 0).then(|| (j - 1) * nx + i);
+                let hi = (j < ny).then(|| j * nx + i);
+                let (jj, w) = (j as isize, v[self.vi(i, j)]);
+                let (q1, q2) = (lo.map_or(f64::NAN, |c| tt[c]), hi.map_or(f64::NAN, |c| tt[c]));
+                one(lo, hi, w, dy, dx, [val(jj - 2, q1), q1, q2, val(jj + 1, q2)], YM, YP);
+            }
+        }
+    }
+
+    /// dT/dt = −∇·(u T) + T ∇·u + α∇²T on fluid cells (zero in obstacles). The T ∇·u
+    /// term is zero for a divergence-free u; it keeps a uniform T exactly uniform when
+    /// the velocity is not (the first step from rest with an inflow).
+    fn tflux(&self, u: &[f64], v: &[f64], tt: &[f64], out: &mut [f64]) {
+        out.iter_mut().for_each(|x| *x = 0.0);
+        let area = self.dx * self.dy;
+        let solid = &self.solid;
+        self.tfaces(u, v, tt, |lo, hi, fl, vol, _| {
+            if let Some(l) = lo.filter(|&l| !solid[l]) {
+                out[l] -= (fl - vol * tt[l]) / area;
+            }
+            if let Some(r) = hi.filter(|&r| !solid[r]) {
+                out[r] += (fl - vol * tt[r]) / area;
+            }
+        });
+    }
+
+    /// Heat flows of the current state, per metre of depth, in K·m²/s (× ρ c_p for W/m):
+    /// [into the fluid from bodies, into the fluid from walls, carried in through inflow
+    /// sides, carried out through outflow sides]. Steady state: [0] + [1] + [2] = [3].
+    pub fn heat_flows(&self) -> [f64; 4] {
+        let mut q = [0.0; 4];
+        if !self.heat {
+            return q;
+        }
+        let solid = &self.solid;
+        self.tfaces(&self.u, &self.v, &self.temp, |_, hi, fl, _, kind| {
+            let into = if hi.is_some_and(|r| !solid[r]) { fl } else { -fl };
+            match kind {
+                1 => q[0] += into,
+                2 => q[1] += into,
+                3 => q[2] += into,
+                4 => q[3] -= into,
+                _ => {}
+            }
+        });
+        q
+    }
+
+    /// Nusselt number Nu = q·dh / (k (T_wall − T_bulk)) on column i of a channel whose
+    /// bottom and top walls are at fixed temperatures: mean of the two walls. The wall
+    /// gradient uses a second-order one-sided formula; T_bulk is velocity-weighted.
+    pub fn wall_nusselt(&self, i: usize, dh: f64) -> f64 {
+        let (nx, ny, dy) = (self.nx, self.ny, self.dy);
+        let (mut ut, mut us) = (0.0, 0.0);
+        for j in 0..ny {
+            let c = j * nx + i;
+            if !self.solid[c] {
+                let uc = 0.5 * (self.u[self.ui(i, j)] + self.u[self.ui(i + 1, j)]);
+                ut += uc * self.temp[c];
+                us += uc;
+            }
+        }
+        let tb = ut / us;
+        let t = |j: usize| self.temp[j * nx + i];
+        let (wb, wt) = (self.side_t[YM], self.side_t[YP]);
+        let nb = (8.0 * wb - 9.0 * t(0) + t(1)) / (3.0 * dy) * dh / (wb - tb);
+        let nt = (8.0 * wt - 9.0 * t(ny - 1) + t(ny - 2)) / (3.0 * dy) * dh / (wt - tb);
+        0.5 * (nb + nt)
+    }
+
     pub fn max_speed(&self) -> f64 {
         let mut m = self.u.iter().chain(self.v.iter()).fold(0.0f64, |m, x| m.max(x.abs()));
         for s in self.side {
@@ -530,7 +689,10 @@ impl Flow {
     pub fn stable_dt(&self) -> f64 {
         let um = self.max_speed();
         let ic = um / self.dx + um / self.dy; // 1/dt from advection, per unit Courant number
-        let iv = self.nu * (1.0 / (self.dx * self.dx) + 1.0 / (self.dy * self.dy)) / 0.4;
+        // explicit diffusion of momentum, and of heat (half-cell distances at fixed-T
+        // walls make its largest eigenvalue up to 1.5× the interior one)
+        let d = if self.heat { self.nu.max(1.5 * self.alpha) } else { self.nu };
+        let iv = d * (1.0 / (self.dx * self.dx) + 1.0 / (self.dy * self.dy)) / 0.4;
         let inv = ic / self.cfl + iv;
         if inv > 0.0 {
             1.0 / inv
@@ -548,6 +710,17 @@ impl Flow {
         let mut u1: Vec<f64> = u0.iter().zip(&fu).map(|(a, f)| a + dt * f).collect();
         let mut v1: Vec<f64> = v0.iter().zip(&fv).map(|(a, f)| a + dt * f).collect();
         self.project(&mut u1, &mut v1, dt);
+        // temperature: Heun with the same (divergence-free) velocities as each stage
+        if self.heat {
+            let t0 = &self.temp;
+            let mut ft = vec![0.0; t0.len()];
+            self.tflux(&u0, &v0, t0, &mut ft);
+            let t1: Vec<f64> = t0.iter().zip(&ft).map(|(a, f)| a + dt * f).collect();
+            self.tflux(&u1, &v1, &t1, &mut ft);
+            let t2: Vec<f64> = (0..t0.len()).map(|k| 0.5 * (t0[k] + t1[k] + dt * ft[k])).collect();
+            self.tresid = t2.iter().zip(t0).fold(0.0f64, |m, (a, b)| m.max((a - b).abs())) / dt;
+            self.temp = t2;
+        }
         self.rhs(&u1, &v1, &mut fu, &mut fv);
         let mut u2: Vec<f64> = (0..u0.len()).map(|k| 0.5 * (u0[k] + u1[k] + dt * fu[k])).collect();
         let mut v2: Vec<f64> = (0..v0.len()).map(|k| 0.5 * (v0[k] + v1[k] + dt * fv[k])).collect();
@@ -629,13 +802,17 @@ impl Flow {
         self.v[self.vi(i, j)]
     }
 
-    /// Cell fields: 0 u, 1 v (cell centre), 2 kinematic pressure, 3 vorticity, 4 speed.
-    /// NaN in obstacles.
+    /// Cell fields: 0 u, 1 v (cell centre), 2 kinematic pressure, 3 vorticity, 4 speed
+    /// (NaN in obstacles); 5 temperature (obstacles hold their surface temperature).
     pub fn field(&self, what: u32, out: &mut [f64]) {
         let (nx, ny) = (self.nx, self.ny);
         for j in 0..ny {
             for i in 0..nx {
                 let c = j * nx + i;
+                if what == 5 {
+                    out[c] = if self.heat { self.temp[c] } else { f64::NAN };
+                    continue;
+                }
                 if self.solid[c] {
                     out[c] = f64::NAN;
                     continue;
