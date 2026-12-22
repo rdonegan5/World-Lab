@@ -418,7 +418,7 @@ const lut = stops => {
   return out;
 };
 const DIVERGING = lut(['#0e3d7e', '#1b64be', '#338ced', '#84b9f3', '#d9d9d9', '#f5a493', '#eb6263', '#c42f30', '#7d1416']); // cold/negative ↔ hot/positive
-const SEQUENTIAL = lut(['#241f3d', '#3b2f73', '#5a46b0', '#7f6be0', '#a99af0', '#d6cefa', '#f6f3ff']); // magnitudes (one hue, dark → light)
+const SEQUENTIAL = lut(['#2f2950', '#3b2f73', '#5a46b0', '#7f6be0', '#a99af0', '#d6cefa', '#f6f3ff']); // magnitudes (one hue, dark → light)
 const curLut = () => S.physics === 'solid' && (S.solid.view === 'vm' || S.solid.view === 'disp') ? SEQUENTIAL : DIVERGING;
 let range = [0, 1];
 function updateRange() {
@@ -560,6 +560,7 @@ function niceStep(raw) { const p = 10 ** Math.floor(Math.log10(raw)), f = raw / 
 function drawLegend() {
   const lb = $('legendBar'), c2 = lb.getContext('2d'), h = lb.height, w = lb.width, cr = cv.getBoundingClientRect();
   c2.clearRect(0, 0, w, h);
+  if (!S.shapes.length) return;
   const matLegend = S.view === 'mat' || (S.physics === 'solid' && !solid);
   if (matLegend) {
     const used = [...new Set(S.shapes.map(s => s.mat))];
