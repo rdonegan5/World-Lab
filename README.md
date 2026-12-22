@@ -21,6 +21,25 @@ reference solution.
 - `tools/wasm_check.mjs` runs the WASM build in Node: cross-check against the
   Heat Transfer JS core, validation cases, timing.
 
+## Web page (`docs/`, the GitHub Pages root)
+
+No framework: `docs/index.html`, `docs/app.js` and `docs/worldsim_core.wasm`.
+Draw rectangles, circles and polygons (or import an SVG), give each shape a
+material (copper, aluminium, steels, glass, concrete, wood, water, air) and each
+edge a boundary condition (fixed T, heat flux, convection, insulated), then run.
+Live colour field, probes with a plot and CSV export, step-size/CG/energy-balance
+status, steady-state jump. When the setup matches a textbook case (2D plate,
+1D slab, plane wall with convection, semi-infinite solid) the Validation panel
+shows the error against the exact solution live, and a convergence study
+(N/2, N, 2N) shows the second-order space convergence.
+
+URL options: `?preset=plate|slab|wall|semi|sink|insert|blank`, `&t=<seconds>`
+(open already advanced), `&run=1`, `&study=1`, `&view=mat`. "Copy link to setup"
+stores the whole setup in the `#s=` hash.
+
+Run locally: `sh build.sh` then `node tools/serve.mjs 8080` and open http://127.0.0.1:8080/.
+Screenshots: `shots/`.
+
 ## Build and check
 
 ```sh

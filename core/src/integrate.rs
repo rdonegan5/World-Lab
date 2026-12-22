@@ -104,6 +104,10 @@ pub struct Solver {
     pub h: f64,
     pub h_max: f64,
     pub stats: Stats,
+    /// time integral of the net heat inflow (boundaries + sources) since t=0, J per unit depth
+    pub heat_in: f64,
+    /// row sums of K = boundary conductance per unknown
+    rowsum: Vec<f64>,
     y_prev: Option<Vec<f64>>,
     h_prev: f64,
     mat: Option<(f64, Csr, Ic0)>,
@@ -123,18 +127,45 @@ impl Solver {
             h: 0.0,
             h_max: f64::INFINITY,
             stats: Stats::default(),
+            heat_in: 0.0,
+            rowsum: Vec::new(),
             y_prev: None,
             h_prev: 0.0,
             mat: None,
         }
+        .with_rowsum()
     }
 
-    /// Replace the system (e.g. BCs changed) keeping the state.
+    fn with_rowsum(mut self) -> Self {
+        self.rowsum = row_sums(&self.sys);
+        self
+    }
+
+    /// Replace the system (e.g. BCs or materials changed) keeping the state.
     pub fn set_system(&mut self, sys: System) {
         assert_eq!(sys.n, self.y.len());
         self.sys = sys;
+        self.rowsum = row_sums(&self.sys);
         self.mat = None;
         self.y_prev = None;
+    }
+
+    /// Net heat inflow rate Σ(b - K y) for a state (W per unit depth).
+    pub fn net_inflow(&self, y: &[f64]) -> f64 {
+        self.sys.b.iter().sum::<f64>() - y.iter().zip(&self.rowsum).map(|(y, r)| y * r).sum::<f64>()
+    }
+
+    /// Stored heat Σ C y (J per unit depth, relative to 0 °C/K).
+    pub fn energy(&self) -> f64 {
+        self.y.iter().zip(&self.sys.c).map(|(y, c)| y * c).sum()
+    }
+
+    /// Jump to the steady state (keeps t). Returns CG iterations.
+    pub fn to_steady(&mut self) -> usize {
+        let (x, it) = solve_steady(&self.sys, 1e-12);
+        self.y = x;
+        self.y_prev = None;
+        it
     }
 
     /// Solve (C + s K) x = rhs, x holds the initial guess.
@@ -167,14 +198,16 @@ impl Solver {
             .collect()
     }
 
-    /// One trial step of size h: (new state, scaled error norm; 0 if no estimate).
-    fn attempt(&mut self, h: f64) -> (Vec<f64>, f64) {
+    /// One trial step of size h: (new state, scaled error norm; 0 if no estimate,
+    /// heat inflow over the step).
+    fn attempt(&mut self, h: f64) -> (Vec<f64>, f64, f64) {
         match self.method {
             Method::BackwardEuler => {
                 let r = self.rhs(&self.y.clone(), h);
                 let mut x = self.y.clone();
                 self.lin_solve(h, &r, &mut x);
-                (x, 0.0)
+                let q = h * self.net_inflow(&x);
+                (x, 0.0, q)
             }
             Method::Bdf2 if self.y_prev.is_some() => {
                 let w = h / self.h_prev;
@@ -188,18 +221,21 @@ impl Solver {
                 // extrapolated guess
                 let mut x: Vec<f64> = self.y.iter().zip(yp).map(|(y, p)| y + w * (y - p)).collect();
                 self.lin_solve(s, &r, &mut x);
-                (x, 0.0)
+                // BDF2 energy: C(a0 y+ - a1 y + a2 yp) = h(b - K y+); report C·Δy-consistent inflow
+                let q = h * self.net_inflow(&x);
+                (x, 0.0, q)
             }
             m => self.sdirk(if m == Method::Bdf2 { Method::Sdirk2 } else { m }, h),
         }
     }
 
-    fn sdirk(&mut self, m: Method, h: f64) -> (Vec<f64>, f64) {
+    fn sdirk(&mut self, m: Method, h: f64) -> (Vec<f64>, f64, f64) {
         let tb = tableau(m);
         let s = tb.gamma * h;
         let n = self.y.len();
         let y = self.y.clone();
         let mut ks: Vec<Vec<f64>> = Vec::with_capacity(tb.s);
+        let mut q_step = 0.0;
         for i in 0..tb.s {
             let mut z = y.clone();
             for (j, kj) in ks.iter().enumerate() {
@@ -214,6 +250,7 @@ impl Solver {
                 None => z.clone(),
             };
             self.lin_solve(s, &r, &mut yi);
+            q_step += h * tb.b[i] * self.net_inflow(&yi);
             let ki: Vec<f64> = (0..n).map(|q| (yi[q] - z[q]) / s).collect();
             ks.push(ki);
         }
@@ -235,10 +272,11 @@ impl Solver {
             let sc = self.atol + self.rtol * y[q].abs().max(ynew[q].abs());
             norm = norm.max(ef[q].abs() / sc);
         }
-        (ynew, norm)
+        (ynew, norm, q_step)
     }
 
-    fn commit(&mut self, ynew: Vec<f64>, h: f64) {
+    fn commit(&mut self, ynew: Vec<f64>, h: f64, q: f64) {
+        self.heat_in += q;
         let old = std::mem::replace(&mut self.y, ynew);
         self.y_prev = Some(old);
         self.h_prev = h;
@@ -248,8 +286,8 @@ impl Solver {
 
     /// One fixed step (any method).
     pub fn step_fixed(&mut self, h: f64) {
-        let (yn, _) = self.attempt(h);
-        self.commit(yn, h);
+        let (yn, _, q) = self.attempt(h);
+        self.commit(yn, h, q);
     }
 
     /// Advance to t_end in `nsteps` equal steps.
@@ -264,22 +302,34 @@ impl Solver {
     /// Advance to t_end with error control (SDIRK2/SDIRK3). Other methods fall
     /// back to SDIRK3. Returns false if the step size collapsed.
     pub fn advance_to(&mut self, t_end: f64) -> bool {
+        self.advance_until(t_end, usize::MAX) != 0
+    }
+
+    /// Like `advance_to` but stops after `max_steps` attempts (accepted or rejected).
+    /// Returns 1 = reached t_end, 2 = stopped early (budget), 0 = step size collapsed.
+    pub fn advance_until(&mut self, t_end: f64, max_steps: usize) -> u32 {
+        let mut budget = max_steps;
         if !self.method.adaptive() {
             self.method = Method::Sdirk3;
         }
         let p_hat = tableau(self.method).p_hat;
-        if self.h <= 0.0 {
-            self.h = (0.05 * self.sys.min_tau()).min(t_end - self.t).max(1e-300);
+        if !(self.h > 1e-280) || !self.h.is_finite() {
+            let tau = self.sys.min_tau();
+            self.h = if tau.is_finite() && tau > 0.0 { 0.05 * tau } else { (t_end - self.t).abs().max(1e-6) };
         }
         let span = (t_end - self.t).abs().max(1e-300);
         while t_end - self.t > 1e-13 * span.max(self.t.abs()) {
+            if budget == 0 {
+                return 2;
+            }
+            budget -= 1;
             let room = t_end - self.t;
             let clamped = self.h.min(self.h_max) >= room;
             let h = self.h.min(self.h_max).min(room);
-            let (yn, err) = self.attempt(h);
+            let (yn, err, q) = self.attempt(h);
             let fac = (0.9 * err.max(1e-12).powf(-1.0 / (p_hat + 1.0))).clamp(0.2, 5.0);
             if err <= 1.0 {
-                self.commit(yn, h);
+                self.commit(yn, h, q);
                 if clamped && room < self.h {
                     self.t = t_end;
                     if fac < 1.0 {
@@ -292,13 +342,19 @@ impl Solver {
                 self.stats.rejected += 1;
                 self.h = h * fac.min(0.9);
                 if self.h < 1e-14 * span {
-                    return false;
+                    return 0;
                 }
             }
         }
         self.t = t_end;
-        true
+        1
     }
+}
+
+fn row_sums(sys: &System) -> Vec<f64> {
+    (0..sys.n)
+        .map(|i| (sys.k.ptr[i]..sys.k.ptr[i + 1]).map(|p| sys.k.val[p]).sum())
+        .collect()
 }
 
 /// Steady state K y = b (needs at least one fixed or convective boundary).
