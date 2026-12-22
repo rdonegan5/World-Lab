@@ -11,6 +11,7 @@
 pub mod analytic;
 pub mod bench;
 pub mod cases;
+pub mod elastic;
 pub mod ffi;
 pub mod grid;
 pub mod integrate;
