@@ -2,8 +2,9 @@
 
 Live: https://rdonegan5.github.io/World-Lab/ · License: GPL-3.0
 
-An engineering simulator that doubles as a learning tool. Heat conduction and
-deformation (2D linear elasticity) today, air flow next; accuracy first: every
+An engineering simulator that doubles as a learning tool. Heat conduction,
+deformation (2D linear elasticity) and air flow (incompressible Navier–Stokes);
+accuracy first: every
 simulation can show its error against a known analytic or reference solution.
 
 ## Layout
@@ -15,7 +16,12 @@ simulation can show its error against a known analytic or reference solution.
   - `integrate.rs` method of lines: backward Euler, BDF2 (variable step),
     L-stable SDIRK2(1) and SDIRK3(2) with embedded, filtered error estimates and
     adaptive steps; steady solve
-  - `sparse.rs` CSR, IC(0) incomplete Cholesky, preconditioned CG
+  - `sparse.rs` CSR, IC(0) and modified MIC(0) incomplete Cholesky, preconditioned CG
+  - `fluid.rs` incompressible Navier–Stokes on a staggered (MAC) grid: MUSCL /
+    van Leer advection, Heun (SSP-RK2) steps with a pressure projection after each
+    stage (MIC(0)-PCG, warm-started), walls, inflow, outflow, moving walls, slip;
+    obstacles from shapes; Ghia et al. cavity data and the Williamson–Brown
+    Strouhal fit
   - `analytic.rs` reference solutions (slab series, plate product series,
     semi-infinite erf, plane wall with convection, steady sine plate)
   - `elastic.rs` plane stress / plane strain on the same grid: bilinear
@@ -24,7 +30,8 @@ simulation can show its error against a known analytic or reference solution.
     and strain energy for equilibrium checks
   - `cases.rs` validation cases; `bench.rs` timed workloads; `ffi.rs` WASM exports
   - `src/bin/spike.rs` convergence/timing report, `tests/validation.rs`,
-    `tests/solid.rs` (patch tests, pure bending, cantilever vs Timoshenko)
+    `tests/solid.rs` (patch tests, pure bending, cantilever vs Timoshenko),
+    `tests/fluid.rs` (Poiseuille order, Ghia cavity, mass balance)
 - `tools/wasm_check.mjs` runs the WASM build in Node: cross-check against the
   Heat Transfer JS core, validation cases, timing.
 
@@ -40,8 +47,7 @@ status, steady-state jump. When the setup matches a textbook case (2D plate,
 shows the error against the exact solution live, and a convergence study
 (N/2, N, 2N) shows the second-order space convergence.
 
-The page is guided: tabs pick the physics (Heat, Deformation; Air flow is
-next), a step bar (Shape → Material → Edges → Run/Solve → Check) ticks off as
+The page is guided: tabs pick the physics (Heat, Deformation, Air flow), a step bar (Shape → Material → Edges → Run/Solve → Check) ticks off as
 you go and a "Next" banner says what to do, with a button that does it. Edge
 conditions are painted with a brush: pick a chip, click edges. Examples open
 from a gallery; cards marked "exact" or "reference" have a textbook comparison.
@@ -56,8 +62,17 @@ Detected cases: uniform tension / free thermal expansion (exact, patch test),
 pure bending (exact, measured in the middle half), cantilever (Timoshenko beam
 theory, ≈1%), each with a convergence study.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|blank`,
-`&t=<seconds>` (heat: open already advanced), `&phys=solid`, `&run=1`, `&study=1`,
+Air flow: the box is fluid (air or water) and shapes are obstacles. Each box side
+is a wall, an inflow, an outflow, a moving wall or a slip plane, painted with
+the brush. View speed, u, v, pressure or vorticity, with tracer particles; the
+status bar shows the flow in vs out and the largest divergence. Detected cases:
+lid-driven cavity at Re = 100 (Ghia, Ghia & Shin 1982, ≈1% of the lid speed on
+80²), developed channel flow (exact Poiseuille profile, ≈0.4%), cylinder wake for
+47 ≤ Re ≤ 180 (Strouhal number from the wake vs Williamson & Brown, ≈3% on 120×60
+with a 10% blockage). `tools/flowbench.mjs` times the cylinder in Node.
+
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|wing|step|blank`,
+`&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
 `&view=mat`, `&examples=1`. "Copy link" stores the whole setup in the `#s=` hash.
 
 Run locally: `sh build.sh` then `node tools/serve.mjs 8080` and open http://127.0.0.1:8080/.
@@ -66,10 +81,12 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 12 tests (heat: space/time convergence orders, adaptive
+- `cargo test --release`: 15 tests (heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
-  cantilever).
-- `node --test tests/wasm.test.mjs`: 8 tests of the WASM build (solid API: exact
+  cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
+  conservation around an obstacle).
+- `node --test tests/wasm.test.mjs`: 9 tests of the WASM build (air flow: mass
+  balance and divergence round an obstacle, reference helpers; solid API: exact
   tension, cantilever vs beam theory; validation cases
   match native, analytic helpers, exact steady linear profile, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
@@ -79,7 +96,9 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   probe, runs, imports an SVG, round-trips a share link, checks the four
   validated cases and a convergence study, then the guide, the edge brush, the
   deformation solve and its validated cases, thermal stress from the heat field
-  and a deformation share link (42 checks).
+  and a deformation share link, then air flow: side brush, obstacles, mass
+  balance, divergence, the cavity and channel checks and a flow share link
+  (54 checks).
 
 ## Build and check
 
