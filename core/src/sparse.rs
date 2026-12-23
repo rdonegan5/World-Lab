@@ -435,7 +435,12 @@ pub fn pcg<P: Precond>(a: &Csr, m: &P, b: &[f64], x: &mut [f64], rtol: f64, max_
     while it < max_it {
         it += 1;
         a.mul(&p, &mut q);
-        let alpha = rz / dot(&p, &q);
+        let pq = dot(&p, &q);
+        // breakdown (an underflowed or exhausted search direction): x is as good as it gets
+        if !(pq > 0.0 && pq.is_finite() && rz.is_finite()) {
+            break;
+        }
+        let alpha = rz / pq;
         for i in 0..n {
             x[i] += alpha * p[i];
             r[i] -= alpha * q[i];
@@ -446,10 +451,143 @@ pub fn pcg<P: Precond>(a: &Csr, m: &P, b: &[f64], x: &mut [f64], rtol: f64, max_
         }
         m.apply(&r, &mut z);
         let rz2 = dot(&r, &z);
+        if !(rz2 > 0.0 && rz2.is_finite()) {
+            break;
+        }
         let beta = rz2 / rz;
         rz = rz2;
         for i in 0..n {
             p[i] = z[i] + beta * p[i];
+        }
+    }
+    (it, rn / bn)
+}
+
+/// Incomplete LU with zero fill, ILU(0), for a general (nonsymmetric) matrix with the sparsity
+/// of `a`: L unit lower and U upper share the CSR layout.
+pub struct Ilu0 {
+    lu: Csr,
+}
+
+impl Ilu0 {
+    pub fn new(a: &Csr) -> Ilu0 {
+        let mut lu = a.clone();
+        let n = lu.n;
+        let mut pos = vec![usize::MAX; n]; // column -> position in the current row
+        for i in 0..n {
+            let (s, e) = (lu.ptr[i], lu.ptr[i + 1]);
+            for p in s..e {
+                pos[lu.col[p]] = p;
+            }
+            for p in s..e {
+                let k = lu.col[p];
+                if k >= i {
+                    break; // columns are sorted
+                }
+                let dk = lu.val[lu.diag[k]];
+                let lik = if dk != 0.0 { lu.val[p] / dk } else { 0.0 };
+                lu.val[p] = lik;
+                for q in lu.diag[k] + 1..lu.ptr[k + 1] {
+                    let j = lu.col[q];
+                    let pj = pos[j];
+                    if pj != usize::MAX {
+                        lu.val[pj] -= lik * lu.val[q];
+                    }
+                }
+            }
+            for p in s..e {
+                pos[lu.col[p]] = usize::MAX;
+            }
+            if lu.val[lu.diag[i]] == 0.0 {
+                lu.val[lu.diag[i]] = 1e-300;
+            }
+        }
+        Ilu0 { lu }
+    }
+}
+
+impl Precond for Ilu0 {
+    fn apply(&self, r: &[f64], z: &mut [f64]) {
+        let a = &self.lu;
+        let n = a.n;
+        for i in 0..n {
+            let mut s = r[i];
+            for p in a.ptr[i]..a.diag[i] {
+                s -= a.val[p] * z[a.col[p]];
+            }
+            z[i] = s;
+        }
+        for i in (0..n).rev() {
+            let mut s = z[i];
+            for p in a.diag[i] + 1..a.ptr[i + 1] {
+                s -= a.val[p] * z[a.col[p]];
+            }
+            z[i] = s / a.val[a.diag[i]];
+        }
+    }
+}
+
+/// Right-preconditioned BiCGSTAB for a general matrix: solves A x = b, x holds the initial guess.
+/// Stops at ‖b − A x‖ ≤ rtol·‖b‖ (or breakdown). Returns (iterations, relative residual).
+pub fn bicgstab<P: Precond>(a: &Csr, m: &P, b: &[f64], x: &mut [f64], rtol: f64, max_it: usize) -> (usize, f64) {
+    let n = a.n;
+    let bn = dot(b, b).sqrt();
+    if bn == 0.0 {
+        x.iter_mut().for_each(|v| *v = 0.0);
+        return (0, 0.0);
+    }
+    let mut r = vec![0.0; n];
+    a.mul(x, &mut r);
+    for i in 0..n {
+        r[i] = b[i] - r[i];
+    }
+    let r0 = r.clone();
+    let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
+    let (mut v, mut p) = (vec![0.0; n], vec![0.0; n]);
+    let (mut ph, mut sh, mut t) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    let mut rn = dot(&r, &r).sqrt();
+    let mut it = 0;
+    while rn > rtol * bn && it < max_it {
+        it += 1;
+        let rho1 = dot(&r0, &r);
+        if rho1 == 0.0 || !rho1.is_finite() {
+            break;
+        }
+        let beta = (rho1 / rho) * (alpha / omega);
+        rho = rho1;
+        for i in 0..n {
+            p[i] = r[i] + beta * (p[i] - omega * v[i]);
+        }
+        m.apply(&p, &mut ph);
+        a.mul(&ph, &mut v);
+        let r0v = dot(&r0, &v);
+        if r0v == 0.0 || !r0v.is_finite() {
+            break;
+        }
+        alpha = rho / r0v;
+        let mut s = r.clone();
+        for i in 0..n {
+            s[i] -= alpha * v[i];
+        }
+        let sn = dot(&s, &s).sqrt();
+        if sn <= rtol * bn {
+            for i in 0..n {
+                x[i] += alpha * ph[i];
+            }
+            rn = sn;
+            break;
+        }
+        m.apply(&s, &mut sh);
+        a.mul(&sh, &mut t);
+        let tt = dot(&t, &t);
+        omega = if tt > 0.0 { dot(&t, &s) / tt } else { 0.0 };
+        for i in 0..n {
+            x[i] += alpha * ph[i] + omega * sh[i];
+            r[i] = s[i] - omega * t[i];
+        }
+        rn = dot(&r, &r).sqrt();
+        if omega == 0.0 {
+            break;
         }
     }
     (it, rn / bn)

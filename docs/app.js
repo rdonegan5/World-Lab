@@ -39,14 +39,29 @@ const MBC = [
   { name: 'Force', col: '#338ced', p: [['a', 'Fx', 'N/m', 'Total force per metre of depth, spread evenly over the edge'], ['b', 'Fy', 'N/m', 'Total force per metre of depth']], def: () => ({ t: 4, a: 0, b: -1000 }) },
   { name: 'Moment', col: '#00a888', p: [['a', 'M', 'N·m/m', 'Bending moment per metre of depth, applied as a linear stress across the edge']], def: () => ({ t: 5, a: 100, b: 0 }) },
 ];
-// air-flow conditions on the box sides (FFI codes 0..4)
+// air-flow conditions on the box sides (FFI codes 0..5)
 const FBC = [
   { name: 'Wall', col: '#9c9c9c', def: () => ({ t: 0, a: 0 }) },
   { name: 'Inflow', col: '#338ced', p: [['a', 'U', 'm/s', 'Uniform speed into the box']], def: () => ({ t: 1, a: 0.05 }) },
   { name: 'Outflow', col: '#e76624', def: () => ({ t: 2, a: 0 }) },
   { name: 'Moving wall', col: '#00a888', p: [['a', 'U', 'm/s', 'Speed of the wall along itself: +x on the bottom and top, +y on the left and right']], def: () => ({ t: 3, a: 0.02 }) },
   { name: 'Slip', col: '#d28e05', def: () => ({ t: 4, a: 0 }) },
+  { name: 'Periodic', col: '#e24d8b', p: [['a', 'Δp', 'Pa', 'Pressure drop along the box in this direction (+x for left/right, +y for bottom/top): it drives the flow round. 0 = none']], def: () => ({ t: 5, a: 0 }) },
 ];
+// periodic sides come in pairs (left↔right, bottom↔top): setting one sets its partner, leaving one frees it
+function pairPeriodic(k) {
+  const s = S.flow.sides, o = k ^ 1;
+  if (s[k].t === 5) s[o] = { t: 5, a: s[k].a || 0, T: null }; // the pair shares one pressure drop
+  else if (s[o].t === 5) s[o] = { t: 0, a: 0, T: null };
+}
+const perX = () => S.flow.sides[0].t === 5, perY = () => S.flow.sides[2].t === 5;
+// driving force per unit mass from a periodic pair's pressure drop: G = Δp/(ρL), m/s²
+const driveG = () => [perX() ? (S.flow.sides[0].a || 0) / (fluidNow().rho * S.W) : 0, perY() ? (S.flow.sides[2].a || 0) / (fluidNow().rho * S.H) : 0];
+// speed scale of a pressure-driven flow: the plane Poiseuille peak G·L²/(8ν) across the other direction
+const driveSpeed = () => { const [gx, gy] = driveG(), nu = fluidNow().nu; return Math.max(Math.abs(gx) * S.H ** 2, Math.abs(gy) * S.W ** 2) / (8 * nu); };
+// a point carried out through a periodic side comes back in on the other
+const wrapXY = (x, y) => [perX() ? ((x % S.W) + S.W) % S.W : x, perY() ? ((y % S.H) + S.H) % S.H : y];
+const tgOn = () => S.flow.init === 'tg' && S.flow.sides.every(sd => sd.t === 5) && !S.shapes.some(isObstacle);
 // properties near 300 K (Incropera A.4, A.6): kinematic viscosity, density, thermal diffusivity, heat capacity, conductivity,
 // thermal expansion coefficient β (1/K; air: ideal gas, β = 1/T)
 const FLUIDS = { air: { name: 'air', nu: 15.89e-6, rho: 1.1614, alpha: 22.5e-6, cp: 1007, k: 0.0263, beta: null },
@@ -321,7 +336,7 @@ const buoySpeed = () => buoyOn() ? fluidNow().alpha / S.H * Math.sqrt(Math.max(r
 // natural convection from a horizontal cylinder (Churchill & Chu 1975), Ra_D up to 1e12
 const churchillChuCyl = (Ra, Pr) => (0.6 + 0.387 * Ra ** (1 / 6) / (1 + (0.559 / Pr) ** (9 / 16)) ** (8 / 27)) ** 2;
 const churchillBernstein = (Re, Pr) => 0.3 + 0.62 * Re ** 0.5 * Pr ** (1 / 3) / (1 + (0.4 / Pr) ** (2 / 3)) ** 0.25 * (1 + (Re / 282000) ** (5 / 8)) ** 0.8;
-function forcedSpeed() { return Math.max(1e-9, ...S.flow.sides.map(s => s.t === 1 || s.t === 3 ? Math.abs(s.a) : 0)); }
+function forcedSpeed() { return Math.max(1e-9, tgOn() ? Math.abs(S.flow.tgA || 0) : 0, driveSpeed(), ...S.flow.sides.map(s => s.t === 1 || s.t === 3 ? Math.abs(s.a) : 0)); }
 function driverSpeed() { return Math.max(forcedSpeed(), buoySpeed()); }
 function setupFlow(keep) {
   const A = cur;
@@ -342,6 +357,8 @@ function setupFlow(keep) {
   for (let c = 0; c < A.n; c++) if (solid[c]) body[c] = S.shapes[A.owner[c]].T0;
   withBufs([Float64Array.from(S.flow.sides.map(sideTemp)), body], (pt, pb) => W.ws_flow_heat(flow, S.flow.heat ? 1 : 0, fluidNow().alpha, pt, pb, flowT0(), keep && same ? 1 : 0));
   W.ws_flow_buoyancy(flow, buoyOn() ? GRAV : 0, betaOf(fluidNow(), flowT0()), flowT0());
+  W.ws_flow_force(flow, ...driveG());
+  if (!(keep && same) && tgOn()) W.ws_flow_taylor_green(flow, S.flow.tgA);
   flowCase = detectFlowCase();
   if (!(keep && same)) { fhist = { t: [], probes: S.probes.map(() => []), wake: [] }; initTracers(); flowFF = false; }
   readFlow(); sampleFlow(true);
@@ -351,6 +368,9 @@ function setupFlow(keep) {
 const conducting = sh => isObstacle(sh) && sh.cond;
 // "Steady state" with real heat capacities: the run to steady uses the fluid's (same steady state), then switches back
 let ffFast = false;
+// without buoyancy the temperature doesn't move the fluid: once the velocity is steady, the steady temperature
+// is one linear(ised) solve (defect correction, BiCGSTAB) instead of waiting for slow solids to warm up
+const directT = () => !!(S.flow.heat && !buoyOn());
 const shapeArea = sh => Math.abs(sh.pts.reduce((a, p, k) => { const q = sh.pts[(k + 1) % sh.pts.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
 function setConduction(A, solid) {
   const fl = fluidNow(), on = S.flow.heat && S.shapes.some(conducting);
@@ -429,8 +449,9 @@ function moveTracers(dtSim, dtReal) {
     let x = tr.x[k], y = tr.y[k];
     tr.px[k] = x; tr.py[k] = y; tr.age[k] += dtReal;
     if (x < 0 || tr.age[k] > TR_LIFE) { spawn(k); continue; }
-    for (let s = 0; s < n; s++) { const [u1, v1] = velAt(x, y), [u2, v2] = velAt(x + 0.5 * d * u1, y + 0.5 * d * v1); x += d * u2; y += d * v2; }
+    for (let s = 0; s < n; s++) { const [u1, v1] = velAt(x, y), [u2, v2] = velAt(x + 0.5 * d * u1, y + 0.5 * d * v1); x += d * u2; y += d * v2; [x, y] = wrapXY(x, y); }
     if (!fluidAt(x, y)) { spawn(k); continue; }
+    if (Math.abs(x - tr.px[k]) > S.W / 2 || Math.abs(y - tr.py[k]) > S.H / 2) { tr.px[k] = x; tr.py[k] = y; } // wrapped: no streak across the box
     tr.x[k] = x; tr.y[k] = y;
   }
 }
@@ -448,7 +469,12 @@ function advanceFlow(dtReal) {
   if (flowFF) {
     // speed scale: the flow's, or for still fluid (pure conduction) the diffusion speed α/L
     const L = Math.max(S.W, S.H), U = Math.max(driverSpeed(), S.flow.heat ? fluidNow().alpha / L : 0);
-    if (fget(6) * L / (U * U) < 1e-5 && (!S.flow.heat || fget(10) * L / U / tempSpan() < 1e-5)) { flowFF = false; S.running = false; setPlay(); flash('Steady state: the flow no longer changes.'); }
+    if (directT() && fget(6) * L / (U * U) < 1e-5) { // velocity settled: solve the temperature for it at once
+      flowFF = false; S.running = false; setPlay();
+      const it = W.ws_flow_steady_temp(flow); readFlow(); sampleFlow(true);
+      flash(it < 0 ? 'The direct temperature solve did not converge: press Run to keep stepping instead.' : `Steady state: velocity settled, then temperature solved directly (${it} iteration${it === 1 ? '' : 's'}, heat capacities don't matter).`);
+    }
+    else if (fget(6) * L / (U * U) < 1e-5 && (!S.flow.heat || fget(10) * L / U / tempSpan() < 1e-5)) { flowFF = false; S.running = false; setPlay(); flash('Steady state: the flow no longer changes.'); }
     else if (fget(0) > Math.max(300 * L / U, buoyOn() ? 1.5 * S.H * S.H / fluidNow().alpha : 0)) { flowFF = false; S.running = false; setPlay(); flash('No steady state: this flow keeps changing (it is unsteady).'); }
   }
 }
@@ -459,13 +485,31 @@ function sampleFlow(force) {
   fhist.t.push(t);
   S.probes.forEach((p, k) => { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; (fhist.probes[k] ||= []).push(Math.hypot(u, v)); });
   { const fl = fluidNow(), [qw, qi, qo] = [12, 13, 14].map(fget); (fhist.carry ||= []).push(flowCase && flowCase.kind === 'balance' ? (qo - qi - qw) * fl.rho * fl.cp
-    : flowCase && flowCase.kind === 'cylfree' ? fget(11) / (Math.PI * fl.alpha * flowCase.dT) : NaN); }
+    : flowCase && flowCase.kind === 'cylfree' ? fget(11) / (Math.PI * fl.alpha * flowCase.dT)
+    : flowCase && flowCase.kind === 'tg' && fu ? fu.reduce((m, x) => Math.max(m, Math.abs(x)), 0) : NaN); }
   if (flowCase && flowCase.kind === 'cylinder') { const [, v] = velAt(Math.min(S.W * 0.999, flowCase.cx + 2 * flowCase.D), flowCase.cy); fhist.wake.push(v); } else fhist.wake.push(NaN);
   if (fhist.t.length > 6000) { const keep = (_, i) => i % 2 === 0 || i === fhist.t.length - 1; fhist.t = fhist.t.filter(keep); fhist.wake = fhist.wake.filter(keep); fhist.carry = (fhist.carry || []).filter(keep); fhist.probes = fhist.probes.map(a => a.filter(keep)); }
 }
 function detectFlowCase() {
   const obst = S.shapes.filter(isObstacle), [L, R, B, T] = S.flow.sides, nu = fluidNow().nu;
   const square = Math.abs(S.W - S.H) < 1e-9 * S.W;
+  // channel driven by a pressure drop: periodic left↔right between two still walls (start-up and steady: exact)
+  if (!obst.length && L.t === 5 && B.t === 0 && T.t === 0 && !buoyOn()) {
+    const fl = fluidNow(), Ure = 100 * nu / S.H; // Re = U_max·H/ν = 100
+    if (!L.a) return { kind: 'hint', name: 'Channel that repeats left to right', text: 'Nothing drives the flow round. Give the periodic sides a pressure drop Δp: the fluid starts from rest and settles into the Poiseuille parabola, with an exact solution for every moment in between.',
+      fix: () => { const dp = +(fl.rho * S.W * 8 * nu * Ure / S.H ** 2).toPrecision(3); S.flow.sides[0].a = S.flow.sides[1].a = dp; setupFlow(false); renderAll(); saveHash(); }, fixLabel: 'Set Δp for Re = 100' };
+    const G = L.a / (fl.rho * S.W), Um = G * S.H ** 2 / (8 * nu);
+    return { kind: 'pchannel', badge: 'exact', G, Um, Re: Math.abs(Um) * S.H / nu, tau: S.H ** 2 / (Math.PI ** 2 * nu), name: 'Channel driven by a pressure drop (Re = U_max·H/ν)',
+      formula: 'from rest: u = Σ_{n odd} 4GH²/(νn³π³)·sin(nπy/H)·(1 − e^(−νn²π²t/H²)), G = Δp/(ρW); steady: the Poiseuille parabola u = G·y(H − y)/(2ν)' };
+  }
+  // Taylor–Green vortices: an empty box periodic both ways, started from the exact field
+  if (!obst.length && [L, R, B, T].every(sd => sd.t === 5)) {
+    const start = () => { S.flow.init = 'tg'; S.flow.tgA = S.flow.tgA || +(100 * nu / S.W).toPrecision(3); setupFlow(false); renderAll(); saveHash(); };
+    if (!tgOn()) return { kind: 'hint', name: 'Box periodic both ways', text: 'Nothing drives this flow. Start the Taylor–Green vortices: a grid of counter-rotating eddies that decays by viscosity, with an exact solution to compare against.', fix: start, fixLabel: 'Start Taylor–Green vortices' };
+    const a = 2 * Math.PI / S.W, b = 2 * Math.PI / S.H, A = S.flow.tgA;
+    return { kind: 'tg', badge: 'exact', A, Re: Math.abs(A) * S.W / nu, rate: nu * (a * a + b * b), name: `Taylor–Green vortices at Re = A·W/ν = ${(Math.abs(A) * S.W / nu).toPrecision(3)}`,
+      formula: 'exact Navier–Stokes solution: u = A sin(2πx/W) cos(2πy/H), v = −A(H/W) cos(2πx/W) sin(2πy/H), both × e^(−ν(a² + b²)t): advection and pressure balance exactly, so viscosity alone decays the eddies' };
+  }
   // natural convection in a square box: one side wall hot, the other cold, top and bottom insulated
   if (!obst.length && square && S.flow.heat && [L, R, B, T].every(s => s.t === 0) && Number.isFinite(L.T) && Number.isFinite(R.T) && L.T !== R.T && !Number.isFinite(B.T) && !Number.isFinite(T.T)) {
     const Ra = rayleigh(), k = Math.min(6, Math.max(3, Math.round(Math.log10(Math.max(Ra, 1)))));
@@ -551,6 +595,29 @@ function detectFlowCase() {
 function flowCheck() {
   const cs = flowCase; if (!cs || !fu || fget(0) <= 0) return null;
   const { nx, ny, dx, dy } = fA.g;
+  if (cs.kind === 'pchannel') {
+    const t = fget(0), H = S.H, nu = fluidNow().nu;
+    const exact = y => { let u = 0; for (let n = 1; n < 400; n += 2) u += 4 * cs.G * H * H / (nu * n ** 3 * Math.PI ** 3) * Math.sin(n * Math.PI * y / H) * (1 - Math.exp(-nu * n * n * Math.PI * Math.PI * t / (H * H))); return u; };
+    let e = 0; const sim = [];
+    for (let j = 0; j < ny; j++) { const ex = exact((j + 0.5) * dy); for (let i = 0; i <= nx; i++) e = Math.max(e, Math.abs(fu[j * (nx + 1) + i] - ex)); sim.push([(j + 0.5) / ny, fu[j * (nx + 1)] / cs.Um]); }
+    const ex = Array.from({ length: 41 }, (_, k) => [k / 40, exact(k / 40 * H) / cs.Um]);
+    const frac = 1 - Math.exp(-t / cs.tau), q = fu.reduce((s, v, k) => s + (k % (nx + 1) === 0 ? v * dy : 0), 0);
+    const notes = [`t = ${fmtTime(t)}: ${frac < 0.999 ? `starting up, the slowest part ${(100 * frac).toFixed(1)}% of the way (time scale H²/(π²ν) = ${fmtTime(cs.tau)})` : 'steady'}`,
+      `flow rate ${fmtE(q)} m²/s (steady exact GH³/(12ν) = ${fmtE(cs.G * H ** 3 / (12 * nu))})`, `steady peak ${fmtSpeed(cs.Um)}`];
+    return { main: e / Math.abs(cs.Um), label: 'max velocity error / steady peak speed', extra: `${notes.join('; ')}.`,
+      chart: { xlabel: 'y/H', ylabel: 'u / steady peak speed', series: [{ name: 'exact now', color: SERIES[1], pts: ex }, { name: 'sim', color: SERIES[0], pts: sim, dots: true }] } };
+  }
+  if (cs.kind === 'tg') {
+    const e = W.ws_flow_tg_error(flow, cs.A, 0), am = W.ws_flow_tg_error(flow, cs.A, 1), ts = fhist.t;
+    // the largest exact u on the faces themselves (u sits on x = i·dx, y = (j + ½)·dy: just off the peak in y)
+    let smax = 0; for (let i = 0; i <= nx; i++) smax = Math.max(smax, Math.abs(Math.sin(2 * Math.PI * i / nx)));
+    const onFaces = smax * Math.cos(Math.PI / ny);
+    const notes = [`amplitude now ${fmtSpeed(Math.abs(am))} (${(100 * Math.abs(am / cs.A)).toPrecision(3)}% of the start; it halves every ${fmtTime(Math.LN2 / cs.rate)})`,
+      `${nx}×${ny} cells, ${(nx / 2).toFixed(0)} per eddy`, 'the error is over every face of the box, relative to the exact amplitude at this time'];
+    return { main: e, label: 'max velocity error / current amplitude', extra: `${notes.join('; ')}.`,
+      chart: { time: true, ylabel: 'peak u on the faces (m/s)', series: [{ name: 'exact', color: SERIES[1], xs: ts, ys: ts.map(x => onFaces * Math.abs(cs.A) * Math.exp(-cs.rate * x)) },
+        { name: 'sim', color: SERIES[0], xs: ts, ys: fhist.carry || [] }] } };
+  }
   // u on the vertical centreline (cell row j), v on the horizontal centreline (cell column i)
   const col = j => nx % 2 === 0 ? fu[j * (nx + 1) + nx / 2] : 0.5 * (fu[j * (nx + 1) + (nx - 1) / 2] + fu[j * (nx + 1) + (nx + 1) / 2]);
   const row = i => ny % 2 === 0 ? fv[(ny / 2) * nx + i] : 0.5 * (fv[((ny - 1) / 2) * nx + i] + fv[((ny + 1) / 2) * nx + i]);
@@ -1127,7 +1194,7 @@ function stepP3(dtReal) {
     if (p3.x[n] < 0 || p3.age[n] > p3.life[n]) { spawnP3(n); if (p3.x[n] < 0) continue; }
     let x = p3.x[n], y = p3.y[n];
     const [u1, v1] = velAt(x, y), [u2, v2] = velAt(x + 0.5 * dt * u1, y + 0.5 * dt * v1);
-    x += dt * u2; y += dt * v2;
+    x += dt * u2; y += dt * v2; [x, y] = wrapXY(x, y);
     if (!fluidAt(x, y)) { spawnP3(n); continue; }
     p3.x[n] = x; p3.y[n] = y;
     const a = p3.age[n], f = Math.min(1, a / 0.4, (p3.life[n] - a) / 0.6), z = p3.z[n], c = [0.86 * f, 0.9 * f, f];
@@ -1316,7 +1383,7 @@ function drawSides() {
     const [P0, Q0] = sideEnds(k), [ax, ay] = toPx(...P0), [bx, by] = toPx(...Q0), sd = S.flow.sides[k], col = FBC[sd.t].col;
     const sel = S.sel && S.sel.side === k;
     if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
-    ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash(sd.t === 4 ? [8, 5] : []);
+    ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash(sd.t === 4 ? [8, 5] : sd.t === 5 ? [2, 6] : []);
     ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
     // inward normal on screen (y down) and the side's direction
     const n = [[1, 0], [-1, 0], [0, -1], [0, 1]][k], tdir = k < 2 ? [0, -1] : [1, 0];
@@ -1327,6 +1394,7 @@ function drawSides() {
       if (sd.t === 1) { d = n; sx = x - n[0] * 16; sy = y - n[1] * 16; }
       else if (sd.t === 2) { d = [-n[0], -n[1]]; sx = x + 2 * d[0]; sy = y + 2 * d[1]; }
       else if (sd.t === 3) { const sg = Math.sign(sd.a || 1); d = [tdir[0] * sg, tdir[1] * sg]; sx = x - d[0] * 7 - n[0] * 7; sy = y - d[1] * 7 - n[1] * 7; }
+      else if (sd.t === 5) { if (m % 2 === 0) { ctx.beginPath(); ctx.arc(x - n[0] * 9, y - n[1] * 9, 4, 0, 2 * Math.PI); ctx.stroke(); } continue; }
       else if (sd.t === 0) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 8 * n[0] + 5 * n[1], y - 8 * n[1] - 5 * n[0]); ctx.stroke(); continue; }
       if (!d) continue;
       const ex = sx + d[0] * len, ey = sy + d[1] * len;
@@ -1563,7 +1631,7 @@ function setHint() {
 // ---------------------------------------------------------------- guide (steps + next)
 function flowGuide() {
   // something to compute: a moving fluid, buoyancy, or heat conducting through still fluid and bodies (a detected case)
-  const sd = S.flow.sides, driven = sd.some(s => (s.t === 1 || s.t === 3) && s.a !== 0) || (buoyOn() && rayleigh() > 0) || !!(flowCase && flowCase.kind === 'layers');
+  const sd = S.flow.sides, driven = sd.some(s => (s.t === 1 || s.t === 3 || s.t === 5) && s.a !== 0) || (buoyOn() && rayleigh() > 0) || !!(flowCase && (flowCase.kind === 'layers' || flowCase.kind === 'tg'));
   const inflow = sd.some(s => s.t === 1 && s.a !== 0), out = sd.some(s => s.t === 2);
   const chk = lastFlowCheck && Number.isFinite(lastFlowCheck.main);
   const st = { shape: true, material: S.touched.fluid, edges: driven && (!inflow || out), run: fget(0) > 0, check: !!(flowCase && flowCase.kind !== 'hint' && chk) };
@@ -1643,10 +1711,11 @@ function armBrush(t) {
 function paintSide(k) {
   const o = S.flow.sides[k], air = t => t === 1 || t === 2, same = air(o.t) === air(S.brush.t) && o.t !== 4 && S.brush.t !== 4;
   S.flow.sides[k] = { t: S.brush.t, a: S.brush.a, T: same ? o.T ?? (air(S.brush.t) ? 20 : null) : air(S.brush.t) ? 20 : null };
+  pairPeriodic(k);
   S.touched.edges = true; S.sel = { side: k };
   setupFlow(true); renderAll(); saveHash();
 }
-function setFlowSide(k, obj) { S.flow.sides[k] = obj; S.touched.edges = true; setupFlow(true); renderAll(); saveHash(); }
+function setFlowSide(k, obj) { S.flow.sides[k] = obj; pairPeriodic(k); S.touched.edges = true; setupFlow(true); renderAll(); saveHash(); }
 function paintEdge(s, e) {
   const ed = S.shapes[s].edges[e];
   if (S.physics === 'solid') ed.m = { ...S.brush }; else Object.assign(ed, { t: S.brush.t, a: S.brush.a, b: S.brush.b, c: S.brush.c || 0 });
@@ -1670,8 +1739,10 @@ function renderSel() {
       : sd.t === 1 ? `<label class="row">Temperature of the incoming ${fluidNow().name} <span><input type="number" step="any" id="f_T" value="${sideTemp(sd)}"> °C</span></label>`
       : sd.t === 0 || sd.t === 3 ? `<label class="row">Wall temperature <span><input type="number" step="any" id="f_T" value="${Number.isFinite(sd.T) ? sd.T : ''}" placeholder="insulated"> °C</span></label><div class="muted">Leave empty for an insulated wall (no heat crosses it).</div>`
       : sd.t === 2 ? `<label class="row">Temperature of the surroundings <span><input type="number" step="any" id="f_T" value="${sideTemp(sd)}"> °C</span></label><div class="muted">Heat leaves with the outgoing flow; ${fluidNow().name} drawn in through this open side comes in at this temperature.</div>`
+      : sd.t === 5 ? `<div class="muted">Heat leaving here comes back in on the ${SIDE_NAMES[k ^ 1]} side.</div>`
       : `<div class="muted">No heat crosses a slip side (symmetry).</div>`;
     b.innerHTML = `<div class="muted">The ${SIDE_NAMES[k]} side of the box, length ${fmtLen(Lr)}</div>` + bcForm(FBC, sd, 'f_') + heatRow +
+      (sd.t === 5 ? `<div class="muted">Periodic: whatever leaves through this side comes back in through the ${SIDE_NAMES[k ^ 1]} side (also periodic), as if the box repeated forever. Used for flows that repeat in space.</div>` : '') +
       (U ? `<div class="muted">Re = U·L/ν = ${(U * Lr / fluidNow().nu).toPrecision(3)} with L = this side's length (${fluidNow().name})</div>` : '');
     // the temperature carries over between inflow and open sides (an air temperature) and between walls (a wall's)
     const airT = t => t === 1 || t === 2, wallT = t => t === 0 || t === 3;
@@ -1732,7 +1803,7 @@ function renderVal() {
     const val = !e ? '<span class="muted small">Press Run to compare.</span>' : !Number.isFinite(e.main) ? `<div class="small">${e.extra}</div>` :
       `<div class="big">${e.main < 1e-3 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>` +
       // open-air plate: the far field keeps drifting slowly (entrainment), so its own settling note applies instead
-      (!['cylinder', 'plate', 'cylfree'].includes(cs.kind) && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
+      (!['cylinder', 'plate', 'cylfree', 'tg', 'pchannel'].includes(cs.kind) && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
     b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} ${cs.Re != null ? `(Re = ${cs.Re.toPrecision(3)})` : cs.Ra || cs.GrH ? `(Ra = ${(cs.Ra ?? cs.GrH * cs.Pr).toPrecision(3)})` : ''}</div>
       <div class="small muted" style="margin:4px 0">${cs.formula}</div>${val}`;
     return;
@@ -2111,9 +2182,10 @@ $('stepBtn').onclick = () => { if (studying) return; if (S.physics === 'flow') a
 $('resetBtn').onclick = () => { S.running = false; flowFF = false; setPlay(); apply(false); };
 $('steadyBtn').onclick = () => {
   if (S.physics === 'flow') {
-    const driven = S.flow.sides.some(s => (s.t === 1 || s.t === 3) && s.a !== 0) || (buoyOn() && rayleigh() > 0) || (S.flow.heat && S.shapes.some(conducting));
+    const driven = S.flow.sides.some(s => (s.t === 1 || s.t === 3 || s.t === 5) && s.a !== 0) || (buoyOn() && rayleigh() > 0) || (S.flow.heat && S.shapes.some(conducting));
     if (!driven) { flash('Nothing drives the flow: add an inflow or a moving wall, or heat with "warm rises" on.'); return; }
     flowFF = true; S.running = true; lastFrame = performance.now(); setPlay();
+    if (directT()) { flash('Running until the velocity stops changing, then solving the temperature directly…'); return; }
     if (S.flow.heat && S.flow.fast === false && S.shapes.some(conducting)) { ffFast = true; setConduction(fA, fA.solid);
       flash('Running to the steady state with fast warm-up (same steady state; real heat capacities again afterwards)…'); return; }
     flash('Running as fast as possible until the flow stops changing…'); return;
@@ -2287,6 +2359,11 @@ const EXAMPLES = [
       const pts = raw.map(([x, y]) => [x0 + c * (x * Math.cos(a) - y * Math.sin(a)), y0 + c * (x * Math.sin(a) + y * Math.cos(a))]);
       return { W: 0.3, H: 0.1, N: 160, shapes: [{ pts, mat: 'aluminium', T0: 20, edges: pts.map(() => E(0)) }], probes: [{ x: 0.06, y: 0.065 }, { x: 0.06, y: 0.035 }], flow: { view: 'p', sides: [{ t: 1, a: 0.06 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] } };
     } },
+  { id: 'pchannel', phys: 'flow', badge: 'exact', title: 'Channel driven by a pressure drop', desc: 'Air between two plates that repeats left to right, pushed by a small pressure drop: it starts from rest and settles into the Poiseuille parabola, exact at every moment.',
+    make: () => ({ W: 0.04, H: 0.01, N: 80, shapes: [], probes: [{ x: 0.02, y: 0.005 }], flow: { view: 'u', sides: [{ t: 5, a: +(FLUIDS.air.rho * 0.04 * 8 * FLUIDS.air.nu * (100 * FLUIDS.air.nu / 0.01) / 1e-4).toPrecision(3) },
+      { t: 5, a: +(FLUIDS.air.rho * 0.04 * 8 * FLUIDS.air.nu * (100 * FLUIDS.air.nu / 0.01) / 1e-4).toPrecision(3) }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'taylorgreen', phys: 'flow', badge: 'exact', title: 'Taylor–Green vortices', desc: 'A box of air that repeats forever (all sides periodic), started as a grid of eddies. Viscosity decays them exactly as the Navier–Stokes solution says.',
+    make: () => ({ W: 0.1, H: 0.1, N: 40, shapes: [], probes: [{ x: 0.025, y: 0.05 }], flow: { view: 'vort', init: 'tg', tgA: +(100 * FLUIDS.air.nu / 0.1).toPrecision(3), sides: [{ t: 5, a: 0 }, { t: 5, a: 0 }, { t: 5, a: 0 }, { t: 5, a: 0 }] } }) },
   { id: 'step', phys: 'flow', badge: null, title: 'Backward-facing step', desc: 'Flow over a sudden step separates and forms a recirculation bubble behind it; its length grows with Re.',
     make: () => ({ W: 0.3, H: 0.04, N: 240, shapes: [{ pts: [[0, 0], [0.05, 0], [0.05, 0.02], [0, 0.02]], mat: 'steel', T0: 20, edges: [E(0), E(0), E(0), E(0)] }], probes: [{ x: 0.08, y: 0.005 }], flow: { view: 'u', sides: [{ t: 1, a: 0.03 }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
 ];
@@ -2308,6 +2385,8 @@ function preset(id) {
   autoSpeed(id);
 }
 function autoSpeed(name) {
+  if (name === 'taylorgreen') { setSpeed(1); return; }
+  if (name === 'pchannel') { setSpeed(0.1); return; } // start-up time scale H²/(π²ν) ≈ 0.6 s // the eddies decay by e every ~8 s
   if (S.physics === 'flow') { setSpeed(Math.max(1e-3, +(S.W / driverSpeed() / 3).toPrecision(1))); return; }
   if (!S.shapes.length) { setSpeed(10); return; }
   if (name === 'glow') { setSpeed(10); return; }
@@ -2387,9 +2466,9 @@ if (q.get('ctx')) { const [x, y] = q.get('ctx').split(',').map(Number), [px, py]
 renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
-  S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, flowAdvanceTo,
+  S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, setFlowSide, flowAdvanceTo,
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
-  overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast,
+  overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast, advanceFlow,
   flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },
   flowState: () => {
     let tspan = NaN;

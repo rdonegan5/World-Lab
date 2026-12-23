@@ -25,7 +25,7 @@ simulation can show its error against a known analytic or reference solution.
     to 256×128 where MIC(0) needs 48–137; the 200×100 vortex street runs 2.9× faster
   - `fluid.rs` incompressible Navier–Stokes on a staggered (MAC) grid: MUSCL /
     van Leer advection, Heun (SSP-RK2) steps with a pressure projection after each
-    stage (multigrid-PCG, MIC(0) below 600 cells, warm-started), walls, inflow, outflow, moving walls, slip;
+    stage (multigrid-PCG, MIC(0) below 600 cells, warm-started), walls, inflow, outflow, moving walls, slip, periodic pairs;
     obstacles from shapes; Ghia et al. cavity data and the Williamson–Brown
     Strouhal fit. Diffusion (viscosity, heat) can be implicit: (I − Δt D)q₁ =
     q₀ + Δt A(q₀), then (I − ½Δt D)q₂ = q₀ + ½Δt(A(q₀) + A(q₁)) + ½Δt D q₀,
@@ -77,10 +77,13 @@ pure bending (exact, measured in the middle half), cantilever (Timoshenko beam
 theory, ≈1%), each with a convergence study.
 
 Air flow: the box is fluid (air or water) and shapes are obstacles. Each box side
-is a wall, an inflow, an outflow, a moving wall or a slip plane, painted with
-the brush. View speed, u, v, pressure or vorticity, with tracer particles; the
+is a wall, an inflow, an outflow, a moving wall, a slip plane or periodic (wraps
+round to the opposite side, which follows; a periodic pair can carry a pressure drop Δp that
+drives the flow round), painted with the brush. View speed, u, v, pressure or vorticity, with tracer particles; the
 status bar shows the flow in vs out and the largest divergence. Detected cases:
-lid-driven cavity at Re = 100 (Ghia, Ghia & Shin 1982, ≈1% of the lid speed on
+a channel driven by a pressure drop (periodic left↔right: the exact start-up series, then
+the Poiseuille parabola), Taylor–Green vortices in a box periodic both ways (exact decaying Navier–Stokes
+solution, 3e-4 of the amplitude on 40²), lid-driven cavity at Re = 100 (Ghia, Ghia & Shin 1982, ≈1% of the lid speed on
 80²), developed channel flow (exact Poiseuille profile, ≈0.4%), cylinder wake for
 47 ≤ Re ≤ 180 (Strouhal number from the wake vs Williamson & Brown, ≈3% on 120×60
 with a 10% blockage). `tools/flowbench.mjs` times the cylinder in Node.
@@ -139,8 +142,14 @@ through the cell centres) and arrows of the conducted heat flux q = −k∇T wit
 cell's own k, on the Heat result and on the air-flow temperature view (there the
 conducted part only). In "Double glazing" the arrows are the same length through glass
 and air: one flux crosses every layer. **Steady state** now also runs buoyancy-only
-flows and pure conduction (still fluid), and with real heat capacities it runs to the
-steady state with fast warm-up, then switches back.
+flows and pure conduction (still fluid). Without buoyancy the temperature doesn't move
+the air, so Steady state runs only until the velocity settles and then solves the
+temperature directly for it: defect correction T ← T + M⁻¹R(T), with M the same transport
+with first-order upwind faces (assembled by probing with a distance-2 colouring) solved by
+ILU(0)-preconditioned BiCGSTAB. The fixed point is exactly R(T) = 0 of the time-stepped
+scheme, so heat capacities don't matter: a chip with copper's real ρc settles at once.
+Buoyant flows with real heat capacities still run to the steady state with fast warm-up,
+then switch back.
 
 Implicit temperature steps use the L-stable IMEX scheme ARS(2,2,2) (Ascher, Ruuth &
 Spiteri 1997) instead of Crank–Nicolson: a well-conducting solid with a small heat
@@ -188,7 +197,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 29 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 35 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
@@ -197,12 +206,17 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   Poiseuille, heated channel, Ghia cavity) and its operators matching the explicit ones, also with
   conducting obstacles; conjugate heat: exact layered wall, energy balance of a heated block in a stream; radiation:
   exact steady radiating slab (steady and time-stepped), radiative cooling vs the closed-form lumped T⁴ law; k(T): exact Kirchhoff slab at second order, steady
-  and time-stepped, energy balance with every boundary kind, the rebuilt system equal to the assembly).
+  and time-stepped, energy balance with every boundary kind, the rebuilt system equal to the assembly; periodic sides: Taylor–Green vortices at
+  Re 100 (max-norm order ≈ 1.8 from 64² to 128², explicit and implicit diffusion), Couette flow periodic in x
+  with heat, velocity and temperature exact; a pressure-driven periodic channel vs the exact start-up series and the
+  parabola at second order, explicit and implicit; direct steady temperature: a heated channel equal to
+  time stepping (Nu to 1e-4), a heated conducting block with 2000× the heat capacity equal to a time-stepped
+  run and in energy balance to 1e-8, the layered wall exact at rest in two iterations).
   `cargo test --release --test fluid -- --ignored` adds the
   slower Ra = 10⁵ check.
-- `node --test tests/wasm.test.mjs`: 13 tests of the WASM build (air flow: mass
+- `node --test tests/wasm.test.mjs`: 16 tests of the WASM build (air flow: direct steady temperature vs long time stepping, mass
   balance and divergence round an obstacle, heat from a hot body, heated box at
-  Ra = 10³, reference helpers, exact layered wall through the conduction API; solid API: exact
+  Ra = 10³, Taylor–Green on periodic sides, a force-driven periodic channel, reference helpers, exact layered wall through the conduction API; solid API: exact
   tension, cantilever vs beam theory; validation cases
   match native, analytic helpers, exact steady linear profile, exact radiating slab (edge code 4), Kirchhoff slab through ws_sim_set_kt, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
@@ -218,10 +232,11 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   stays at one temperature; natural convection vs de Vahl Davis and the hot plate vs the
   similarity solution; conjugate heat (double glazing exact, the warm chip's energy balance,
   a share link keeping a conducting body; the hot pipe in still air and its plume; Steady state for
-  buoyancy-only flows and real heat capacities; isotherms and heat-flux arrows; red-hot copper cooling by radiation vs the lumped law and a share link
+  buoyancy-only flows, and without buoyancy the direct temperature solve landing on the exact glazing profile and closing the warm chip's balance with real heat capacities; isotherms and heat-flux arrows; red-hot copper cooling by radiation vs the lumped law and a share link
   keeping ε, T_sur and h; the furnace wall with k(T) vs the Kirchhoff profile, its order-2
-  convergence study and a share link keeping k(T)); right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (121 checks).
+  convergence study and a share link keeping k(T); periodic side pairing, the Taylor–Green hint,
+  decay check and share link; the pressure-driven channel's start-up, steady parabola and Δp hint); right-click menus,
+  dragging, undo/redo, the 3D view and its depth cues (135 checks).
 
 ## Build and check
 

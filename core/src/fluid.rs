@@ -9,9 +9,10 @@
 //!
 //! Cells marked solid are obstacles (no-slip, staircase). Domain sides: wall, inflow
 //! (uniform normal speed), outflow (zero gradient, p = 0), moving wall (tangential
-//! speed) and slip (symmetry plane).
+//! speed), slip (symmetry plane) and periodic (left↔right or bottom↔top wrap round; set on
+//! one side of a pair, both become periodic).
 
-use crate::sparse::{pcg, Csr, Mg, Mic0, Precond};
+use crate::sparse::{bicgstab, pcg, Csr, Ilu0, Mg, Mic0, Precond};
 
 pub const XM: usize = 0;
 pub const XP: usize = 1;
@@ -27,6 +28,8 @@ pub enum Side {
     /// Wall sliding along itself: +x on bottom/top, +y on left/right.
     Moving(f64),
     Slip,
+    /// Wraps round to the opposite side (which is then periodic too).
+    Periodic,
 }
 
 /// Pressure preconditioner: multigrid from this many fluid cells up, else MIC(0).
@@ -50,6 +53,7 @@ const FIXED: u8 = 1;
 const OUT: u8 = 2;
 const HALF: u8 = 3; // fluid on one side, obstacle on the other: zero normal velocity on the face
 const BURIED: u8 = 4; // inside an obstacle: mirrored (no-slip) when a fluid face needs it
+const PER: u8 = 5; // last face of a periodic direction: a copy of the first (the same face)
 
 pub struct Flow {
     pub nx: usize,
@@ -106,6 +110,12 @@ pub struct Flow {
     pub kr: Vec<f64>,
     pub cr: Vec<f64>,
     pub src: Vec<f64>,
+    /// Uniform driving force per unit mass (m/s², +x, +y): a mean pressure drop along a periodic
+    /// direction, −(1/ρ)·Δp/L. Zero by default.
+    pub force: [f64; 2],
+    /// temperature fluxes with first-order upwind faces instead of MUSCL (the linear operator
+    /// used to precondition the direct steady solve)
+    t_up: bool,
     uop: Option<DiffOp>,
     vop: Option<DiffOp>,
     top: Option<DiffOp>,
@@ -261,6 +271,8 @@ impl Flow {
             kr: vec![],
             cr: vec![],
             src: vec![],
+            force: [0.0; 2],
+            t_up: false,
             uop: None,
             vop: None,
             top: None,
@@ -287,10 +299,100 @@ impl Flow {
         j * self.nx + i
     }
 
+    #[inline]
+    fn px(&self) -> bool {
+        self.side[XM] == Side::Periodic
+    }
+    #[inline]
+    fn py(&self) -> bool {
+        self.side[YM] == Side::Periodic
+    }
+    /// Periodic directions: copy the first face onto the last (they are the same face).
+    fn sync(&self, u: &mut [f64], v: &mut [f64]) {
+        let (nx, ny) = (self.nx, self.ny);
+        if self.px() {
+            for j in 0..ny {
+                u[self.ui(nx, j)] = u[self.ui(0, j)];
+            }
+        }
+        if self.py() {
+            for i in 0..nx {
+                v[self.vi(i, ny)] = v[self.vi(i, 0)];
+            }
+        }
+    }
+    /// Cell (i, j) with periodic wrap-round; None outside a non-periodic side.
+    #[inline]
+    fn wrap(&self, i: isize, j: isize) -> Option<(usize, usize)> {
+        let (nx, ny) = (self.nx as isize, self.ny as isize);
+        let i = if self.px() { i.rem_euclid(nx) } else { i };
+        let j = if self.py() { j.rem_euclid(ny) } else { j };
+        (i >= 0 && j >= 0 && i < nx && j < ny).then_some((i as usize, j as usize))
+    }
+
+    /// Start the Taylor–Green vortices on a box with both directions periodic:
+    /// u = A sin(ax) cos(by), v = −(A a/b) cos(ax) sin(by), a = 2π/W, b = 2π/H (fluid at rest
+    /// elsewhere is not touched: meant for an empty periodic box). Resets the time.
+    pub fn taylor_green(&mut self, amp: f64) {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
+        let (a, b) = (2.0 * std::f64::consts::PI / (nx as f64 * dx), 2.0 * std::f64::consts::PI / (ny as f64 * dy));
+        for j in 0..ny {
+            for i in 0..=nx {
+                let (x, y) = (i as f64 * dx, (j as f64 + 0.5) * dy);
+                self.u[j * (nx + 1) + i] = amp * (a * x).sin() * (b * y).cos();
+            }
+        }
+        for j in 0..=ny {
+            for i in 0..nx {
+                let (x, y) = ((i as f64 + 0.5) * dx, j as f64 * dy);
+                self.v[j * nx + i] = -amp * a / b * (a * x).cos() * (b * y).sin();
+            }
+        }
+        // the exact pressure, so the first projection starts from the right one
+        for j in 0..ny {
+            for i in 0..nx {
+                let (x, y) = ((i as f64 + 0.5) * dx, (j as f64 + 0.5) * dy);
+                self.p[j * nx + i] = -0.25 * amp * amp * ((2.0 * a * x).cos() + (a * a / (b * b)) * (2.0 * b * y).cos());
+            }
+        }
+        self.t = 0.0;
+        self.steps = 0;
+        self.resid = 0.0;
+    }
+
+    /// Max |velocity − exact Taylor–Green| over all faces at the current time, divided by the
+    /// exact amplitude at that time (A e^{−ν(a²+b²)t}); and that amplitude.
+    pub fn taylor_green_error(&self, amp: f64) -> (f64, f64) {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
+        let (a, b) = (2.0 * std::f64::consts::PI / (nx as f64 * dx), 2.0 * std::f64::consts::PI / (ny as f64 * dy));
+        let am = amp * (-self.nu * (a * a + b * b) * self.t).exp();
+        let mut e = 0.0f64;
+        for j in 0..ny {
+            for i in 0..=nx {
+                let (x, y) = (i as f64 * dx, (j as f64 + 0.5) * dy);
+                e = e.max((self.u[j * (nx + 1) + i] - am * (a * x).sin() * (b * y).cos()).abs());
+            }
+        }
+        for j in 0..=ny {
+            for i in 0..nx {
+                let (x, y) = ((i as f64 + 0.5) * dx, j as f64 * dy);
+                e = e.max((self.v[j * nx + i] + am * a / b * (a * x).cos() * (b * y).sin()).abs());
+            }
+        }
+        (e / am.abs().max(1e-300), am)
+    }
+
     /// Set obstacles, sides and viscosity. `keep` keeps the velocity and time.
     pub fn configure(&mut self, solid: Vec<bool>, side: [Side; 4], nu: f64, keep: bool) {
         let (nx, ny) = (self.nx, self.ny);
         assert_eq!(solid.len(), nx * ny);
+        let mut side = side;
+        for (a, b) in [(XM, XP), (YM, YP)] {
+            if side[a] == Side::Periodic || side[b] == Side::Periodic {
+                (side[a], side[b]) = (Side::Periodic, Side::Periodic);
+            }
+        }
+        let (px, py) = (side[XM] == Side::Periodic, side[YM] == Side::Periodic);
         if solid != self.solid {
             // conduction is set per obstacle cell: a new mask needs `set_conduction` again
             (self.kr, self.cr, self.src) = (vec![], vec![], vec![]);
@@ -301,7 +403,11 @@ impl Flow {
         for j in 0..ny {
             for i in 0..=nx {
                 let k = j * (nx + 1) + i;
-                let l = (i > 0).then(|| solid[j * nx + i - 1]);
+                if px && i == nx {
+                    uk[k] = PER;
+                    continue;
+                }
+                let l = if px && i == 0 { Some(solid[j * nx + nx - 1]) } else { (i > 0).then(|| solid[j * nx + i - 1]) };
                 let r = (i < nx).then(|| solid[j * nx + i]);
                 uk[k] = match (l, r) {
                     (Some(a), Some(b)) => {
@@ -338,7 +444,11 @@ impl Flow {
         for j in 0..=ny {
             for i in 0..nx {
                 let k = j * nx + i;
-                let b = (j > 0).then(|| solid[(j - 1) * nx + i]);
+                if py && j == ny {
+                    vk[k] = PER;
+                    continue;
+                }
+                let b = if py && j == 0 { Some(solid[(ny - 1) * nx + i]) } else { (j > 0).then(|| solid[(j - 1) * nx + i]) };
                 let t = (j < ny).then(|| solid[j * nx + i]);
                 vk[k] = match (b, t) {
                     (Some(a), Some(c)) => {
@@ -382,12 +492,12 @@ impl Flow {
             self.max_div = 0.0;
         }
         for k in 0..uk.len() {
-            if uk[k] != ACTIVE && uk[k] != OUT {
+            if uk[k] != ACTIVE && uk[k] != OUT && uk[k] != PER {
                 self.u[k] = ufix[k];
             }
         }
         for k in 0..vk.len() {
-            if vk[k] != ACTIVE && vk[k] != OUT {
+            if vk[k] != ACTIVE && vk[k] != OUT && vk[k] != PER {
                 self.v[k] = vfix[k];
             }
         }
@@ -403,6 +513,9 @@ impl Flow {
         self.vk = vk;
         self.ufix = ufix;
         self.vfix = vfix;
+        let (mut u, mut v) = (std::mem::take(&mut self.u), std::mem::take(&mut self.v));
+        self.sync(&mut u, &mut v);
+        (self.u, self.v) = (u, v);
         self.build_pressure();
         self.uop = Some(self.build_vel_op(true));
         self.vop = Some(self.build_vel_op(false));
@@ -422,7 +535,7 @@ impl Flow {
                 cells.push(c);
             }
         }
-        let fluid = |i: isize, j: isize| i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny && !self.solid[j as usize * nx + i as usize];
+        let at = |i: isize, j: isize| self.wrap(i, j).filter(|&(a, b)| !self.solid[b * nx + a]).map(|(a, b)| b * nx + a);
         // connected regions of fluid
         let mut comp = vec![usize::MAX; cells.len()];
         let mut closed = vec![];
@@ -446,8 +559,8 @@ impl Flow {
                     open = true;
                 }
                 for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    if fluid(i + di, j + dj) {
-                        let rr = row[((j + dj) as usize) * nx + (i + di) as usize];
+                    if let Some(m) = at(i + di, j + dj) {
+                        let rr = row[m];
                         if comp[rr] == usize::MAX {
                             comp[rr] = id;
                             stack.push(rr);
@@ -465,9 +578,9 @@ impl Flow {
             let mut e = vec![];
             let mut d = 0.0;
             for (di, dj, a) in [(-1, 0, ax), (1, 0, ax), (0, -1, ay), (0, 1, ay)] {
-                if fluid(i + di, j + dj) {
+                if let Some(m) = at(i + di, j + dj) {
                     d += a;
-                    e.push((row[((j + dj) as usize) * nx + (i + di) as usize], -a));
+                    e.push((row[m], -a));
                 } else {
                     let out = match (di, dj) {
                         (-1, _) => i == 0 && self.uk[self.ui(0, j as usize)] == OUT,
@@ -509,6 +622,8 @@ impl Flow {
     /// `r` is the value at the face that asks (buried faces mirror it: no-slip).
     fn ug(&self, u: &[f64], i: isize, j: isize, r: f64) -> f64 {
         let (nx, ny) = (self.nx as isize, self.ny as isize);
+        let i = if self.px() { i.rem_euclid(nx) } else { i };
+        let j = if self.py() { j.rem_euclid(ny) } else { j };
         if j < 0 || j >= ny {
             let (s, jm) = if j < 0 { (YM, -1 - j) } else { (YP, 2 * ny - 1 - j) };
             let inner = self.ug(u, i, jm.clamp(0, ny - 1), r);
@@ -534,6 +649,8 @@ impl Flow {
     }
     fn vg(&self, v: &[f64], i: isize, j: isize, r: f64) -> f64 {
         let (nx, ny) = (self.nx as isize, self.ny as isize);
+        let i = if self.px() { i.rem_euclid(nx) } else { i };
+        let j = if self.py() { j.rem_euclid(ny) } else { j };
         if i < 0 || i >= nx {
             let (s, im) = if i < 0 { (XM, -1 - i) } else { (XP, 2 * nx - 1 - i) };
             let inner = self.vg(v, im.clamp(0, nx - 1), j, r);
@@ -565,42 +682,45 @@ impl Flow {
         let (ax, ay) = (1.0 / (dx * dx), 1.0 / (dy * dy));
         fu.iter_mut().for_each(|x| *x = 0.0);
         fv.iter_mut().for_each(|x| *x = 0.0);
+        let (i0, j0) = (if self.px() { 0 } else { 1 }, if self.py() { 0 } else { 1 });
         for j in 0..ny {
-            for i in 1..nx {
+            for i in i0..nx {
                 let k = self.ui(i, j);
                 if self.uk[k] != ACTIVE {
                     continue;
                 }
+                let im = if i == 0 { nx - 1 } else { i - 1 };
                 let (ii, jj, c) = (i as isize, j as isize, u[k]);
                 let g = |a: isize, b: isize| self.ug(u, a, b, c);
                 let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
                 let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
                 let ue = 0.5 * (c + e1);
                 let uw = 0.5 * (w1 + c);
-                let vn = 0.5 * (v[self.vi(i - 1, j + 1)] + v[self.vi(i, j + 1)]);
-                let vs = 0.5 * (v[self.vi(i - 1, j)] + v[self.vi(i, j)]);
+                let vn = 0.5 * (v[self.vi(im, j + 1)] + v[self.vi(i, j + 1)]);
+                let vs = 0.5 * (v[self.vi(im, j)] + v[self.vi(i, j)]);
                 let adv = (ue * face(w1, c, e1, e2, ue) - uw * face(w2, w1, c, e1, uw)) / dx
                     + (vn * face(s1, c, n1, n2, vn) - vs * face(s2, s1, c, n1, vs)) / dy;
-                fu[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay);
+                fu[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay) + self.force[0];
             }
         }
-        for j in 1..ny {
+        for j in j0..ny {
             for i in 0..nx {
                 let k = self.vi(i, j);
                 if self.vk[k] != ACTIVE {
                     continue;
                 }
+                let jm = if j == 0 { ny - 1 } else { j - 1 };
                 let (ii, jj, c) = (i as isize, j as isize, v[k]);
                 let g = |a: isize, b: isize| self.vg(v, a, b, c);
                 let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
                 let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
                 let vn = 0.5 * (c + n1);
                 let vs = 0.5 * (s1 + c);
-                let ue = 0.5 * (u[self.ui(i + 1, j - 1)] + u[self.ui(i + 1, j)]);
-                let uw = 0.5 * (u[self.ui(i, j - 1)] + u[self.ui(i, j)]);
+                let ue = 0.5 * (u[self.ui(i + 1, jm)] + u[self.ui(i + 1, j)]);
+                let uw = 0.5 * (u[self.ui(i, jm)] + u[self.ui(i, j)]);
                 let adv = (vn * face(s1, c, n1, n2, vn) - vs * face(s2, s1, c, n1, vs)) / dy
                     + (ue * face(w1, c, e1, e2, ue) - uw * face(w2, w1, c, e1, uw)) / dx;
-                fv[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay);
+                fv[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay) + self.force[1];
             }
         }
     }
@@ -627,6 +747,7 @@ impl Flow {
                 }
             }
         }
+        self.sync(u, v);
         let Some((a, ic)) = &self.sys else { return };
         let m = self.cells.len();
         let mut b = vec![0.0; m];
@@ -651,6 +772,28 @@ impl Flow {
             }
         }
         let mut x: Vec<f64> = if incr { vec![0.0; m] } else { self.cells.iter().map(|&c| self.p[c]).collect() };
+        // already divergence-free to round-off (a flow along straight walls): the correction is a
+        // constant, i.e. none. Solving would chase round-off down towards underflow.
+        let um = self.max_speed().max(1e-300);
+        let floor = 1e-14 * um * (1.0 / dx + 1.0 / dy) / s * (m as f64).sqrt();
+        if b.iter().map(|x| x * x).sum::<f64>().sqrt() <= floor {
+            x.iter_mut().for_each(|v| *v = 0.0);
+            let mut dp = vec![0.0; nx * ny];
+            for (r, &c) in self.cells.iter().enumerate() {
+                dp[c] = 0.0;
+                if !incr {
+                    self.p[c] = x[r];
+                }
+            }
+            self.apply_grad(u, v, &dp, s);
+            self.max_div = 0.0;
+            for &c in &self.cells {
+                let (i, j) = (c % nx, c / nx);
+                self.max_div = self.max_div.max(((u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy).abs());
+            }
+            self.solves += 1;
+            return;
+        }
         // incremental: stop at the same absolute residual as a full solve warm-started from
         // the current pressure would (its right-hand side is b + A·p)
         let rtol = if incr {
@@ -687,7 +830,7 @@ impl Flow {
             for i in 0..=nx {
                 let k = self.ui(i, j);
                 match self.uk[k] {
-                    ACTIVE => u[k] -= s * (p[j * nx + i] - p[j * nx + i - 1]) / dx,
+                    ACTIVE => u[k] -= s * (p[j * nx + i] - p[j * nx + if i == 0 { nx - 1 } else { i - 1 }]) / dx,
                     OUT if i == 0 => u[k] -= s * 2.0 * p[j * nx] / dx,
                     OUT => u[k] += s * 2.0 * p[j * nx + nx - 1] / dx,
                     _ => {}
@@ -698,13 +841,14 @@ impl Flow {
             for i in 0..nx {
                 let k = self.vi(i, j);
                 match self.vk[k] {
-                    ACTIVE => v[k] -= s * (p[j * nx + i] - p[(j - 1) * nx + i]) / dy,
+                    ACTIVE => v[k] -= s * (p[j * nx + i] - p[if j == 0 { ny - 1 } else { j - 1 } * nx + i]) / dy,
                     OUT if j == 0 => v[k] -= s * 2.0 * p[i] / dy,
                     OUT => v[k] += s * 2.0 * p[(ny - 1) * nx + i] / dy,
                     _ => {}
                 }
             }
         }
+        self.sync(u, v);
     }
 
     /// Boussinesq buoyancy on the active v faces: g β (T − T_ref), upwards for warm fluid
@@ -715,11 +859,12 @@ impl Flow {
             return;
         }
         let nx = self.nx;
-        for j in 1..self.ny {
+        for j in 0..self.ny {
             for i in 0..nx {
                 let k = self.vi(i, j);
                 if self.vk[k] == ACTIVE {
-                    fv[k] += gb * (0.5 * (tt[(j - 1) * nx + i] + tt[j * nx + i]) - self.t_ref);
+                    let jm = if j == 0 { self.ny - 1 } else { j - 1 };
+                    fv[k] += gb * (0.5 * (tt[jm * nx + i] + tt[j * nx + i]) - self.t_ref);
                 }
             }
         }
@@ -888,7 +1033,10 @@ impl Flow {
         let mut one = |lo: Option<usize>, hi: Option<usize>, w: f64, h: f64, len: f64, q: [f64; 4], s_lo: usize, s_hi: usize| {
             let r = match (lo, hi) {
                 (Some(l), Some(r)) => match (fluid(l), fluid(r)) {
-                    (true, true) => Some((w * face(q[0], q[1], q[2], q[3], w) - a * (tt[r] - tt[l]) / h, 0)),
+                    (true, true) => {
+                        let qf = if self.t_up { if w >= 0.0 { q[1] } else { q[2] } } else { face(q[0], q[1], q[2], q[3], w) };
+                        Some((w * qf - a * (tt[r] - tt[l]) / h, 0))
+                    }
                     _ => match (self.tk(l), self.tk(r)) {
                         (None, None) => None,
                         (Some(k), None) | (None, Some(k)) => Some((-a * k * (tt[r] - tt[l]) / (0.5 * h), 1)),
@@ -914,10 +1062,14 @@ impl Flow {
                 f(lo, hi, fl * len, vol, kind);
             }
         };
+        let (px, py) = (self.px(), self.py());
         for j in 0..ny {
-            let val = |ii: isize, fb: f64| if ii >= 0 && (ii as usize) < nx && fluid(j * nx + ii as usize) { tt[j * nx + ii as usize] } else { fb };
-            for i in 0..=nx {
-                let lo = (i > 0).then(|| j * nx + i - 1);
+            let val = |ii: isize, fb: f64| match self.wrap(ii, j as isize) {
+                Some((a, _)) if fluid(j * nx + a) => tt[j * nx + a],
+                _ => fb,
+            };
+            for i in 0..(if px { nx } else { nx + 1 }) {
+                let lo = if px && i == 0 { Some(j * nx + nx - 1) } else { (i > 0).then(|| j * nx + i - 1) };
                 let hi = (i < nx).then(|| j * nx + i);
                 let (ii, w) = (i as isize, u[self.ui(i, j)]);
                 let (q1, q2) = (lo.map_or(f64::NAN, |c| tt[c]), hi.map_or(f64::NAN, |c| tt[c]));
@@ -925,9 +1077,12 @@ impl Flow {
             }
         }
         for i in 0..nx {
-            let val = |jj: isize, fb: f64| if jj >= 0 && (jj as usize) < ny && fluid(jj as usize * nx + i) { tt[jj as usize * nx + i] } else { fb };
-            for j in 0..=ny {
-                let lo = (j > 0).then(|| (j - 1) * nx + i);
+            let val = |jj: isize, fb: f64| match self.wrap(i as isize, jj) {
+                Some((_, b)) if fluid(b * nx + i) => tt[b * nx + i],
+                _ => fb,
+            };
+            for j in 0..(if py { ny } else { ny + 1 }) {
+                let lo = if py && j == 0 { Some((ny - 1) * nx + i) } else { (j > 0).then(|| (j - 1) * nx + i) };
                 let hi = (j < ny).then(|| j * nx + i);
                 let (jj, w) = (j as isize, v[self.vi(i, j)]);
                 let (q1, q2) = (lo.map_or(f64::NAN, |c| tt[c]), hi.map_or(f64::NAN, |c| tt[c]));
@@ -960,6 +1115,122 @@ impl Flow {
                 }
             }
         }
+    }
+
+    /// Jump the temperature to its steady state for the current (frozen) velocity: the field where
+    /// the time-stepped transport (MUSCL advection + conduction + sources) no longer changes.
+    /// Defect correction: T ← T + M⁻¹ R(T), R the exact time derivative and M the same operator
+    /// with first-order upwind faces (assembled column by column with a distance-2 colouring,
+    /// solved by ILU(0)-BiCGSTAB). The fixed point is exactly R(T) = 0, so heat capacities don't
+    /// matter: a conducting solid that would take hours to warm up is settled at once.
+    /// Returns (outer iterations, total BiCGSTAB iterations, final max |R| in K/s); outer = 0
+    /// without heat, max |R| = ∞ if 100 outer iterations did not converge, NaN if it broke down.
+    /// Meant for forced convection: with buoyancy T moves the flow too.
+    pub fn steady_temperature(&mut self) -> (usize, usize, f64) {
+        if !self.heat {
+            return (0, 0, 0.0);
+        }
+        let n = self.nx * self.ny;
+        let nx = self.nx;
+        let mut row = vec![usize::MAX; n];
+        let mut idx = vec![];
+        for c in 0..n {
+            if self.tk(c).is_some() {
+                row[c] = idx.len();
+                idx.push(c);
+            }
+        }
+        let m = idx.len();
+        if m == 0 {
+            return (0, 0, 0.0);
+        }
+        let nbrs = |c: usize| -> Vec<usize> {
+            let (i, j) = ((c % nx) as isize, (c / nx) as isize);
+            [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().filter_map(|&(di, dj)| self.wrap(i + di, j + dj).map(|(a, b)| b * nx + a)).filter(|&k| row[k] != usize::MAX).collect()
+        };
+        let adj: Vec<Vec<usize>> = idx.iter().map(|&c| nbrs(c)).collect();
+        // distance-2 colouring: cells of one colour have disjoint stencils, so one probe per colour
+        let mut color = vec![usize::MAX; m];
+        let mut ncol = 0;
+        for r in 0..m {
+            let mut used = vec![];
+            for &a in &adj[r] {
+                used.push(color[row[a]]);
+                for &b in &adj[row[a]] {
+                    used.push(color[row[b]]);
+                }
+            }
+            let k = (0..).find(|k| !used.contains(k)).unwrap();
+            color[r] = k;
+            ncol = ncol.max(k + 1);
+        }
+        let (u, v) = (self.u.clone(), self.v.clone());
+        let al = self.alpha;
+        let mut t = self.temp.clone();
+        let eval = |f: &mut Flow, tt: &[f64], up: bool| -> Vec<f64> {
+            f.t_up = up;
+            let mut out = vec![0.0; n];
+            f.tflux(&u, &v, tt, al, &mut out);
+            f.t_up = false;
+            out
+        };
+        // M = −∂R_up/∂T (R_up is affine in T: each probe gives exact columns)
+        let base = eval(self, &t, true);
+        let mut rows: Vec<Vec<(usize, f64)>> = (0..m).map(|r| vec![(r, 0.0)]).collect();
+        for k in 0..ncol {
+            let mut tp = t.clone();
+            for r in 0..m {
+                if color[r] == k {
+                    tp[idx[r]] += 1.0;
+                }
+            }
+            let rp = eval(self, &tp, true);
+            for col in 0..m {
+                if color[col] != k {
+                    continue;
+                }
+                for rr in std::iter::once(idx[col]).chain(adj[col].iter().copied()) {
+                    let d = rp[rr] - base[rr];
+                    if d != 0.0 {
+                        rows[row[rr]].push((col, -d));
+                    }
+                }
+            }
+        }
+        let a = Csr::from_rows(rows);
+        let pre = Ilu0::new(&a);
+        let span = idx.iter().map(|&c| t[c]).fold(f64::MIN, f64::max) - idx.iter().map(|&c| t[c]).fold(f64::MAX, f64::min);
+        let sides = self.side_t.iter().chain(t.iter()).filter(|x| x.is_finite()).fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        let scale = span.max(sides.1 - sides.0).max(1.0);
+        let (mut outer, mut inner, mut rmax, mut done) = (0, 0, f64::INFINITY, false);
+        for _ in 0..100 {
+            outer += 1;
+            let r = eval(self, &t, false);
+            let rr: Vec<f64> = idx.iter().map(|&c| r[c]).collect();
+            rmax = rr.iter().fold(0.0f64, |mx, x| mx.max(x.abs()));
+            let mut d = vec![0.0; m];
+            let (it, _) = bicgstab(&a, &pre, &rr, &mut d, 1e-12, 4 * m + 200);
+            inner += it;
+            let dmax = d.iter().fold(0.0f64, |mx, x| mx.max(x.abs()));
+            for r in 0..m {
+                t[idx[r]] += d[r];
+            }
+            if !dmax.is_finite() {
+                return (outer, inner, f64::NAN);
+            }
+            if dmax <= 1e-11 * scale {
+                let r = eval(self, &t, false);
+                rmax = idx.iter().fold(0.0f64, |mx, &c| mx.max(r[c].abs()));
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            rmax = f64::INFINITY;
+        }
+        self.temp = t;
+        self.tresid = 0.0;
+        (outer, inner, rmax)
     }
 
     /// Heat flows of the current state, per metre of depth, in K·m²/s (× ρ c_p of the fluid
@@ -1085,7 +1356,13 @@ impl Flow {
             let (mut e, mut d, mut bb) = (vec![], 0.0, 0.0);
             for (di, dj) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
                 let w = if di != 0 { ax } else { ay };
-                let (a, c) = (i + di, j + dj);
+                let (mut a, mut c) = (i + di, j + dj);
+                if self.px() {
+                    a = a.rem_euclid(nx as isize);
+                }
+                if self.py() {
+                    c = c.rem_euclid(ny as isize);
+                }
                 let inside = a >= 0 && c >= 0 && (a as usize) < ni && (c as usize) < nj;
                 // neighbour value g = al·q + be (al, be) or an unknown (col)
                 let (al, be, col) = if !inside {
@@ -1145,9 +1422,8 @@ impl Flow {
             for (di, dj) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
                 let w0 = if di != 0 { ax } else { ay };
                 let w = w0 * kc;
-                let (a, cc) = (i + di, j + dj);
-                if a >= 0 && cc >= 0 && (a as usize) < nx && (cc as usize) < ny {
-                    let m = cc as usize * nx + a as usize;
+                if let Some((a, cc)) = self.wrap(i + di, j + dj) {
+                    let m = cc * nx + a;
                     match self.tk(m) {
                         None => {
                             d += 2.0 * w;
@@ -1255,6 +1531,9 @@ impl Flow {
         for k in 0..v2.len() {
             r = r.max((v2[k] - v0[k]).abs());
         }
+        if u2.iter().chain(&v2).any(|x| !x.is_finite()) {
+            r = f64::NAN; // blown up: let the caller see it (max() skips NaN)
+        }
         self.resid = r / dt;
         self.u = u2;
         self.v = v2;
@@ -1301,6 +1580,9 @@ impl Flow {
         }
         for k in 0..v2.len() {
             r = r.max((v2[k] - v0[k]).abs());
+        }
+        if u2.iter().chain(&v2).any(|x| !x.is_finite()) {
+            r = f64::NAN; // blown up: let the caller see it (max() skips NaN)
         }
         self.resid = r / dt;
         self.u = u2;
@@ -1355,13 +1637,18 @@ impl Flow {
         let (nx, ny) = (self.nx, self.ny);
         let (mut qi, mut qo) = (0.0, 0.0);
         let mut add = |q: f64| if q >= 0.0 { qi += q } else { qo -= q };
-        for j in 0..ny {
-            add(self.u[self.ui(0, j)] * self.dy);
-            add(-self.u[self.ui(nx, j)] * self.dy);
+        // periodic sides: what leaves one side enters the other, not the domain
+        if !self.px() {
+            for j in 0..ny {
+                add(self.u[self.ui(0, j)] * self.dy);
+                add(-self.u[self.ui(nx, j)] * self.dy);
+            }
         }
-        for i in 0..nx {
-            add(self.v[self.vi(i, 0)] * self.dx);
-            add(-self.v[self.vi(i, ny)] * self.dx);
+        if !self.py() {
+            for i in 0..nx {
+                add(self.v[self.vi(i, 0)] * self.dx);
+                add(-self.v[self.vi(i, ny)] * self.dx);
+            }
         }
         (qi, qo)
     }

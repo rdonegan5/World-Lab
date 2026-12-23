@@ -248,7 +248,8 @@ pub unsafe extern "C" fn ws_flow_free(h: *mut Flow) {
 /// `solid`: one value per cell (> 0.5 = obstacle). `st`, `sa`: four values for the
 /// sides left, right, bottom, top: 0 wall, 1 inflow at speed a (m/s, into the
 /// domain), 2 outflow, 3 moving wall at speed a (+x on bottom/top, +y on left/right),
-/// 4 slip. `nu` kinematic viscosity m²/s. `keep` = 1 keeps velocities and time.
+/// 4 slip, 5 periodic (wraps round to the opposite side, which becomes periodic too).
+/// `nu` kinematic viscosity m²/s. `keep` = 1 keeps velocities and time.
 ///
 /// # Safety
 /// Pointers must hold nx·ny and 4 values.
@@ -265,10 +266,56 @@ pub unsafe extern "C" fn ws_flow_setup(h: *mut Flow, solid: *const f64, st: *con
             2 => Side::Outflow,
             3 => Side::Moving(a[k]),
             4 => Side::Slip,
+            5 => Side::Periodic,
             _ => Side::Wall,
         };
     }
     f.configure(s, side, if nu.is_finite() { nu } else { 1e-6 }, keep != 0);
+}
+
+/// Uniform driving force per unit mass (m/s²) in +x and +y: the mean pressure drop along a
+/// periodic direction, Δp/(ρL). 0, 0 = none.
+///
+/// # Safety
+/// `h` must be a live flow handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_force(h: *mut Flow, gx: f64, gy: f64) {
+    (*h).force = [if gx.is_finite() { gx } else { 0.0 }, if gy.is_finite() { gy } else { 0.0 }];
+}
+
+/// Jump the temperature to its steady state for the current velocity field (no buoyancy:
+/// the velocity must not depend on the temperature). Solid heat capacities don't matter.
+/// Returns the number of outer (defect-correction) iterations, or −1 if it didn't converge
+/// (the temperature is then left as it was, or as far as it got).
+///
+/// # Safety
+/// `h` must be a live flow handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_steady_temp(h: *mut Flow) -> f64 {
+    let (outer, _, r) = (*h).steady_temperature();
+    if r.is_finite() { outer as f64 } else { -1.0 }
+}
+
+/// Start the Taylor–Green vortices with amplitude `amp` (m/s) on the whole box (meant for an
+/// empty box periodic both ways): u = A sin(2πx/W) cos(2πy/H), v = −A(H/W) cos(2πx/W) sin(2πy/H).
+/// Resets the time.
+///
+/// # Safety
+/// `h` must be a live flow handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_taylor_green(h: *mut Flow, amp: f64) {
+    (*h).taylor_green(amp);
+}
+
+/// Taylor–Green check at the current time: `what` 0 = max |velocity − exact| over all faces
+/// divided by the exact amplitude now, 1 = that amplitude A·e^{−ν(a²+b²)t} (m/s).
+///
+/// # Safety
+/// `h` must be a live flow handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_tg_error(h: *mut Flow, amp: f64, what: u32) -> f64 {
+    let (e, a) = (*h).taylor_green_error(amp);
+    if what == 0 { e } else { a }
 }
 
 /// Heat carried by the flow. `on` 0/1; `alpha` thermal diffusivity (m²/s); `st`: four

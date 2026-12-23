@@ -162,6 +162,35 @@
     WS.preset('cylinder'); WS.saveHash(); const link3 = location.hash;
     WS.preset('plate'); history.replaceState(null, '', link3); WS.loadHash(); await tick();
     check('share link restores the air-flow setup', S.physics === 'flow' && S.flow.sides[0].t === 1 && WS.flowState().case && WS.flowState().case.kind === 'cylinder');
+    // 21b. periodic sides and the Taylor–Green vortices
+    WS.preset('cavity');
+    S.flow.sides = [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }]; WS.apply(false);
+    WS.setFlowSide(0, { t: 5, a: 0 });
+    check('periodic left side makes the right periodic too', S.flow.sides[1].t === 5 && S.flow.sides[2].t === 0);
+    WS.setFlowSide(2, { t: 5, a: 0 });
+    let tgc = WS.flowState().case;
+    check('empty box periodic both ways: hint to start Taylor–Green', tgc && tgc.kind === 'hint' && tgc.fix, tgc && tgc.kind);
+    tgc.fix(); tgc = WS.flowState().case;
+    check('the hint starts the Taylor–Green vortices (exact case)', tgc && tgc.kind === 'tg' && Math.abs(tgc.Re - 100) < 1, tgc && tgc.kind);
+    WS.setFlowSide(1, { t: 0, a: 0 });
+    check('a wall on the right frees the left side again', S.flow.sides[0].t === 0 && S.flow.sides[1].t === 0 && (WS.flowState().case || {}).kind !== 'tg');
+    WS.preset('taylorgreen'); WS.flowAdvanceTo(4, 40); fs = WS.flowState();
+    check('Taylor–Green: velocity within 1% of the exact decaying solution on 40²', fs.case.kind === 'tg' && fs.check && fs.check.main < 0.01, fs.check && fs.check.extra);
+    check('Taylor–Green: no flow through periodic sides, divergence-free', fs.qin === 0 && fs.qout === 0 && fs.div < 1e-8, `${fs.qin} ${fs.div}`);
+    WS.saveHash(); const linkTG = location.hash;
+    WS.preset('plate'); history.replaceState(null, '', linkTG); WS.loadHash(); await tick();
+    check('share link restores the periodic Taylor–Green box', S.flow.sides.every(sd => sd.t === 5) && WS.flowState().case.kind === 'tg');
+    // 21c. pressure-driven periodic channel: exact start-up and steady parabola
+    WS.preset('pchannel'); let pc = WS.flowState().case;
+    check('pressure-driven channel detected (exact start-up)', pc && pc.kind === 'pchannel' && Math.abs(pc.Re - 100) < 1, pc && pc.kind);
+    WS.flowAdvanceTo(0.15, 30); fs = WS.flowState();
+    check('channel start-up: within 1% of the exact series while developing', fs.check && fs.check.main < 0.01, fs.check && fs.check.extra);
+    WS.flowAdvanceTo(5, 60); fs = WS.flowState();
+    check('channel settles into the Poiseuille parabola (within 0.5%)', fs.check && fs.check.main < 0.005 && /steady/.test(fs.check.extra), fs.check && fs.check.extra);
+    WS.setFlowSide(1, { t: 5, a: 0 });
+    pc = WS.flowState().case;
+    check('Δp is shared by the pair; with none the guide offers one', S.flow.sides[0].a === 0 && pc.kind === 'hint' && pc.fix, pc && pc.kind);
+    pc.fix(); check('the hint sets Δp for Re = 100', WS.flowState().case.kind === 'pchannel' && S.flow.sides[0].a > 0 && S.flow.sides[0].a === S.flow.sides[1].a);
     // 22. heat carried by the flow
     WS.preset('heatchannel'); S.N = 120; WS.apply(false); WS.flowAdvanceTo(45, 20); fs = WS.flowState();
     check('heated channel detected (exact Nusselt number)', fs.case && fs.case.kind === 'heatchannel');
@@ -228,8 +257,14 @@
     WS.preset('heatbox'); WS.apply(false); $('steadyBtn').click();
     check('Steady state runs a buoyancy-only flow (heated box)', S.running === true, S.running);
     S.running = false;
+    // without buoyancy: velocity to steady, then the temperature solved directly (real heat capacities don't slow it)
+    const ffRun = () => { let k = 0; while (S.running && k++ < 400) WS.advanceFlow(0.1); return k; };
     WS.preset('glazing'); S.flow.fast = false; WS.apply(false); $('steadyBtn').click();
-    check('Steady state with real heat capacities uses fast warm-up while it runs', S.running === true && WS.ffFast() === true, WS.ffFast());
+    check('Steady state without buoyancy needs no fast warm-up', S.running === true && WS.ffFast() === false, WS.ffFast());
+    let nf = ffRun(); fs = WS.flowState();
+    check('double glazing, real heat capacities: Steady state lands on the exact profile at once', !S.running && nf < 5 && fs.check && fs.check.main < 1e-6, fs.check && `${nf} frames, ${fs.check.main}`);
+    WS.preset('chip'); S.flow.fast = false; WS.apply(false); $('steadyBtn').click(); nf = ffRun(); fs = WS.flowState();
+    check('warm chip, real heat capacities: Steady state closes the energy balance (direct temperature solve)', !S.running && fs.check && fs.check.main < 1e-6, fs.check && `${nf} frames, t ${fs.t}, ${fs.check.main} ${fs.check.extra}`);
     S.running = false; S.flow.fast = true;
     // 29. isotherms and heat-flux arrows
     WS.setPhysics('heat'); WS.preset('insert'); WS.advanceTo(200); S.iso = true; S.hflux = true; WS.draw();

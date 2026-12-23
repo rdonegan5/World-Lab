@@ -185,6 +185,55 @@ test('air flow: channel with an obstacle keeps mass and stays divergence-free', 
   assert.ok(Math.abs(W.ws_strouhal(100) - (0.2731 - 1.1129 / 10 + 0.004821)) < 1e-12);
 });
 
+test('periodic sides: Taylor–Green vortices decay as the exact solution (one periodic side makes the pair)', () => {
+  const N = 32, n = N * N, nu = 0.01;
+  const h = W.ws_flow_new(N, N, 1 / N, 1 / N), solid = W.ws_alloc(n), st = W.ws_alloc(4), sa = W.ws_alloc(4);
+  f64(solid, n).fill(0); f64(st, 4).set([5, 0, 0, 5]); f64(sa, 4).fill(0); // left and top periodic: right and bottom follow
+  W.ws_flow_setup(h, solid, st, sa, nu, 0);
+  W.ws_flow_taylor_green(h, 1);
+  assert.equal(W.ws_flow_advance(h, 1, 100000), 1);
+  const e = W.ws_flow_tg_error(h, 1, 0), am = W.ws_flow_tg_error(h, 1, 1);
+  assert.ok(Math.abs(am - Math.exp(-nu * 8 * Math.PI ** 2)) < 1e-12, `amplitude ${am}`);
+  assert.ok(e < 6e-3, `max error ${e} of the amplitude`);
+  assert.ok(W.ws_flow_get(h, 5) < 1e-8, `div ${W.ws_flow_get(h, 5)}`);
+  assert.equal(W.ws_flow_get(h, 8), 0, 'nothing crosses periodic sides');
+  for (const [p, len] of [[solid, n], [st, 4], [sa, 4]]) W.ws_free(p, len);
+  W.ws_flow_free(h);
+});
+
+test('driving force: periodic channel settles into the Poiseuille parabola', () => {
+  const nx = 4, ny = 20, n = nx * ny, nu = 1, G = 8, d = 1 / ny; // steady peak G/(8ν) = 1
+  const h = W.ws_flow_new(nx, ny, d, d), solid = W.ws_alloc(n), st = W.ws_alloc(4), sa = W.ws_alloc(4);
+  f64(solid, n).fill(0); f64(st, 4).set([5, 5, 0, 0]); f64(sa, 4).fill(0);
+  W.ws_flow_setup(h, solid, st, sa, nu, 0); W.ws_flow_force(h, G, 0);
+  assert.equal(W.ws_flow_advance(h, 3, 1000000), 1);
+  const u = W.ws_alloc((nx + 1) * ny); W.ws_flow_field(h, 5, u); const uu = f64(u, (nx + 1) * ny);
+  let e = 0; for (let j = 0; j < ny; j++) { const y = (j + 0.5) * d; e = Math.max(e, Math.abs(uu[j * (nx + 1)] - G * y * (1 - y) / (2 * nu))); }
+  assert.ok(e < 3e-3, `max error ${e}`);
+  for (const [p, len] of [[solid, n], [st, 4], [sa, 4], [u, (nx + 1) * ny]]) W.ws_free(p, len);
+  W.ws_flow_free(h);
+});
+
+test('direct steady temperature: a heated channel lands where long time stepping goes', () => {
+  const nx = 40, ny = 8, n = nx * ny, d = 1 / ny, nu = 0.2, alpha = nu / 0.71; // velocity settles in ~H²/ν, heat in ~L/U
+  const run = (t, direct) => {
+    const h = W.ws_flow_new(nx, ny, d, d), solid = W.ws_alloc(n), st = W.ws_alloc(4), sa = W.ws_alloc(4), tt = W.ws_alloc(4), body = W.ws_alloc(n);
+    f64(solid, n).fill(0); f64(st, 4).set([1, 2, 0, 0]); f64(sa, 4).set([1, 0, 0, 0]); f64(tt, 4).set([0, NaN, 1, 1]); f64(body, n).fill(0);
+    W.ws_flow_setup(h, solid, st, sa, nu, 0);
+    W.ws_flow_heat(h, 1, alpha, tt, body, 0, 0);
+    assert.equal(W.ws_flow_advance(h, t, 1000000), 1);
+    const it = direct ? W.ws_flow_steady_temp(h) : 0;
+    const q = [W.ws_flow_side_heat(h, 2), W.ws_flow_side_heat(h, 3)], warm = W.ws_flow_get(h, 10);
+    for (const [p, len] of [[solid, n], [st, 4], [sa, 4], [tt, 4], [body, n]]) W.ws_free(p, len);
+    W.ws_flow_free(h);
+    return { it, q, warm };
+  };
+  const long = run(40, false), quick = run(4, true);
+  assert.ok(quick.it > 0, `outer iterations ${quick.it}`);
+  assert.equal(quick.warm, 0, 'settled: no temperature change left');
+  for (const k of [0, 1]) assert.ok(Math.abs(quick.q[k] / long.q[k] - 1) < 1e-6, `${quick.q[k]} vs ${long.q[k]}`);
+});
+
 test('natural convection: heated box at Ra = 1e3 vs de Vahl Davis (Nu 1.118)', () => {
   const N = 20, n = N * N, alpha = 1, nu = 0.71, Ra = 1e3; // dimensionless: H = 1
   const h = W.ws_flow_new(N, N, 1 / N, 1 / N), solid = W.ws_alloc(n), st = W.ws_alloc(4), sa = W.ws_alloc(4), tt = W.ws_alloc(4), body = W.ws_alloc(n);
