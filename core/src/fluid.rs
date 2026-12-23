@@ -11,7 +11,7 @@
 //! (uniform normal speed), outflow (zero gradient, p = 0), moving wall (tangential
 //! speed) and slip (symmetry plane).
 
-use crate::sparse::{pcg, Csr, Mic0};
+use crate::sparse::{pcg, Csr, Mg, Mic0, Precond};
 
 pub const XM: usize = 0;
 pub const XP: usize = 1;
@@ -27,6 +27,22 @@ pub enum Side {
     /// Wall sliding along itself: +x on bottom/top, +y on left/right.
     Moving(f64),
     Slip,
+}
+
+/// Pressure preconditioner: multigrid from this many fluid cells up, else MIC(0).
+pub const MG_MIN: usize = 600;
+
+enum PressPre {
+    Mic(Mic0),
+    Mg(Mg),
+}
+impl Precond for PressPre {
+    fn apply(&self, r: &[f64], z: &mut [f64]) {
+        match self {
+            PressPre::Mic(m) => m.apply(r, z),
+            PressPre::Mg(m) => m.apply(r, z),
+        }
+    }
 }
 
 const ACTIVE: u8 = 0;
@@ -92,7 +108,7 @@ pub struct Flow {
     vfix: Vec<f64>,
     row: Vec<usize>,
     cells: Vec<usize>,
-    sys: Option<(Csr, Mic0)>,
+    sys: Option<(Csr, PressPre)>,
     comp: Vec<usize>,
     comp_closed: Vec<bool>,
 }
@@ -453,8 +469,14 @@ impl Flow {
             None
         } else {
             let a = Csr::from_rows(rows);
-            let ic = Mic0::new(&a, 0.97, 0.25);
-            Some((a, ic))
+            // multigrid once the grid is big enough to coarsen; MIC(0) below that
+            let pre = if cells.len() >= MG_MIN {
+                let ij: Vec<(usize, usize)> = cells.iter().map(|&c| (c % nx, c / nx)).collect();
+                PressPre::Mg(Mg::new(&a, &ij))
+            } else {
+                PressPre::Mic(Mic0::new(&a, 0.97, 0.25))
+            };
+            Some((a, pre))
         };
         self.row = row;
         self.cells = cells;

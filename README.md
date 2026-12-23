@@ -16,10 +16,13 @@ simulation can show its error against a known analytic or reference solution.
   - `integrate.rs` method of lines: backward Euler, BDF2 (variable step),
     L-stable SDIRK2(1) and SDIRK3(2) with embedded, filtered error estimates and
     adaptive steps; steady solve
-  - `sparse.rs` CSR, IC(0) and modified MIC(0) incomplete Cholesky, preconditioned CG
+  - `sparse.rs` CSR, IC(0) and modified MIC(0) incomplete Cholesky, preconditioned CG; aggregation
+    multigrid (2×2 groups following the fluid mask, Galerkin coarse matrices, symmetric
+    V-cycle) as the CG preconditioner of the pressure solve: 13–18 iterations from 64×32
+    to 256×128 where MIC(0) needs 48–137; the 200×100 vortex street runs 2.9× faster
   - `fluid.rs` incompressible Navier–Stokes on a staggered (MAC) grid: MUSCL /
     van Leer advection, Heun (SSP-RK2) steps with a pressure projection after each
-    stage (MIC(0)-PCG, warm-started), walls, inflow, outflow, moving walls, slip;
+    stage (multigrid-PCG, MIC(0) below 600 cells, warm-started), walls, inflow, outflow, moving walls, slip;
     obstacles from shapes; Ghia et al. cavity data and the Williamson–Brown
     Strouhal fit. Diffusion (viscosity, heat) can be implicit: (I − Δt D)q₁ =
     q₀ + Δt A(q₀), then (I − ½Δt D)q₂ = q₀ + ½Δt(A(q₀) + A(q₁)) + ½Δt D q₀,
@@ -132,7 +135,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 20 tests (heat: space/time convergence orders, adaptive
+- `cargo test --release`: 21 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
