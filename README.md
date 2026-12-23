@@ -21,7 +21,12 @@ simulation can show its error against a known analytic or reference solution.
     van Leer advection, Heun (SSP-RK2) steps with a pressure projection after each
     stage (MIC(0)-PCG, warm-started), walls, inflow, outflow, moving walls, slip;
     obstacles from shapes; Ghia et al. cavity data and the Williamson–Brown
-    Strouhal fit
+    Strouhal fit. Diffusion (viscosity, heat) can be implicit: (I − Δt D)q₁ =
+    q₀ + Δt A(q₀), then (I − ½Δt D)q₂ = q₀ + ½Δt(A(q₀) + A(q₁)) + ½Δt D q₀,
+    with incremental pressure correction, so the steady state is exactly the
+    explicit scheme's; `auto` uses it only where it at least doubles the step
+    (heated box 48², Ra 10⁴: same Nu to 7 digits in 1807 instead of 11759
+    steps, ≈3× faster). `examples/cavitybench.rs` compares the two.
   - `analytic.rs` reference solutions (slab series, plate product series,
     semi-infinite erf, plane wall with convection, steady sine plate)
   - `elastic.rs` plane stress / plane strain on the same grid: bilinear
@@ -127,12 +132,14 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 18 tests (heat: space/time convergence orders, adaptive
+- `cargo test --release`: 20 tests (heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
   temperature preserved, heat balance round a hot body, de Vahl Davis heated box at
-  Ra = 10⁴ on two grids). `cargo test --release --test fluid -- --ignored` adds the
+  Ra = 10⁴ on two grids; implicit diffusion reaching the same steady states (heated box,
+  Poiseuille, heated channel, Ghia cavity) and its operators matching the explicit ones).
+  `cargo test --release --test fluid -- --ignored` adds the
   slower Ra = 10⁵ check.
 - `node --test tests/wasm.test.mjs`: 10 tests of the WASM build (air flow: mass
   balance and divergence round an obstacle, heat from a hot body, heated box at
@@ -150,7 +157,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   balance, divergence, the cavity and channel checks and a flow share link, then
   heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
   stays at one temperature; natural convection vs de Vahl Davis; right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (87 checks).
+  dragging, undo/redo, the 3D view and its depth cues (88 checks).
 
 ## Build and check
 

@@ -14,10 +14,11 @@ fn sides(l: Side, r: Side, b: Side, t: Side) -> [Side; 4] {
 }
 
 /// Uniform inflow develops into the parabola u = 6U·η(1−η) (η = y/H) down a channel.
-fn channel_error(ny: usize) -> f64 {
+fn channel_error(ny: usize, imp: bool) -> f64 {
     let (h, l, u0, nu) = (1.0, 6.0, 1.0, 0.1); // Re_H = 10: entrance length ≈ 0.5 H
     let nx = ny * 6;
     let mut f = Flow::new(nx, ny, l / nx as f64, h / ny as f64);
+    f.implicit = imp;
     f.configure(vec![false; nx * ny], sides(Side::Inflow(u0), Side::Outflow, Side::Wall, Side::Wall), nu, false);
     f.run_to_steady(1e-7, 200.0);
     let i = nx - nx / 6; // one H before the outlet
@@ -31,7 +32,7 @@ fn channel_error(ny: usize) -> f64 {
 
 #[test]
 fn channel_flow_becomes_poiseuille() {
-    let (e1, e2) = (channel_error(10), channel_error(20));
+    let (e1, e2) = (channel_error(10, false), channel_error(20, false));
     let order = (e1 / e2).log2();
     println!("Poiseuille: err {e1:.2e} (ny=10), {e2:.2e} (ny=20), order {order:.2}");
     assert!(e2 < 5e-3, "{e2}");
@@ -76,11 +77,12 @@ fn obstacle_flow_conserves_mass() {
 
 /// Channel (H = 1, mean speed 1, Re_H = 50, Pr = 0.71) with both walls at T = 1 and
 /// inflow at T = 0: Nu (on D_h = 2H) at x = 9H, and the steady heat balance.
-fn heated_channel(ny: usize) -> (f64, [f64; 4]) {
+fn heated_channel(ny: usize, imp: bool) -> (f64, [f64; 4]) {
     let (l, nu, pr) = (14.0, 0.02, 0.71);
     let nx = 14 * ny;
     let h = 1.0 / ny as f64;
     let mut f = Flow::new(nx, ny, h, h);
+    f.implicit = imp;
     f.configure(vec![false; nx * ny], sides(Side::Inflow(1.0), Side::Outflow, Side::Wall, Side::Wall), nu, false);
     f.set_heat(true, nu / pr, [0.0, f64::NAN, 1.0, 1.0], &vec![0.0; nx * ny], 0.0, false);
     assert_eq!(f.advance_to(5.0 * l, 1_000_000), 1);
@@ -91,8 +93,8 @@ fn heated_channel(ny: usize) -> (f64, [f64; 4]) {
 #[test]
 fn heated_channel_reaches_developed_nusselt() {
     let exact = 7.5407; // parallel plates, equal constant wall temperatures, developed
-    let (n8, _) = heated_channel(8);
-    let (n16, q) = heated_channel(16);
+    let (n8, _) = heated_channel(8, false);
+    let (n16, q) = heated_channel(16, false);
     let (e8, e16) = ((n8 / exact - 1.0).abs(), (n16 / exact - 1.0).abs());
     println!("Nu: ny=8 {n8:.4} ({:.2}%), ny=16 {n16:.4} ({:.2}%) vs {exact}; flows {q:?}", 100.0 * e8, 100.0 * e16);
     assert!(e16 < 0.01 && e16 < e8, "{n8} {n16}");
@@ -103,21 +105,22 @@ fn heated_channel_reaches_developed_nusselt() {
 
 /// Differentially heated square cavity (de Vahl Davis 1983), L = 1, α = 1, Pr = 0.71:
 /// left wall T = +½, right −½, top and bottom insulated. Returns (Nu hot, Nu cold, dT/dt).
-fn heated_cavity(n: usize, ra: f64) -> (f64, f64, f64) {
+fn heated_cavity(n: usize, ra: f64, imp: bool) -> (f64, f64, f64, u64) {
     let h = 1.0 / n as f64;
     let mut f = Flow::new(n, n, h, h);
+    f.implicit = imp;
     f.configure(vec![false; n * n], sides(Side::Wall, Side::Wall, Side::Wall, Side::Wall), 0.71, false);
     f.set_heat(true, 1.0, [0.5, -0.5, f64::NAN, f64::NAN], &vec![0.0; n * n], 0.0, false);
     f.set_buoyancy(1.0, 0.71 * ra, 0.0); // g β ΔT L³ / (ν α) = Ra
     assert_eq!(f.advance_to(0.6, 1_000_000), 1);
-    (f.side_heat(XM), -f.side_heat(XP), f.tresid)
+    (f.side_heat(XM), -f.side_heat(XP), f.tresid, f.steps)
 }
 
 #[test]
 fn heated_cavity_matches_de_vahl_davis() {
     let bench = 2.243; // Ra = 1e4, mean Nusselt number of the hot wall
-    let (h32, c32, _) = heated_cavity(32, 1e4);
-    let (h48, c48, r) = heated_cavity(48, 1e4);
+    let (h32, c32, _, _) = heated_cavity(32, 1e4, false);
+    let (h48, c48, r, _) = heated_cavity(48, 1e4, false);
     let (e32, e48) = ((h32 / bench - 1.0).abs(), (h48 / bench - 1.0).abs());
     println!("Ra 1e4: Nu hot/cold 32² {h32:.4}/{c32:.4} ({:.2}%), 48² {h48:.4}/{c48:.4} ({:.2}%) vs {bench}; dT/dt {r:.1e}", 100.0 * e32, 100.0 * e48);
     assert!(r < 1e-4, "not steady: {r}");
@@ -130,8 +133,8 @@ fn heated_cavity_matches_de_vahl_davis() {
 #[ignore]
 fn heated_cavity_ra_1e5() {
     for n in [40, 60] {
-        let (hot, cold, r) = heated_cavity(n, 1e5);
-        println!("Ra 1e5 {n}²: Nu {hot:.4}/{cold:.4} ({:.2}%) dT/dt {r:.1e}", 100.0 * (hot / 4.519 - 1.0));
+        let (hot, cold, r, steps) = heated_cavity(n, 1e5, true);
+        println!("Ra 1e5 {n}² (implicit diffusion): Nu {hot:.4}/{cold:.4} ({:.2}%) dT/dt {r:.1e}, {steps} steps", 100.0 * (hot / 4.519 - 1.0));
     }
 }
 
@@ -162,4 +165,36 @@ fn uniform_temperature_stays_uniform_around_an_obstacle() {
     let q = f.heat_flows();
     println!("hot body: flows {q:?}, dT/dt {:.1e}", f.tresid);
     assert!(q[0] > 0.0 && ((q[0] + q[2] - q[3]) / q[0]).abs() < 1e-4, "{q:?}");
+}
+
+/// Implicit diffusion (Crank–Nicolson in the Heun stages, incremental pressure) reaches
+/// the same steady solutions as the explicit scheme, in fewer steps where diffusion
+/// limited the explicit step.
+#[test]
+fn implicit_diffusion_reaches_the_same_steady_states() {
+    // natural convection: the explicit step is set by heat diffusion
+    let (he, _, _, se) = heated_cavity(48, 1e4, false);
+    let (hi, ci, ri, si) = heated_cavity(48, 1e4, true);
+    println!("heated box 48², Ra 1e4: Nu explicit {he:.6} ({se} steps), implicit {hi:.6} / cold {ci:.6} ({si} steps), dT/dt {ri:.1e}");
+    assert!(ri < 1e-4, "not steady {ri}");
+    assert!((hi / he - 1.0).abs() < 2e-4, "{he} {hi}");
+    assert!((hi / ci - 1.0).abs() < 1e-3);
+    assert!(si * 3 < se, "{si} vs {se} steps");
+    // channel: Poiseuille profile, and the heated channel's Nusselt number and heat balance
+    let e = channel_error(20, true);
+    println!("Poiseuille ny=20 implicit: err {e:.2e}");
+    assert!(e < 5e-3, "{e}");
+    let (n16, q) = heated_channel(16, true);
+    println!("heated channel ny=16 implicit: Nu {n16:.4}; flows {q:?}");
+    assert!((n16 / 7.5407 - 1.0).abs() < 0.01, "{n16}");
+    assert!(((q[1] + q[2] - q[3]) / q[1]).abs() < 1e-6);
+    // lid-driven cavity vs Ghia
+    let n = 64;
+    let mut f = Flow::new(n, n, 1.0 / n as f64, 1.0 / n as f64);
+    f.implicit = true;
+    f.configure(vec![false; n * n], sides(Side::Wall, Side::Wall, Side::Wall, Side::Moving(1.0)), 0.01, false);
+    let t = f.run_to_steady(1e-5, 60.0);
+    let (eu, ev) = ghia_error(&f, 1.0);
+    println!("cavity 64² implicit, steady at t = {t:.1} in {} steps: max |u − Ghia| = {eu:.4}, |v − Ghia| = {ev:.4}", f.steps);
+    assert!(eu < 0.02 && ev < 0.02 && f.max_div < 1e-6, "{eu} {ev}");
 }

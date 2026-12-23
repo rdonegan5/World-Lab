@@ -314,6 +314,7 @@ function setupFlow(keep) {
   const same = flow && fA && fA.g.nx === A.g.nx && fA.g.ny === A.g.ny;
   if (!same && flow) { W.ws_flow_free(flow); flow = 0; }
   if (!flow) flow = W.ws_flow_new(A.g.nx, A.g.ny, A.g.dx, A.g.dy);
+  W.ws_flow_implicit(flow, q.get('explicit') === '1' ? 0 : 2); // implicit diffusion wherever diffusion would limit the step
   const solid = new Float64Array(A.n);
   for (let c = 0; c < A.n; c++) if (A.inside[c] && isObstacle(S.shapes[A.owner[c]])) solid[c] = 1;
   const st = Float64Array.from(S.flow.sides.map(s => s.t)), sa = Float64Array.from(S.flow.sides.map(s => s.a));
@@ -1264,7 +1265,9 @@ function renderStatus() {
     const U = driverSpeed(), L = Math.max(S.W, S.H), steady = fget(6) * L / (U * U);
     const rt = S.running ? (flowFF ? '<b>fast-forward to steady state</b>' : lagging ? `<b>${fmtE(achieved)}×</b> real time (asked ${fmtE(S.speed)}×)` : `${fmtE(S.speed)}× real time`) : 'paused';
     $('status').innerHTML = [`t = <b>${fmtTime(fget(0))}</b>`, rt, `step ${fmtTime(fget(1))}`, `steps ${fget(2)}`,
-      `CG ${fget(4) ? (fget(3) / fget(4)).toFixed(1) : 0} it/solve`, `max speed <b>${fmtSpeed(fget(7))}</b>`,
+      `CG ${fget(4) ? (fget(3) / fget(4)).toFixed(1) : 0} it/solve`,
+      fget(15) ? '<span title="Viscosity and heat conduction are solved implicitly, so the step is set by the flow speed only (the steady result is the same)">diffusion: implicit</span>' : '<span title="Diffusion is explicit: cheaper per step while the flow speed limits the step anyway">diffusion: explicit</span>',
+      `max speed <b>${fmtSpeed(fget(7))}</b>`,
       `flow in ${fmtE(qi)} m²/s vs out ${fmtE(qo)} m²/s${qi + qo > 0 ? ` (mismatch ${mis.toExponential(1)})` : ''}`,
       `max divergence ${fmtE(fget(5))} 1/s`, `change rate ${fmtE(steady)} (→ 0 when steady)`, ...heatStatus()].map(s => `<span>${s}</span>`).join('');
     return;
@@ -2083,7 +2086,7 @@ window.WorldSim = {
   flowState: () => {
     let tspan = NaN;
     if (flow && S.flow.heat) { flowBufs(fA); W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n); let lo = Infinity, hi = -Infinity; for (let c = 0; c < fA.n; c++) if (!fA.solid[c]) { lo = Math.min(lo, T[c]); hi = Math.max(hi, T[c]); } tspan = hi - lo; }
-    return { t: fget(0), case: flowCase, check: flowCheck(), qin: fget(8), qout: fget(9), div: fget(5), resid: fget(6), steps: fget(2), heat: [11, 12, 13, 14].map(fget), tspan };
+    return { t: fget(0), case: flowCase, check: flowCheck(), qin: fget(8), qout: fget(9), div: fget(5), resid: fget(6), steps: fget(2), heat: [11, 12, 13, 14].map(fget), tspan, implicit: fget(15) };
   },
   state: () => ({ t: get(0), err: lastErr, caseInfo, field, cells: cur ? cur.nb : 0, study, range, sel: S.sel, solid, guide: guideState() }),
   advanceTo(t) { W.ws_sim_advance(sim, t, 1e7); field = readField(sim, cur); updateRange(); sample(); renderVal(); renderGuide(); },

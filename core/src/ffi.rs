@@ -295,6 +295,17 @@ pub unsafe extern "C" fn ws_flow_buoyancy(h: *mut Flow, gravity: f64, beta: f64,
     (*h).set_buoyancy(gravity, beta, t_ref);
 }
 
+/// Diffusion scheme: 0 explicit, 1 implicit (time step set by the flow speed only; same
+/// steady solutions), 2 automatic (implicit only where it at least doubles the step).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_implicit(h: *mut Flow, mode: u32) {
+    (*h).auto = mode == 2;
+    (*h).implicit = mode == 1;
+}
+
 /// Heat into the fluid through fixed-temperature side s (0 left, 1 right, 2 bottom,
 /// 3 top) per metre of depth and per unit conductivity (K); mean Nu = this / ΔT.
 ///
@@ -356,6 +367,7 @@ pub unsafe extern "C" fn ws_flow_get(h: *mut Flow, what: u32) -> f64 {
         9 => f.side_flux().1,
         10 => f.tresid,
         11..=14 => f.heat_flows()[what as usize - 11],
+        15 => f.implicit as u32 as f64,
         _ => f64::NAN,
     }
 }

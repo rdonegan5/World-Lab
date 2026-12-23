@@ -307,6 +307,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </details>
       <details><summary>How a step works</summary>
         <p>Velocities live on cell faces and pressure in cells (a staggered "MAC" grid). Each step moves momentum with the flow (upwind-biased, limited second-order reconstruction, so no wiggles) and spreads it by viscosity, then solves a pressure equation (conjugate gradients) that removes any compression: the projection method. Two such stages per step (Heun) give second order in time; the step size follows the fastest cells (Courant number).</p>
+        <p>Spreading by viscosity and heat conduction would also limit the step, to about (cell size)²/diffusivity: on fine grids and in slow flows (warm air rising) that is far smaller than what the flow speed allows. Wherever it would at least double the step, the solver treats diffusion implicitly (Crank–Nicolson, solved with conjugate gradients) and adds only the change in pressure each stage; the status bar shows which is in use. Once the flow settles, both give exactly the same answer: only the number of steps to get there changes.</p>
       </details>
       <details><summary>Checks</summary>
         <p>The status bar shows the volume flowing in and out (must match) and the largest remaining divergence. The lid-driven cavity at Re = 100 is compared with the benchmark of Ghia, Ghia &amp; Shin (1982); a straight channel with the exact parabolic (Poiseuille) profile; the cylinder's shedding frequency with Williamson's fit of experiments.</p>

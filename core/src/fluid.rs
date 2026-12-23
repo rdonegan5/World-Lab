@@ -75,6 +75,17 @@ pub struct Flow {
     pub gravity: f64,
     pub beta: f64,
     pub t_ref: f64,
+    /// Implicit diffusion (viscosity and heat conduction, Crank–Nicolson within the Heun
+    /// steps, incremental pressure): the time step is then limited by the flow speed only.
+    pub implicit: bool,
+    /// Choose per step: implicit diffusion only when it allows at least twice the explicit
+    /// step (it costs more per step); sets `implicit` before each step of `advance_to`.
+    pub auto: bool,
+    /// CG iterations spent on the implicit diffusion solves
+    pub diff_iters: u64,
+    uop: Option<DiffOp>,
+    vop: Option<DiffOp>,
+    top: Option<DiffOp>,
     uk: Vec<u8>,
     vk: Vec<u8>,
     ufix: Vec<f64>,
@@ -101,6 +112,88 @@ fn face(qm: f64, q0: f64, q1: f64, q2: f64, w: f64) -> f64 {
         q0 + 0.5 * vl(q0 - qm, q1 - q0)
     } else {
         q1 - 0.5 * vl(q1 - q0, q2 - q1)
+    }
+}
+
+
+/// The diffusion operator on a set of unknowns (active velocity faces, or fluid cells):
+/// ∇²q at unknown r = −(K q)[r] + b[r], with K symmetric positive (semi)definite and b
+/// holding the boundary values (fixed faces, moving walls, wall and body temperatures).
+struct DiffOp {
+    k: Csr,
+    b: Vec<f64>,
+    /// array index of each unknown
+    idx: Vec<usize>,
+}
+
+impl DiffOp {
+    /// out[idx] += c · ∇²q
+    fn add_lap(&self, q: &[f64], c: f64, out: &mut [f64]) {
+        let x: Vec<f64> = self.idx.iter().map(|&k| q[k]).collect();
+        let mut y = vec![0.0; x.len()];
+        self.k.mul(&x, &mut y);
+        for (r, &k) in self.idx.iter().enumerate() {
+            out[k] += c * (self.b[r] - y[r]);
+        }
+    }
+    /// Replace q by the solution of q_new − s ∇²q_new = q (s = θ·dt·diffusivity).
+    fn solve(&self, q: &mut [f64], s: f64) -> usize {
+        if s <= 0.0 || self.idx.is_empty() {
+            return 0;
+        }
+        // Jacobi-preconditioned CG on (I + s K) x = q + s b, matrix-free (no copy of K)
+        let n = self.idx.len();
+        let k = &self.k;
+        let dinv: Vec<f64> = (0..n).map(|i| 1.0 / (1.0 + s * k.val[k.diag[i]])).collect();
+        let amul = |x: &[f64], y: &mut [f64]| {
+            k.mul(x, y);
+            for i in 0..n {
+                y[i] = x[i] + s * y[i];
+            }
+        };
+        let rhs: Vec<f64> = self.idx.iter().enumerate().map(|(r, &c)| q[c] + s * self.b[r]).collect();
+        let mut x: Vec<f64> = self.idx.iter().map(|&c| q[c]).collect();
+        let bn = rhs.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let mut r = vec![0.0; n];
+        amul(&x, &mut r);
+        for i in 0..n {
+            r[i] = rhs[i] - r[i];
+        }
+        let tol = 1e-9 * bn;
+        let mut it = 0;
+        if r.iter().map(|v| v * v).sum::<f64>().sqrt() > tol {
+            let mut z: Vec<f64> = (0..n).map(|i| r[i] * dinv[i]).collect();
+            let mut p = z.clone();
+            let mut ap = vec![0.0; n];
+            let mut rz: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+            while it < 4 * n + 100 {
+                it += 1;
+                amul(&p, &mut ap);
+                let al = rz / p.iter().zip(&ap).map(|(a, b)| a * b).sum::<f64>();
+                let mut rn = 0.0;
+                for i in 0..n {
+                    x[i] += al * p[i];
+                    r[i] -= al * ap[i];
+                    rn += r[i] * r[i];
+                }
+                if rn.sqrt() <= tol {
+                    break;
+                }
+                for i in 0..n {
+                    z[i] = r[i] * dinv[i];
+                }
+                let rz2: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+                let be = rz2 / rz;
+                rz = rz2;
+                for i in 0..n {
+                    p[i] = z[i] + be * p[i];
+                }
+            }
+        }
+        for (r, &c) in self.idx.iter().enumerate() {
+            q[c] = x[r];
+        }
+        it
     }
 }
 
@@ -133,6 +226,12 @@ impl Flow {
             gravity: 0.0,
             beta: 0.0,
             t_ref: 0.0,
+            implicit: false,
+            auto: false,
+            diff_iters: 0,
+            uop: None,
+            vop: None,
+            top: None,
             uk: vec![],
             vk: vec![],
             ufix: vec![],
@@ -268,6 +367,9 @@ impl Flow {
         self.ufix = ufix;
         self.vfix = vfix;
         self.build_pressure();
+        self.uop = Some(self.build_vel_op(true));
+        self.vop = Some(self.build_vel_op(false));
+        self.top = None;
     }
 
     /// −∇² for the pressure on fluid cells: Neumann on walls/obstacles/inflow,
@@ -414,8 +516,9 @@ impl Flow {
     }
 
     /// Right-hand side −∇·(u u) + ν∇²u on the active faces (zero elsewhere).
-    fn rhs(&self, u: &[f64], v: &[f64], fu: &mut [f64], fv: &mut [f64]) {
-        let (nx, ny, dx, dy, nu) = (self.nx, self.ny, self.dx, self.dy, self.nu);
+    /// `nu`: the viscosity treated explicitly (0 when diffusion is implicit).
+    fn rhs(&self, u: &[f64], v: &[f64], fu: &mut [f64], fv: &mut [f64], nu: f64) {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
         let (ax, ay) = (1.0 / (dx * dx), 1.0 / (dy * dy));
         fu.iter_mut().for_each(|x| *x = 0.0);
         fv.iter_mut().for_each(|x| *x = 0.0);
@@ -460,7 +563,9 @@ impl Flow {
     }
 
     /// Make (u, v) divergence-free: solve −∇²p = −∇·u*/s, then u = u* − s∇p.
-    fn project(&mut self, u: &mut [f64], v: &mut [f64], s: f64) {
+    /// `incr`: u* already contains −s∇p of the current pressure; solve for the change
+    /// δp only and add it (incremental pressure correction, used with implicit diffusion).
+    fn project(&mut self, u: &mut [f64], v: &mut [f64], s: f64, incr: bool) {
         let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
         // outflow faces: zero normal gradient before the correction
         for j in 0..ny {
@@ -502,14 +607,39 @@ impl Flow {
                 b[r] -= sum[k] / cnt[k] as f64;
             }
         }
-        let mut x: Vec<f64> = self.cells.iter().map(|&c| self.p[c]).collect();
-        let (it, _) = pcg(a, ic, &b, &mut x, 1e-9, 4 * m + 100);
+        let mut x: Vec<f64> = if incr { vec![0.0; m] } else { self.cells.iter().map(|&c| self.p[c]).collect() };
+        // incremental: stop at the same absolute residual as a full solve warm-started from
+        // the current pressure would (its right-hand side is b + A·p)
+        let rtol = if incr {
+            let p0: Vec<f64> = self.cells.iter().map(|&c| self.p[c]).collect();
+            let mut ap = vec![0.0; m];
+            a.mul(&p0, &mut ap);
+            let nf = b.iter().zip(&ap).map(|(x, y)| (x + y) * (x + y)).sum::<f64>().sqrt();
+            let ni = b.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if ni > 0.0 { (1e-9 * nf / ni).clamp(1e-9, 1e-2) } else { 1e-9 }
+        } else {
+            1e-9
+        };
+        let (it, _) = pcg(a, ic, &b, &mut x, rtol, 4 * m + 100);
         self.cg_iters += it as u64;
         self.solves += 1;
+        let mut dp = vec![0.0; nx * ny];
         for (r, &c) in self.cells.iter().enumerate() {
-            self.p[c] = x[r];
+            dp[c] = x[r];
+            self.p[c] = if incr { self.p[c] + x[r] } else { x[r] };
         }
-        let p = &self.p;
+        self.apply_grad(u, v, &dp, s);
+        let mut md = 0.0f64;
+        for &c in &self.cells {
+            let (i, j) = (c % nx, c / nx);
+            md = md.max(((u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy).abs());
+        }
+        self.max_div = md;
+    }
+
+    /// u −= s ∇p on the active and outflow faces (p = 0 just outside an outflow side).
+    fn apply_grad(&self, u: &mut [f64], v: &mut [f64], p: &[f64], s: f64) {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
         for j in 0..ny {
             for i in 0..=nx {
                 let k = self.ui(i, j);
@@ -532,12 +662,6 @@ impl Flow {
                 }
             }
         }
-        let mut md = 0.0f64;
-        for &c in &self.cells {
-            let (i, j) = (c % nx, c / nx);
-            md = md.max(((u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy).abs());
-        }
-        self.max_div = md;
     }
 
     /// Boussinesq buoyancy on the active v faces: g β (T − T_ref), upwards for warm fluid
@@ -616,14 +740,15 @@ impl Flow {
             }
         }
         self.tresid = 0.0;
+        self.top = None;
     }
 
     /// Visit every face that carries heat with (low cell, high cell, flux × face length,
     /// kind). Flux is advective + diffusive, positive towards +x / +y, in K·m²/s per metre
     /// of depth. Kinds: 0 between fluid cells, 1 body surface, 2 wall at a fixed
     /// temperature, 3 inflow side, 4 outflow side. Also passes the volume flux × length.
-    fn tfaces(&self, u: &[f64], v: &[f64], tt: &[f64], mut f: impl FnMut(Option<usize>, Option<usize>, f64, f64, u8)) {
-        let (nx, ny, dx, dy, a) = (self.nx, self.ny, self.dx, self.dy, self.alpha);
+    fn tfaces(&self, u: &[f64], v: &[f64], tt: &[f64], a: f64, mut f: impl FnMut(Option<usize>, Option<usize>, f64, f64, u8)) {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
         let fluid = |c: usize| !self.solid[c];
         // boundary face: fluid cell value tc, normal velocity w (+ direction), spacing h;
         // `fluid_hi`: the fluid cell is on the + side of the face (a low-side boundary)
@@ -684,11 +809,12 @@ impl Flow {
     /// dT/dt = −∇·(u T) + T ∇·u + α∇²T on fluid cells (zero in obstacles). The T ∇·u
     /// term is zero for a divergence-free u; it keeps a uniform T exactly uniform when
     /// the velocity is not (the first step from rest with an inflow).
-    fn tflux(&self, u: &[f64], v: &[f64], tt: &[f64], out: &mut [f64]) {
+    /// `a`: the diffusivity treated explicitly (0 when diffusion is implicit).
+    fn tflux(&self, u: &[f64], v: &[f64], tt: &[f64], a: f64, out: &mut [f64]) {
         out.iter_mut().for_each(|x| *x = 0.0);
         let area = self.dx * self.dy;
         let solid = &self.solid;
-        self.tfaces(u, v, tt, |lo, hi, fl, vol, _| {
+        self.tfaces(u, v, tt, a, |lo, hi, fl, vol, _| {
             if let Some(l) = lo.filter(|&l| !solid[l]) {
                 out[l] -= (fl - vol * tt[l]) / area;
             }
@@ -707,7 +833,7 @@ impl Flow {
             return q;
         }
         let solid = &self.solid;
-        self.tfaces(&self.u, &self.v, &self.temp, |_, hi, fl, _, kind| {
+        self.tfaces(&self.u, &self.v, &self.temp, self.alpha, |_, hi, fl, _, kind| {
             let into = if hi.is_some_and(|r| !solid[r]) { fl } else { -fl };
             match kind {
                 1 => q[0] += into,
@@ -754,13 +880,40 @@ impl Flow {
 
     /// Largest stable step: advection (Courant number `cfl`) and explicit diffusion combined.
     pub fn stable_dt(&self) -> f64 {
+        self.stable_dt_for(self.implicit)
+    }
+
+    /// Pick the scheme for the next step when `auto` is on.
+    fn choose(&mut self) {
+        if self.auto {
+            self.implicit = self.stable_dt_for(true) > 2.0 * self.stable_dt_for(false);
+        }
+    }
+
+    /// Largest stable step with explicit (false) or implicit (true) diffusion.
+    pub fn stable_dt_for(&self, implicit: bool) -> f64 {
         let um = self.max_speed();
         let ic = um / self.dx + um / self.dy; // 1/dt from advection, per unit Courant number
         // explicit diffusion of momentum, and of heat (half-cell distances at fixed-T
         // walls make its largest eigenvalue up to 1.5× the interior one)
         let d = if self.heat { self.nu.max(1.5 * self.alpha) } else { self.nu };
-        let iv = d * (1.0 / (self.dx * self.dx) + 1.0 / (self.dy * self.dy)) / 0.4;
-        let inv = ic / self.cfl + iv;
+        let mut iv = d * (1.0 / (self.dx * self.dx) + 1.0 / (self.dy * self.dy)) / 0.4;
+        let mut inv = ic / self.cfl;
+        if implicit {
+            // diffusion is stable at any step; keep it within 25× the explicit limit so
+            // diffusion-led transients stay resolved
+            iv /= 25.0;
+            // from rest, buoyancy is what sets the pace: a cell's worth of travel per step
+            let gb = (self.gravity * self.beta).abs();
+            if self.heat && gb > 0.0 {
+                let dtm = self.temp.iter().zip(&self.solid).filter(|(_, s)| !**s).fold(0.0f64, |m, (t, _)| m.max((t - self.t_ref).abs()));
+                let sides = self.side_t.iter().filter(|t| t.is_finite()).fold(dtm, |m, t| m.max((t - self.t_ref).abs()));
+                if sides > 0.0 {
+                    inv = inv.max((gb * sides / self.dx.min(self.dy)).sqrt() / self.cfl);
+                }
+            }
+        }
+        inv += iv;
         if inv > 0.0 {
             1.0 / inv
         } else {
@@ -768,35 +921,218 @@ impl Flow {
         }
     }
 
+    /// ∇² on the active u (or v) faces with the same ghost values as `rhs`: walls and
+    /// inflow sides mirror (no-slip), moving walls 2w − u, slip and outflow sides copy,
+    /// buried faces mirror, fixed and half faces are known values, outflow faces copy.
+    fn build_vel_op(&self, is_u: bool) -> DiffOp {
+        let (nx, ny) = (self.nx, self.ny);
+        let (ax, ay) = (1.0 / (self.dx * self.dx), 1.0 / (self.dy * self.dy));
+        let (ni, nj) = if is_u { (nx + 1, ny) } else { (nx, ny + 1) };
+        let (kind, vals) = if is_u { (&self.uk, &self.u) } else { (&self.vk, &self.v) };
+        let mut row = vec![usize::MAX; ni * nj];
+        let mut idx = vec![];
+        for k in 0..ni * nj {
+            if kind[k] == ACTIVE {
+                row[k] = idx.len();
+                idx.push(k);
+            }
+        }
+        let (mut rows, mut b) = (Vec::with_capacity(idx.len()), Vec::with_capacity(idx.len()));
+        for (r, &k) in idx.iter().enumerate() {
+            let (i, j) = ((k % ni) as isize, (k / ni) as isize);
+            let (mut e, mut d, mut bb) = (vec![], 0.0, 0.0);
+            for (di, dj) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let w = if di != 0 { ax } else { ay };
+                let (a, c) = (i + di, j + dj);
+                let inside = a >= 0 && c >= 0 && (a as usize) < ni && (c as usize) < nj;
+                // neighbour value g = al·q + be (al, be) or an unknown (col)
+                let (al, be, col) = if !inside {
+                    let s = if is_u { if c < 0 { YM } else { YP } } else if a < 0 { XM } else { XP };
+                    match self.side[s] {
+                        Side::Moving(wv) => (-1.0, 2.0 * wv, None),
+                        Side::Slip | Side::Outflow => (1.0, 0.0, None),
+                        _ => (-1.0, 0.0, None),
+                    }
+                } else {
+                    let m = c as usize * ni + a as usize;
+                    match kind[m] {
+                        ACTIVE => (0.0, 0.0, Some(row[m])),
+                        BURIED => (-1.0, 0.0, None),
+                        OUT => (1.0, 0.0, None),
+                        _ => (0.0, vals[m], None),
+                    }
+                };
+                match col {
+                    Some(cc) => {
+                        d += w;
+                        e.push((cc, -w));
+                    }
+                    None => {
+                        d += w * (1.0 - al);
+                        bb += w * be;
+                    }
+                }
+            }
+            e.push((r, d));
+            rows.push(e);
+            b.push(bb);
+        }
+        DiffOp { k: Csr::from_rows(rows), b, idx }
+    }
+
+    /// ∇²T on the fluid cells with the boundary rules of `tfaces`: obstacles and walls at a
+    /// fixed temperature half a cell away, inflow at its temperature, the rest insulated.
+    fn build_t_op(&self) -> DiffOp {
+        let (nx, ny) = (self.nx, self.ny);
+        let (ax, ay) = (1.0 / (self.dx * self.dx), 1.0 / (self.dy * self.dy));
+        let mut row = vec![usize::MAX; nx * ny];
+        let mut idx = vec![];
+        for c in 0..nx * ny {
+            if !self.solid[c] {
+                row[c] = idx.len();
+                idx.push(c);
+            }
+        }
+        let (mut rows, mut b) = (Vec::with_capacity(idx.len()), Vec::with_capacity(idx.len()));
+        for (r, &c) in idx.iter().enumerate() {
+            let (i, j) = ((c % nx) as isize, (c / nx) as isize);
+            let (mut e, mut d, mut bb) = (vec![], 0.0, 0.0);
+            for (di, dj) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let w = if di != 0 { ax } else { ay };
+                let (a, cc) = (i + di, j + dj);
+                if a >= 0 && cc >= 0 && (a as usize) < nx && (cc as usize) < ny {
+                    let m = cc as usize * nx + a as usize;
+                    if self.solid[m] {
+                        d += 2.0 * w;
+                        bb += 2.0 * w * self.temp[m];
+                    } else {
+                        d += w;
+                        e.push((row[m], -w));
+                    }
+                } else {
+                    let s = if di < 0 { XM } else if di > 0 { XP } else if dj < 0 { YM } else { YP };
+                    let tb = self.side_t[s];
+                    let fixed = tb.is_finite() && matches!(self.side[s], Side::Inflow(_) | Side::Wall | Side::Moving(_));
+                    if fixed {
+                        d += 2.0 * w;
+                        bb += 2.0 * w * tb;
+                    }
+                }
+            }
+            e.push((r, d));
+            rows.push(e);
+            b.push(bb);
+        }
+        DiffOp { k: Csr::from_rows(rows), b, idx }
+    }
+
+    /// Heun step with implicit diffusion (A = advection + buoyancy, D = diffusion):
+    ///   (I − Δt D) q₁ = q₀ + Δt A(q₀)                                  then project
+    ///   (I − ½Δt D) q₂ = q₀ + ½Δt (A(q₀) + A(q₁)) + ½Δt D q₀            then project
+    /// for u, v (with −Δt∇p of the current pressure, incremental correction) and T. At a
+    /// steady state the second stage is exactly A + D = 0: the same discrete steady
+    /// solution as the explicit scheme, reached with steps set by the flow speed only.
+    fn step_implicit(&mut self, dt: f64) {
+        if self.heat && self.top.is_none() {
+            self.top = Some(self.build_t_op());
+        }
+        let (nu, al) = (self.nu, self.alpha);
+        let (u0, v0) = (self.u.clone(), self.v.clone());
+        let t0 = if self.heat { self.temp.clone() } else { vec![] };
+        let (mut fu0, mut fv0) = (vec![0.0; u0.len()], vec![0.0; v0.len()]);
+        self.rhs(&u0, &v0, &mut fu0, &mut fv0, 0.0);
+        self.buoyancy(&t0, &mut fv0);
+        // stage 1
+        let mut u1: Vec<f64> = u0.iter().zip(&fu0).map(|(a, f)| a + dt * f).collect();
+        let mut v1: Vec<f64> = v0.iter().zip(&fv0).map(|(a, f)| a + dt * f).collect();
+        let p = self.p.clone();
+        self.apply_grad(&mut u1, &mut v1, &p, dt);
+        let mut it = self.uop.as_ref().map_or(0, |o| o.solve(&mut u1, dt * nu));
+        it += self.vop.as_ref().map_or(0, |o| o.solve(&mut v1, dt * nu));
+        self.project(&mut u1, &mut v1, dt, true);
+        let mut ft0 = vec![0.0; t0.len()];
+        let mut t1 = vec![];
+        if self.heat {
+            self.tflux(&u0, &v0, &t0, 0.0, &mut ft0);
+            t1 = t0.iter().zip(&ft0).map(|(a, f)| a + dt * f).collect();
+            it += self.top.as_ref().map_or(0, |o| o.solve(&mut t1, dt * al));
+        }
+        // stage 2
+        let (mut fu1, mut fv1) = (vec![0.0; u0.len()], vec![0.0; v0.len()]);
+        self.rhs(&u1, &v1, &mut fu1, &mut fv1, 0.0);
+        self.buoyancy(&t1, &mut fv1);
+        let mut u2: Vec<f64> = (0..u0.len()).map(|k| u0[k] + 0.5 * dt * (fu0[k] + fu1[k])).collect();
+        let mut v2: Vec<f64> = (0..v0.len()).map(|k| v0[k] + 0.5 * dt * (fv0[k] + fv1[k])).collect();
+        if let Some(o) = &self.uop {
+            o.add_lap(&u0, 0.5 * dt * nu, &mut u2);
+        }
+        if let Some(o) = &self.vop {
+            o.add_lap(&v0, 0.5 * dt * nu, &mut v2);
+        }
+        let p = self.p.clone();
+        self.apply_grad(&mut u2, &mut v2, &p, dt);
+        it += self.uop.as_ref().map_or(0, |o| o.solve(&mut u2, 0.5 * dt * nu));
+        it += self.vop.as_ref().map_or(0, |o| o.solve(&mut v2, 0.5 * dt * nu));
+        self.project(&mut u2, &mut v2, dt, true);
+        if self.heat {
+            let mut ft1 = vec![0.0; t0.len()];
+            self.tflux(&u1, &v1, &t1, 0.0, &mut ft1);
+            let mut t2: Vec<f64> = (0..t0.len()).map(|k| t0[k] + 0.5 * dt * (ft0[k] + ft1[k])).collect();
+            if let Some(o) = &self.top {
+                o.add_lap(&t0, 0.5 * dt * al, &mut t2);
+                it += o.solve(&mut t2, 0.5 * dt * al);
+            }
+            self.tresid = t2.iter().zip(&t0).fold(0.0f64, |m, (a, b)| m.max((a - b).abs())) / dt;
+            self.temp = t2;
+        }
+        self.diff_iters += it as u64;
+        let mut r = 0.0f64;
+        for k in 0..u2.len() {
+            r = r.max((u2[k] - u0[k]).abs());
+        }
+        for k in 0..v2.len() {
+            r = r.max((v2[k] - v0[k]).abs());
+        }
+        self.resid = r / dt;
+        self.u = u2;
+        self.v = v2;
+        self.t += dt;
+        self.dt = dt;
+        self.steps += 1;
+    }
+
     /// One Heun step of size dt.
     pub fn step(&mut self, dt: f64) {
+        if self.implicit {
+            return self.step_implicit(dt);
+        }
         let (u0, v0) = (self.u.clone(), self.v.clone());
         let t0 = if self.heat { self.temp.clone() } else { vec![] };
         let mut fu = vec![0.0; u0.len()];
         let mut fv = vec![0.0; v0.len()];
-        self.rhs(&u0, &v0, &mut fu, &mut fv);
+        self.rhs(&u0, &v0, &mut fu, &mut fv, self.nu);
         self.buoyancy(&t0, &mut fv);
         let mut u1: Vec<f64> = u0.iter().zip(&fu).map(|(a, f)| a + dt * f).collect();
         let mut v1: Vec<f64> = v0.iter().zip(&fv).map(|(a, f)| a + dt * f).collect();
-        self.project(&mut u1, &mut v1, dt);
+        self.project(&mut u1, &mut v1, dt, false);
         // temperature: Heun with the same (divergence-free) velocities as each stage
         let mut t1 = vec![];
         let mut ft = vec![0.0; t0.len()];
         if self.heat {
-            self.tflux(&u0, &v0, &t0, &mut ft);
+            self.tflux(&u0, &v0, &t0, self.alpha, &mut ft);
             t1 = t0.iter().zip(&ft).map(|(a, f)| a + dt * f).collect();
         }
-        self.rhs(&u1, &v1, &mut fu, &mut fv);
+        self.rhs(&u1, &v1, &mut fu, &mut fv, self.nu);
         self.buoyancy(&t1, &mut fv);
         if self.heat {
-            self.tflux(&u1, &v1, &t1, &mut ft);
+            self.tflux(&u1, &v1, &t1, self.alpha, &mut ft);
             let t2: Vec<f64> = (0..t0.len()).map(|k| 0.5 * (t0[k] + t1[k] + dt * ft[k])).collect();
             self.tresid = t2.iter().zip(&t0).fold(0.0f64, |m, (a, b)| m.max((a - b).abs())) / dt;
             self.temp = t2;
         }
         let mut u2: Vec<f64> = (0..u0.len()).map(|k| 0.5 * (u0[k] + u1[k] + dt * fu[k])).collect();
         let mut v2: Vec<f64> = (0..v0.len()).map(|k| 0.5 * (v0[k] + v1[k] + dt * fv[k])).collect();
-        self.project(&mut u2, &mut v2, 0.5 * dt);
+        self.project(&mut u2, &mut v2, 0.5 * dt, false);
         let mut r = 0.0f64;
         for k in 0..u2.len() {
             r = r.max((u2[k] - u0[k]).abs());
@@ -819,6 +1155,7 @@ impl Flow {
             if n >= max_steps {
                 return 2;
             }
+            self.choose();
             let mut dt = self.stable_dt();
             let room = t_end - self.t;
             if dt >= room {
@@ -838,6 +1175,7 @@ impl Flow {
     /// Run until max |Δu/Δt| < tol (or t_max). Returns the time reached.
     pub fn run_to_steady(&mut self, tol: f64, t_max: f64) -> f64 {
         while self.t < t_max {
+            self.choose();
             let dt = self.stable_dt();
             self.step(dt);
             if self.steps > 20 && self.resid < tol {
@@ -1017,4 +1355,74 @@ pub fn ghia_error(f: &Flow, lid: f64) -> (f64, f64) {
     let eu = GHIA_RE100_U.iter().map(|&(y, g)| (interp(&up, y) - g).abs()).fold(0.0, f64::max);
     let ev = GHIA_RE100_V.iter().map(|&(x, g)| (interp(&vp, x) - g).abs()).fold(0.0, f64::max);
     (eu, ev)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // deterministic pseudo-random numbers in [-1, 1)
+    fn rnd(k: usize) -> f64 {
+        let x = (k as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+    }
+
+    /// The implicit-diffusion operators must equal the explicit ones (rhs with and without
+    /// viscosity, tflux with zero velocity) for every kind of boundary.
+    #[test]
+    fn diffusion_operators_match_the_explicit_terms() {
+        let (nx, ny) = (14, 9);
+        let mut f = Flow::new(nx, ny, 0.1, 0.07);
+        let mut solid = vec![false; nx * ny];
+        for j in 3..6 {
+            for i in 5..8 {
+                solid[j * nx + i] = true;
+            }
+        }
+        f.configure(solid, [Side::Inflow(0.3), Side::Outflow, Side::Moving(0.2), Side::Slip], 1.0, false);
+        for k in 0..f.u.len() {
+            if f.uk[k] == ACTIVE {
+                f.u[k] = rnd(k);
+            }
+        }
+        for k in 0..f.v.len() {
+            if f.vk[k] == ACTIVE {
+                f.v[k] = rnd(k + 1000);
+            }
+        }
+        for j in 0..ny {
+            let (k, ki) = (f.ui(nx, j), f.ui(nx - 1, j));
+            if f.uk[k] == OUT {
+                f.u[k] = f.u[ki]; // outflow: zero gradient (as the projection leaves it)
+            }
+        }
+        let (u, v) = (f.u.clone(), f.v.clone());
+        let (mut a, mut b) = (vec![0.0; u.len()], vec![0.0; v.len()]);
+        let (mut a0, mut b0) = (vec![0.0; u.len()], vec![0.0; v.len()]);
+        f.rhs(&u, &v, &mut a, &mut b, 1.0);
+        f.rhs(&u, &v, &mut a0, &mut b0, 0.0);
+        let (mut lu, mut lv) = (vec![0.0; u.len()], vec![0.0; v.len()]);
+        f.uop.as_ref().unwrap().add_lap(&u, 1.0, &mut lu);
+        f.vop.as_ref().unwrap().add_lap(&v, 1.0, &mut lv);
+        let eu = (0..u.len()).fold(0.0f64, |m, k| m.max((a[k] - a0[k] - lu[k]).abs()));
+        let ev = (0..v.len()).fold(0.0f64, |m, k| m.max((b[k] - b0[k] - lv[k]).abs()));
+        assert!(eu < 1e-9 && ev < 1e-9, "u {eu} v {ev}");
+        // temperature: bodies at 50, inflow at 10, moving bottom wall at 40, slip top insulated
+        let body: Vec<f64> = (0..nx * ny).map(|_| 50.0).collect();
+        f.set_heat(true, 1.0, [10.0, f64::NAN, 40.0, f64::NAN], &body, 0.0, false);
+        for c in 0..nx * ny {
+            if !f.solid[c] {
+                f.temp[c] = 20.0 + 5.0 * rnd(c + 5000);
+            }
+        }
+        let tt = f.temp.clone();
+        let (zu, zv) = (vec![0.0; u.len()], vec![0.0; v.len()]);
+        let mut ft = vec![0.0; tt.len()];
+        f.tflux(&zu, &zv, &tt, 1.0, &mut ft);
+        let op = f.build_t_op();
+        let mut lt = vec![0.0; tt.len()];
+        op.add_lap(&tt, 1.0, &mut lt);
+        let et = (0..tt.len()).fold(0.0f64, |m, k| m.max((ft[k] - lt[k]).abs()));
+        assert!(et < 1e-9, "T {et}");
+    }
 }

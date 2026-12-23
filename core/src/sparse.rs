@@ -230,6 +230,22 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// Diagonal (Jacobi) preconditioner: enough for well-conditioned systems such as
+/// I + s·K (implicit diffusion over one time step), and free to rebuild when s changes.
+pub struct Jacobi(pub Vec<f64>);
+impl Jacobi {
+    pub fn new(a: &Csr) -> Jacobi {
+        Jacobi((0..a.n).map(|i| 1.0 / a.val[a.diag[i]]).collect())
+    }
+}
+impl Precond for Jacobi {
+    fn apply(&self, r: &[f64], z: &mut [f64]) {
+        for i in 0..r.len() {
+            z[i] = r[i] * self.0[i];
+        }
+    }
+}
+
 /// Preconditioned conjugate gradients. `x` holds the initial guess and the result.
 /// Stops when ‖r‖₂ ≤ rtol·‖b‖₂. Returns (iterations, final relative residual).
 pub fn pcg<P: Precond>(a: &Csr, m: &P, b: &[f64], x: &mut [f64], rtol: f64, max_it: usize) -> (usize, f64) {

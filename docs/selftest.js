@@ -161,6 +161,7 @@
     const uPeak = fs.check && +fs.check.extra.match(/peak u on the vertical centreline ([\d.]+)/)[1];
     check('heated box: peak centreline velocity within 3% of 16.18 α/H', Math.abs(uPeak / 16.178 - 1) < 0.03, uPeak);
     check('heated box: warm fluid rises next to the hot wall', fs.check && fs.check.chart.series[2].pts.slice(0, 5).every(([, v]) => v > 0));
+    check('heated box runs with implicit diffusion (diffusion would limit the step)', fs.implicit === 1 && /diffusion: implicit/.test((WS.renderStatus(), $('status').textContent)));
     S.flow.buoy = false; S.flow.heat = false;
     // 23. right-click menu, drag, undo, 3D view
     WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); await tick();
