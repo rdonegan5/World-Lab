@@ -41,6 +41,21 @@ fn channel_flow_becomes_poiseuille() {
 }
 
 #[test]
+fn plane_couette_matches_exact_linear_profile() {
+    let n = 40;
+    let h = 1.0 / n as f64;
+    let mut f = Flow::new(n, n, h, h);
+    f.configure(vec![false; n * n], sides(Side::Periodic, Side::Periodic, Side::Wall, Side::Moving(1.0)), 0.01, false);
+    f.run_to_steady(1e-9, 200.0);
+    let e = (0..n).flat_map(|j| (0..=n).map(move |i| (i, j))).map(|(_, j)| {
+        let y = (j as f64 + 0.5) * h;
+        (f.u_face(n / 2, j) - y).abs()
+    }).fold(0.0, f64::max);
+    println!("Couette flow: max error {e:.3e} on {n}²");
+    assert!(e < 2e-8, "{e}");
+}
+
+#[test]
 fn lid_driven_cavity_matches_ghia_re100() {
     let n = 64;
     let mut f = Flow::new(n, n, 1.0 / n as f64, 1.0 / n as f64);

@@ -208,7 +208,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   exact steady radiating slab (steady and time-stepped), radiative cooling vs the closed-form lumped T⁴ law; k(T): exact Kirchhoff slab at second order, steady
   and time-stepped, energy balance with every boundary kind, the rebuilt system equal to the assembly; periodic sides: Taylor–Green vortices at
   Re 100 (max-norm order ≈ 1.8 from 64² to 128², explicit and implicit diffusion), Couette flow periodic in x
-  with heat, velocity and temperature exact; a pressure-driven periodic channel vs the exact start-up series and the
+  with heat, velocity and temperature exact; steady plane Couette flow vs its exact linear profile; a pressure-driven periodic channel vs the exact start-up series and the
   parabola at second order, explicit and implicit; direct steady temperature: a heated channel equal to
   time stepping (Nu to 1e-4), a heated conducting block with 2000× the heat capacity equal to a time-stepped
   run and in energy balance to 1e-8, the layered wall exact at rest in two iterations).
@@ -236,7 +236,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   keeping ε, T_sur and h; the furnace wall with k(T) vs the Kirchhoff profile, its order-2
   convergence study and a share link keeping k(T); periodic side pairing, the Taylor–Green hint,
   decay check and share link; the pressure-driven channel's start-up, steady parabola and Δp hint); right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (135 checks).
+  dragging, undo/redo, the 3D view and its depth cues (137 checks).
 
 ## Build and check
 

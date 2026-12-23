@@ -46,7 +46,9 @@
     check('time advanced', st.t === 30, st.t);
     check('field finite and within bounds', fin.length === st.cells && Math.min(...fin) >= 20 - 1e-6 && Math.max(...fin) <= 150 + 1e-6, `${Math.min(...fin)}..${Math.max(...fin)}`);
     const dE = WS.get(6), qin = WS.get(7);
-    check('energy balance in the status bar', /mismatch/.test($('status').textContent));
+    WS.renderStatus();
+    const balance = Number(($('status').textContent.match(/mismatch ([0-9.e+-]+)/i) || [])[1]);
+    check('energy balance in the status bar', Number.isFinite(dE) && Number.isFinite(qin) && balance < 1e-6, `${dE} J/m vs ${qin} J/m; mismatch ${balance}`);
     // 8. SVG import
     const n = WS.importSvg('<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="10" height="5"/><path d="M 20 0 L 30 0 L 25 8 Z"/><circle cx="40" cy="3" r="2"/></svg>');
     check('SVG import: rect, path, circle', n === 3 && S.shapes.length === 6, `${n} / ${S.shapes.length}`);
@@ -191,6 +193,10 @@
     pc = WS.flowState().case;
     check('Δp is shared by the pair; with none the guide offers one', S.flow.sides[0].a === 0 && pc.kind === 'hint' && pc.fix, pc && pc.kind);
     pc.fix(); check('the hint sets Δp for Re = 100', WS.flowState().case.kind === 'pchannel' && S.flow.sides[0].a > 0 && S.flow.sides[0].a === S.flow.sides[1].a);
+    // 21d. plane Couette flow: exact linear profile between still and moving walls
+    WS.preset('couette'); WS.flowAdvanceTo(1, 80); fs = WS.flowState();
+    check('moving plate case detected (exact Couette profile)', fs.case && fs.case.kind === 'couette');
+    check('Couette flow approaches the exact linear velocity profile', fs.check && fs.check.main < 0.02, fs.check && fs.check.extra);
     // 22. heat carried by the flow
     WS.preset('heatchannel'); S.N = 120; WS.apply(false); WS.flowAdvanceTo(45, 20); fs = WS.flowState();
     check('heated channel detected (exact Nusselt number)', fs.case && fs.case.kind === 'heatchannel');

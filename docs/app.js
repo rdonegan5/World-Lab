@@ -493,6 +493,11 @@ function sampleFlow(force) {
 function detectFlowCase() {
   const obst = S.shapes.filter(isObstacle), [L, R, B, T] = S.flow.sides, nu = fluidNow().nu;
   const square = Math.abs(S.W - S.H) < 1e-9 * S.W;
+  // Plane Couette flow: periodic in x, no-slip lower wall and upper wall moving in x.
+  if (!obst.length && L.t === 5 && R.t === 5 && B.t === 0 && T.t === 3 && T.a !== 0 && !buoyOn() && !S.flow.heat) {
+    return { kind: 'couette', badge: 'exact', U: T.a, name: 'Plane Couette flow (exact linear profile)',
+      formula: 'steady Navier–Stokes solution between parallel plates: u(y) = U·y/H, v = 0; viscosity sets the transient time, not the steady profile' };
+  }
   // channel driven by a pressure drop: periodic left↔right between two still walls (start-up and steady: exact)
   if (!obst.length && L.t === 5 && B.t === 0 && T.t === 0 && !buoyOn()) {
     const fl = fluidNow(), Ure = 100 * nu / S.H; // Re = U_max·H/ν = 100
@@ -595,6 +600,16 @@ function detectFlowCase() {
 function flowCheck() {
   const cs = flowCase; if (!cs || !fu || fget(0) <= 0) return null;
   const { nx, ny, dx, dy } = fA.g;
+  if (cs.kind === 'couette') {
+    let e = 0; const sim = [];
+    for (let j = 0; j < ny; j++) {
+      const y = (j + 0.5) * dy, ex = cs.U * y / S.H;
+      for (let i = 0; i <= nx; i++) e = Math.max(e, Math.abs(fu[j * (nx + 1) + i] - ex));
+      sim.push([y / S.H, fu[j * (nx + 1)] / cs.U]);
+    }
+    return { main: e / Math.abs(cs.U), label: 'max velocity error / plate speed', extra: `steady linear profile u/U = y/H; ${nx}×${ny} cells.`,
+      chart: { xlabel: 'y/H', ylabel: 'u/U', series: [{ name: 'exact', color: SERIES[1], pts: [[0, 0], [1, 1]] }, { name: 'sim', color: SERIES[0], pts: sim, dots: true }] } };
+  }
   if (cs.kind === 'pchannel') {
     const t = fget(0), H = S.H, nu = fluidNow().nu;
     const exact = y => { let u = 0; for (let n = 1; n < 400; n += 2) u += 4 * cs.G * H * H / (nu * n ** 3 * Math.PI ** 3) * Math.sin(n * Math.PI * y / H) * (1 - Math.exp(-nu * n * n * Math.PI * Math.PI * t / (H * H))); return u; };
@@ -2362,6 +2377,8 @@ const EXAMPLES = [
   { id: 'pchannel', phys: 'flow', badge: 'exact', title: 'Channel driven by a pressure drop', desc: 'Air between two plates that repeats left to right, pushed by a small pressure drop: it starts from rest and settles into the Poiseuille parabola, exact at every moment.',
     make: () => ({ W: 0.04, H: 0.01, N: 80, shapes: [], probes: [{ x: 0.02, y: 0.005 }], flow: { view: 'u', sides: [{ t: 5, a: +(FLUIDS.air.rho * 0.04 * 8 * FLUIDS.air.nu * (100 * FLUIDS.air.nu / 0.01) / 1e-4).toPrecision(3) },
       { t: 5, a: +(FLUIDS.air.rho * 0.04 * 8 * FLUIDS.air.nu * (100 * FLUIDS.air.nu / 0.01) / 1e-4).toPrecision(3) }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'couette', phys: 'flow', badge: 'exact', title: 'Moving plate (Couette flow)', desc: 'A plate slides over still air between two walls. Once settled, the exact velocity profile is a straight line.',
+    make: () => ({ W: 0.004, H: 0.001, N: 40, shapes: [], probes: [{ x: 0.002, y: 0.0005 }], flow: { view: 'u', sides: [{ t: 5, a: 0 }, { t: 5, a: 0 }, { t: 0, a: 0 }, { t: 3, a: 0.01 }] } }) },
   { id: 'taylorgreen', phys: 'flow', badge: 'exact', title: 'Taylor–Green vortices', desc: 'A box of air that repeats forever (all sides periodic), started as a grid of eddies. Viscosity decays them exactly as the Navier–Stokes solution says.',
     make: () => ({ W: 0.1, H: 0.1, N: 40, shapes: [], probes: [{ x: 0.025, y: 0.05 }], flow: { view: 'vort', init: 'tg', tgA: +(100 * FLUIDS.air.nu / 0.1).toPrecision(3), sides: [{ t: 5, a: 0 }, { t: 5, a: 0 }, { t: 5, a: 0 }, { t: 5, a: 0 }] } }) },
   { id: 'step', phys: 'flow', badge: null, title: 'Backward-facing step', desc: 'Flow over a sudden step separates and forms a recirculation bubble behind it; its length grows with Re.',
