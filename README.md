@@ -108,6 +108,13 @@ plate the local Nusselt number is within 10.6% (mean 5.7%) on 30×60, 4.7% (mean
 1.7%) on 60×120 and 5.0% (mean 2.0%) on 80×160; the rest is the finite box and the
 open top. "Hot plate in still air" shows it, with the local Nu along the plate.
 
+**Hot pipe in still air** (information, like the hot pipe in a stream): a 1 cm pipe at
+40 °C in 20 °C air, open on every side, vs the Churchill–Chu correlation (Ra_D ≈ 1.9×10³:
+Nu 2.98). Simulated 3.49 at 10 cells across the pipe, 3.38 at 20; a box twice as wide
+gives 3.60. At this low Ra much of the heat still conducts outwards, and in 2D
+conduction from a cylinder depends on how far away the surroundings are, so a 2D box
+cannot reproduce an open-air experiment closely: shown as information, ±20%.
+
 **Conjugate heat.** An obstacle can hold its temperature (as before) or *conduct*:
 heat then flows through its material (its own k and ρc) and across its surface with
 continuous temperature and heat flux, and it may release heat (W/m³). Faces between
@@ -147,7 +154,7 @@ double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
 
 `&sway=0` turns the sway off in a link.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotplate|glazing|chip|hotpipe|wing|step|blank`,
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
 `&view=mat`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
 
@@ -194,8 +201,8 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
   stays at one temperature; natural convection vs de Vahl Davis and the hot plate vs the
   similarity solution; conjugate heat (double glazing exact, the warm chip's energy balance,
-  a share link keeping a conducting body); right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (101 checks).
+  a share link keeping a conducting body; the hot pipe in still air and its plume); right-click menus,
+  dragging, undo/redo, the 3D view and its depth cues (105 checks).
 
 ## Build and check
 

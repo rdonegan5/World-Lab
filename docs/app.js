@@ -310,6 +310,8 @@ function rayleigh() { // Ra = g·β·ΔT·H³/(ν·α), ΔT = spread of the set 
 }
 const buoySpeed = () => buoyOn() ? fluidNow().alpha / S.H * Math.sqrt(Math.max(rayleigh(), 1)) : 0; // convective velocity scale α√Ra/H
 // Churchill & Bernstein (1977) correlation for the mean Nusselt number of a cylinder in cross-flow
+// natural convection from a horizontal cylinder (Churchill & Chu 1975), Ra_D up to 1e12
+const churchillChuCyl = (Ra, Pr) => (0.6 + 0.387 * Ra ** (1 / 6) / (1 + (0.559 / Pr) ** (9 / 16)) ** (8 / 27)) ** 2;
 const churchillBernstein = (Re, Pr) => 0.3 + 0.62 * Re ** 0.5 * Pr ** (1 / 3) / (1 + (0.4 / Pr) ** (2 / 3)) ** 0.25 * (1 + (Re / 282000) ** (5 / 8)) ** 0.8;
 function forcedSpeed() { return Math.max(1e-9, ...S.flow.sides.map(s => s.t === 1 || s.t === 3 ? Math.abs(s.a) : 0)); }
 function driverSpeed() { return Math.max(forcedSpeed(), buoySpeed()); }
@@ -444,7 +446,8 @@ function sampleFlow(force) {
   if (!force && fhist.t.length && t === fhist.t[fhist.t.length - 1]) return;
   fhist.t.push(t);
   S.probes.forEach((p, k) => { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; (fhist.probes[k] ||= []).push(Math.hypot(u, v)); });
-  { const fl = fluidNow(), [qw, qi, qo] = [12, 13, 14].map(fget); (fhist.carry ||= []).push(flowCase && flowCase.kind === 'balance' ? (qo - qi - qw) * fl.rho * fl.cp : NaN); }
+  { const fl = fluidNow(), [qw, qi, qo] = [12, 13, 14].map(fget); (fhist.carry ||= []).push(flowCase && flowCase.kind === 'balance' ? (qo - qi - qw) * fl.rho * fl.cp
+    : flowCase && flowCase.kind === 'cylfree' ? fget(11) / (Math.PI * fl.alpha * flowCase.dT) : NaN); }
   if (flowCase && flowCase.kind === 'cylinder') { const [, v] = velAt(Math.min(S.W * 0.999, flowCase.cx + 2 * flowCase.D), flowCase.cy); fhist.wake.push(v); } else fhist.wake.push(NaN);
   if (fhist.t.length > 6000) { const keep = (_, i) => i % 2 === 0 || i === fhist.t.length - 1; fhist.t = fhist.t.filter(keep); fhist.wake = fhist.wake.filter(keep); fhist.carry = (fhist.carry || []).filter(keep); fhist.probes = fhist.probes.map(a => a.filter(keep)); }
 }
@@ -462,6 +465,18 @@ function detectFlowCase() {
       formula: 'benchmark mean Nusselt number of the hot wall, Nu = h·H/k, and the peak velocities on the centrelines (Pr = 0.71; fine-grid solution); compare once steady' };
     const kk = Math.min(5, k);
     return { kind: 'hint', Ra, name: 'Box heated from the side', text: `Benchmark data exist for Ra = 10³, 10⁴, 10⁵ and 10⁶. Now Ra = gβΔT·H³/(να) = ${Ra.toPrecision(3)}: set the temperature difference to ${(10 ** kk * fluidNow().nu * fluidNow().alpha / (GRAV * betaOf(fluidNow(), 0.5 * (L.T + R.T)) * S.H ** 3)).toPrecision(3)} K for Ra = 10${'³⁴⁵'[kk - 3]}.`, fix: fixRa(10 ** kk) };
+  }
+  // a hot (or cold) cylinder in still air: one round obstacle holding its temperature, every side open
+  if (obst.length === 1 && S.flow.heat && !obst[0].cond && [L, R, B, T].every(s => s.t === 2)) {
+    const p = obst[0].pts, cx = p.reduce((s, q) => s + q[0], 0) / p.length, cy = p.reduce((s, q) => s + q[1], 0) / p.length;
+    const r = p.map(q => Math.hypot(q[0] - cx, q[1] - cy)), rm = r.reduce((a, b) => a + b, 0) / r.length, amb = sideTemp(L);
+    if (p.length >= 16 && r.every(x => Math.abs(x / rm - 1) < 0.03) && [R, B, T].every(s => sideTemp(s) === amb) && obst[0].T0 !== amb) {
+      const fl = fluidNow(), D = 2 * rm, dT = Math.abs(obst[0].T0 - amb), name = `${obst[0].T0 > amb ? 'Hot' : 'Cold'} pipe in still ${fl.name}`;
+      if (!S.flow.buoy) return { kind: 'hint', name, text: 'Without buoyancy the air stays still and heat only conducts away. Turn on buoyancy: a plume rises from the pipe (or sinks, if it is cold), and its heat loss compares with the Churchill–Chu correlation.', fix: () => { S.flow.buoy = true; setupFlow(false); renderAll(); saveHash(); }, fixLabel: 'Turn on buoyancy' };
+      const Ra = GRAV * betaOf(fl, flowT0()) * dT * D ** 3 / (fl.nu * fl.alpha), Pr = fl.nu / fl.alpha;
+      return { kind: 'cylfree', badge: 'ref', Ra, Pr, D, dT, cx, cy, ref: churchillChuCyl(Ra, Pr), name,
+        formula: `mean Nusselt number Nu = h·D/k vs the Churchill–Chu correlation Nu = {0.60 + 0.387·Ra^(1/6)/[1 + (0.559/Pr)^(9/16)]^(8/27)}² = ${churchillChuCyl(Ra, Pr).toFixed(2)} (experiments on long cylinders in open air, scatter ±10–20%: information, not an exact check)` };
+    }
   }
   // layered wall: still fluid and conducting slabs (full-height rectangles) between a hot and a cold side wall
   const rect = sh => { const xs = sh.pts.map(p => p[0]), ys = sh.pts.map(p => p[1]); const b = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
@@ -544,6 +559,18 @@ function flowCheck() {
       chart: { xlabel: 'position along the centreline (y/H for u, x/H from the hot wall for v)', ylabel: 'velocity / (α/H)', series: [
         { name: 'u(y) sim', color: SERIES[0], pts: up }, { name: 'u ref', color: SERIES[0], pts: [[B.yu, B.u]], dots: true },
         { name: 'v(x) sim', color: SERIES[1], pts: vp }, { name: 'v ref', color: SERIES[1], pts: [[B.xv, B.v]], dots: true }] } };
+  }
+  if (cs.kind === 'cylfree') {
+    const fl = fluidNow(), Nu = fget(11) / (Math.PI * fl.alpha * cs.dT), cells = cs.D / dx;
+    const room = Math.min(cs.cx, S.W - cs.cx, cs.cy) / cs.D, above = (S.H - cs.cy) / cs.D;
+    const ts = fhist.t, ys = fhist.carry || [];
+    const notes = [`Ra_D = gβΔT·D³/(να) = ${cs.Ra.toPrecision(3)}, Pr = ${cs.Pr.toFixed(2)}; ${Math.round(cells)} cells across the pipe${cells < 16 ? ' (the stepped outline adds surface: Nu comes out a little high)' : ''}`,
+      `open sides ${room.toFixed(1)} D to the sides and below, ${above.toFixed(1)} D above: at this low Ra much of the heat still conducts outwards, so in 2D the result depends on how far away the surroundings are (wider boxes give a few % more)`,
+      `${fmtE(fget(11) * fl.rho * fl.cp)} W per metre of pipe`,
+      fget(0) < 4 * cs.D / Math.sqrt(GRAV * betaOf(fl, flowT0()) * cs.dT * cs.D) * 10 ? 'still developing' : 'settled'];
+    return { main: Math.abs(Nu / cs.ref - 1), label: 'difference from the correlation (information)', extra: `simulated Nu = ${Nu.toFixed(2)} vs Churchill–Chu ${cs.ref.toFixed(2)}; ${notes.join('; ')}.`,
+      chart: { time: true, ylabel: 'mean Nusselt number', series: [{ name: 'Churchill–Chu', color: SERIES[1], xs: [ts[0], ts[ts.length - 1]], ys: [cs.ref, cs.ref] },
+        { name: 'sim', color: SERIES[0], xs: ts, ys: ys.map(v => v > 0 && v < 2 * cs.ref ? v : NaN) }] } };
   }
   if (cs.kind === 'layers') {
     W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n), j = Math.floor(ny / 2), dT = cs.TL - cs.TR, q = dT / cs.Rt;
@@ -1581,7 +1608,7 @@ function renderVal() {
     const val = !e ? '<span class="muted small">Press Run to compare.</span>' : !Number.isFinite(e.main) ? `<div class="small">${e.extra}</div>` :
       `<div class="big">${e.main < 1e-3 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>` +
       // open-air plate: the far field keeps drifting slowly (entrainment), so its own settling note applies instead
-      (cs.kind !== 'cylinder' && cs.kind !== 'plate' && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
+      (!['cylinder', 'plate', 'cylfree'].includes(cs.kind) && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
     b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} ${cs.Re != null ? `(Re = ${cs.Re.toPrecision(3)})` : cs.Ra || cs.GrH ? `(Ra = ${(cs.Ra ?? cs.GrH * cs.Pr).toPrecision(3)})` : ''}</div>
       <div class="small muted" style="margin:4px 0">${cs.formula}</div>${val}`;
     return;
@@ -2111,6 +2138,9 @@ const EXAMPLES = [
   { id: 'chip', phys: 'flow', badge: 'exact', title: 'Cooling a warm chip', desc: 'A 10 × 5 mm aluminium block on the floor of a duct releases 3 W per metre; a 10 cm/s air stream carries it away. Heat conducts through the block into the air: the energy balance and the block temperature.',
     make: () => ({ W: 0.1, H: 0.03, N: 80, shapes: [{ pts: [[0.02, 0], [0.03, 0], [0.03, 0.005], [0.02, 0.005]], mat: 'aluminium', T0: 20, cond: true, q: 3 / (0.01 * 0.005), edges: [E(0), E(0), E(0), E(0)] }],
       probes: [{ x: 0.025, y: 0.006 }, { x: 0.06, y: 0.004 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: 0.1, T: 20 }, { t: 2, a: 0, T: 20 }, { t: 0, a: 0, T: null }, { t: 4, a: 0 }] } }) },
+  { id: 'freepipe', phys: 'flow', badge: 'ref', title: 'Hot pipe in still air', desc: 'A 1 cm pipe at 40 °C in 20 °C air, open on every side: a warm plume rises from it. Heat loss vs the Churchill–Chu correlation (information: correlations scatter ±10–20%).',
+    make: () => { const D = 0.01, cx = 0.03, cy = 0.03, pts = Array.from({ length: 48 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 48), cy + D / 2 * Math.sin(2 * Math.PI * k / 48)]);
+      return { W: 0.06, H: 0.1, N: 60, shapes: [{ pts, mat: 'copper', T0: 40, edges: pts.map(() => E(0)) }], probes: [{ x: 0.03, y: 0.06 }], flow: { view: 'temp', heat: true, buoy: true, sides: [{ t: 2, a: 0, T: 20 }, { t: 2, a: 0, T: 20 }, { t: 2, a: 0, T: 20 }, { t: 2, a: 0, T: 20 }] } }; } },
   { id: 'hotpipe', phys: 'flow', badge: null, title: 'Cooling a hot pipe', desc: 'A pipe at 80 °C in a 20 °C air stream (Re = 100): the wake carries the heat away in pulses. Heat loss vs the Churchill–Bernstein correlation.',
     make: () => { const D = 0.01, cx = 0.05, cy = 0.0503, pts = Array.from({ length: 48 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 48), cy + D / 2 * Math.sin(2 * Math.PI * k / 48)]);
       return { W: 0.2, H: 0.1, N: 120, shapes: [{ pts, mat: 'copper', T0: 80, edges: pts.map(() => E(0)) }], probes: [{ x: 0.08, y: 0.05 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: 100 * FLUIDS.air.nu / D, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] } }; } },

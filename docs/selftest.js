@@ -188,6 +188,15 @@
     check('warm chip: the block warms above the incoming air', hot > 21 && hot < 60, hot);
     WS.saveHash(); const link5 = location.hash; WS.preset('cavity'); history.replaceState(null, '', link5); WS.loadHash(); await tick();
     check('share link keeps a conducting body and its heat source', S.shapes[0].cond === true && S.shapes[0].q > 0);
+    // 27. hot pipe in still air vs Churchill–Chu (information), coarse 40×67 grid
+    WS.preset('freepipe'); S.flow.buoy = false; WS.apply(false);
+    check('hot pipe in still air without buoyancy: hint', WS.flowState().case.kind === 'hint' && /buoyancy/.test(WS.flowState().case.text));
+    WS.preset('freepipe'); S.N = 40; WS.apply(false); fs = WS.flowState();
+    check('hot pipe in still air detected (Churchill–Chu)', fs.case.kind === 'cylfree' && fs.case.Ra > 1000 && fs.case.Ra < 3000, fs.case && `${fs.case.kind} ${fs.case.Ra}`);
+    WS.flowAdvanceTo(5, 40); fs = WS.flowState();
+    check('hot pipe: Nu within 30% of Churchill–Chu (information case)', fs.check && fs.check.main < 0.3, fs.check && fs.check.extra);
+    { const T = WS.flowField(7), nx = 40, ny = Math.round(40 * 0.1 / 0.06), i = 20, dyc = 0.1 / ny, row = y => Math.floor(y / dyc);
+      check('hot pipe: a warm plume rises (warmer above the pipe than below)', T && T[row(0.06) * nx + i] > T[row(0.012) * nx + i] + 1, T && `${T[row(0.06) * nx + i]} vs ${T[row(0.012) * nx + i]}`); }
     S.flow.buoy = false; S.flow.heat = false;
     // 23. right-click menu, drag, undo, 3D view
     WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); await tick();
