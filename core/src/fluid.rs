@@ -99,6 +99,13 @@ pub struct Flow {
     pub auto: bool,
     /// CG iterations spent on the implicit diffusion solves
     pub diff_iters: u64,
+    /// Conjugate heat: per cell, an obstacle cell's conductivity relative to the fluid's
+    /// (k/k_f; NaN = the cell holds its temperature, the default), its heat capacity per
+    /// volume relative to the fluid's (ρc/(ρc)_f) and its heat source q'''/(ρc)_f (K/s).
+    /// Empty = every obstacle cell holds its temperature. See `set_conduction`.
+    pub kr: Vec<f64>,
+    pub cr: Vec<f64>,
+    pub src: Vec<f64>,
     uop: Option<DiffOp>,
     vop: Option<DiffOp>,
     top: Option<DiffOp>,
@@ -132,12 +139,14 @@ fn face(qm: f64, q0: f64, q1: f64, q2: f64, w: f64) -> f64 {
 }
 
 
-/// The diffusion operator on a set of unknowns (active velocity faces, or fluid cells):
-/// ∇²q at unknown r = −(K q)[r] + b[r], with K symmetric positive (semi)definite and b
-/// holding the boundary values (fixed faces, moving walls, wall and body temperatures).
+/// The diffusion operator on a set of unknowns (active velocity faces, or fluid and
+/// conducting cells): ∇·(κ∇q) at unknown r = (−(K q)[r] + b[r]) / m[r], with K symmetric
+/// positive (semi)definite, b holding the boundary values (fixed faces, moving walls,
+/// wall and body temperatures) and m the relative heat capacity (1 for the fluid).
 struct DiffOp {
     k: Csr,
     b: Vec<f64>,
+    m: Vec<f64>,
     /// array index of each unknown
     idx: Vec<usize>,
 }
@@ -149,7 +158,7 @@ impl DiffOp {
         let mut y = vec![0.0; x.len()];
         self.k.mul(&x, &mut y);
         for (r, &k) in self.idx.iter().enumerate() {
-            out[k] += c * (self.b[r] - y[r]);
+            out[k] += c * (self.b[r] - y[r]) / self.m[r];
         }
     }
     /// Replace q by the solution of q_new − s ∇²q_new = q (s = θ·dt·diffusivity).
@@ -157,17 +166,17 @@ impl DiffOp {
         if s <= 0.0 || self.idx.is_empty() {
             return 0;
         }
-        // Jacobi-preconditioned CG on (I + s K) x = q + s b, matrix-free (no copy of K)
+        // Jacobi-preconditioned CG on (M + s K) x = M q + s b, matrix-free (no copy of K)
         let n = self.idx.len();
-        let k = &self.k;
-        let dinv: Vec<f64> = (0..n).map(|i| 1.0 / (1.0 + s * k.val[k.diag[i]])).collect();
+        let (k, m) = (&self.k, &self.m);
+        let dinv: Vec<f64> = (0..n).map(|i| 1.0 / (m[i] + s * k.val[k.diag[i]])).collect();
         let amul = |x: &[f64], y: &mut [f64]| {
             k.mul(x, y);
             for i in 0..n {
-                y[i] = x[i] + s * y[i];
+                y[i] = m[i] * x[i] + s * y[i];
             }
         };
-        let rhs: Vec<f64> = self.idx.iter().enumerate().map(|(r, &c)| q[c] + s * self.b[r]).collect();
+        let rhs: Vec<f64> = self.idx.iter().enumerate().map(|(r, &c)| m[r] * q[c] + s * self.b[r]).collect();
         let mut x: Vec<f64> = self.idx.iter().map(|&c| q[c]).collect();
         let bn = rhs.iter().map(|v| v * v).sum::<f64>().sqrt();
         let mut r = vec![0.0; n];
@@ -175,9 +184,13 @@ impl DiffOp {
         for i in 0..n {
             r[i] = rhs[i] - r[i];
         }
-        let tol = 1e-9 * bn;
+        // relative to the right-hand side, and also to this step's own change (the initial
+        // residual): a temperature of 20 °C changing by 1e-6 K needs the second, or solver
+        // noise swamps the slow approach to a steady state (and the heat balance there)
+        let r0 = r.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let tol = (1e-9 * bn).min((1e-8 * r0).max(1e-14 * bn));
         let mut it = 0;
-        if r.iter().map(|v| v * v).sum::<f64>().sqrt() > tol {
+        if r0 > tol {
             let mut z: Vec<f64> = (0..n).map(|i| r[i] * dinv[i]).collect();
             let mut p = z.clone();
             let mut ap = vec![0.0; n];
@@ -245,6 +258,9 @@ impl Flow {
             implicit: false,
             auto: false,
             diff_iters: 0,
+            kr: vec![],
+            cr: vec![],
+            src: vec![],
             uop: None,
             vop: None,
             top: None,
@@ -275,6 +291,11 @@ impl Flow {
     pub fn configure(&mut self, solid: Vec<bool>, side: [Side; 4], nu: f64, keep: bool) {
         let (nx, ny) = (self.nx, self.ny);
         assert_eq!(solid.len(), nx * ny);
+        if solid != self.solid {
+            // conduction is set per obstacle cell: a new mask needs `set_conduction` again
+            (self.kr, self.cr, self.src) = (vec![], vec![], vec![]);
+            self.top = None;
+        }
         let mut uk = vec![ACTIVE; (nx + 1) * ny];
         let mut ufix = vec![0.0; (nx + 1) * ny];
         for j in 0..ny {
@@ -773,19 +794,58 @@ impl Flow {
             .collect()
     }
 
+    /// Conjugate heat: let obstacle cells conduct instead of holding their temperature.
+    /// Per cell: `k_ratio` = k/k_fluid (NaN, or a fluid cell: ignored), `c_ratio` =
+    /// ρc/(ρc)_fluid, `source` = q'''/(ρc)_fluid in K/s (heat generated in the cell).
+    /// Faces between two conducting cells (or a conducting cell and the fluid) use the
+    /// harmonic mean of the two conductivities, so the heat flux is continuous and a layered
+    /// wall is exact. Empty slices: every obstacle cell holds its temperature again.
+    pub fn set_conduction(&mut self, k_ratio: &[f64], c_ratio: &[f64], source: &[f64]) {
+        let n = self.nx * self.ny;
+        if k_ratio.len() != n || !k_ratio.iter().zip(&self.solid).any(|(k, s)| *s && k.is_finite() && *k > 0.0) {
+            (self.kr, self.cr, self.src) = (vec![], vec![], vec![]);
+        } else {
+            let fin = |x: f64, d: f64| if x.is_finite() && x > 0.0 { x } else { d };
+            self.kr = (0..n).map(|c| if self.solid[c] { if k_ratio[c] > 0.0 { k_ratio[c] } else { f64::NAN } } else { 1.0 }).collect();
+            self.cr = (0..n).map(|c| if self.solid[c] && self.kr[c].is_finite() { fin(c_ratio.get(c).copied().unwrap_or(1.0), 1.0) } else { 1.0 }).collect();
+            self.src = (0..n).map(|c| if self.solid[c] && self.kr[c].is_finite() { source.get(c).copied().filter(|x| x.is_finite()).unwrap_or(0.0) } else { 0.0 }).collect();
+        }
+        self.top = None;
+    }
+
+    /// The temperature conductivity ratio of a cell: 1 in the fluid, k/k_f in a conducting
+    /// obstacle cell, None in a cell that holds its temperature.
+    #[inline]
+    fn tk(&self, c: usize) -> Option<f64> {
+        if !self.solid[c] {
+            Some(1.0)
+        } else if self.kr.len() == self.solid.len() && self.kr[c].is_finite() {
+            Some(self.kr[c])
+        } else {
+            None
+        }
+    }
+
+    /// Largest k/(ρc) ratio of the conducting cells (1 without any).
+    fn diff_ratio(&self) -> f64 {
+        self.kr.iter().zip(&self.cr).filter(|(k, _)| k.is_finite()).fold(1.0f64, |m, (k, c)| m.max(k / c))
+    }
+
     /// Turn the temperature transport on or off. `side_t`: see the field; `body`: one
     /// value per cell, the fixed temperature of obstacle cells; `t_init`: the starting
     /// fluid temperature (used unless `keep` and the field already exists).
     pub fn set_heat(&mut self, on: bool, alpha: f64, side_t: [f64; 4], body: &[f64], t_init: f64, keep: bool) {
         let n = self.nx * self.ny;
-        if !keep || !self.heat || self.temp.len() != n {
+        let kept = keep && self.heat && self.temp.len() == n;
+        if !kept {
             self.temp = vec![t_init; n];
         }
         self.heat = on;
         self.alpha = alpha.max(0.0);
         self.side_t = side_t;
         for c in 0..n {
-            if self.solid[c] {
+            // a conducting obstacle keeps its evolving temperature on a live edit
+            if self.solid[c] && !(kept && self.tk(c).is_some()) {
                 self.temp[c] = body[c];
             }
         }
@@ -795,8 +855,9 @@ impl Flow {
 
     /// Visit every face that carries heat with (low cell, high cell, flux × face length,
     /// kind). Flux is advective + diffusive, positive towards +x / +y, in K·m²/s per metre
-    /// of depth. Kinds: 0 between fluid cells, 1 body surface, 2 wall at a fixed
-    /// temperature, 3 inflow side, 4 outflow side. Also passes the volume flux × length.
+    /// of depth. Kinds: 0 between fluid cells, 1 surface of an obstacle that holds its
+    /// temperature, 2 wall at a fixed temperature, 3 inflow side, 4 outflow side, 5 inside
+    /// or at the surface of a conducting obstacle. Also passes the volume flux × length.
     fn tfaces(&self, u: &[f64], v: &[f64], tt: &[f64], a: f64, mut f: impl FnMut(Option<usize>, Option<usize>, f64, f64, u8)) {
         let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
         let fluid = |c: usize| !self.solid[c];
@@ -828,15 +889,28 @@ impl Flow {
             let r = match (lo, hi) {
                 (Some(l), Some(r)) => match (fluid(l), fluid(r)) {
                     (true, true) => Some((w * face(q[0], q[1], q[2], q[3], w) - a * (tt[r] - tt[l]) / h, 0)),
-                    (false, false) => None,
-                    _ => Some((-a * (tt[r] - tt[l]) / (0.5 * h), 1)),
+                    _ => match (self.tk(l), self.tk(r)) {
+                        (None, None) => None,
+                        (Some(k), None) | (None, Some(k)) => Some((-a * k * (tt[r] - tt[l]) / (0.5 * h), 1)),
+                        (Some(kl), Some(kr)) => Some((-a * (2.0 * kl * kr / (kl + kr)) * (tt[r] - tt[l]) / h, 5)),
+                    },
                 },
                 (None, Some(r)) if fluid(r) => bflux(s_lo, tt[r], w, h, true),
                 (Some(l), None) if fluid(l) => bflux(s_hi, tt[l], w, h, false),
+                // a conducting obstacle cell against a side: conduction to a fixed temperature
+                (None, Some(c)) | (Some(c), None) => {
+                    let (s, sign) = if lo.is_none() { (s_lo, 1.0) } else { (s_hi, -1.0) };
+                    let tb = self.side_t[s];
+                    let fixed = tb.is_finite() && matches!(self.side[s], Side::Inflow(_) | Side::Wall | Side::Moving(_));
+                    match self.tk(c) {
+                        Some(k) if fixed => Some((-a * k * sign * (tt[c] - tb) / (0.5 * h), 2)),
+                        _ => None,
+                    }
+                }
                 _ => None,
             };
             if let Some((fl, kind)) = r {
-                let vol = if kind == 1 || kind == 2 { 0.0 } else { w * len };
+                let vol = if kind == 0 || kind == 3 || kind == 4 { w * len } else { 0.0 };
                 f(lo, hi, fl * len, vol, kind);
             }
         };
@@ -866,31 +940,40 @@ impl Flow {
     /// term is zero for a divergence-free u; it keeps a uniform T exactly uniform when
     /// the velocity is not (the first step from rest with an inflow).
     /// `a`: the diffusivity treated explicitly (0 when diffusion is implicit).
+    /// In a conducting obstacle cell: dT/dt = (∇·(κ∇T)·α + source) / (ρc ratio).
     fn tflux(&self, u: &[f64], v: &[f64], tt: &[f64], a: f64, out: &mut [f64]) {
         out.iter_mut().for_each(|x| *x = 0.0);
         let area = self.dx * self.dy;
-        let solid = &self.solid;
+        let act = |c: usize| self.tk(c).is_some();
         self.tfaces(u, v, tt, a, |lo, hi, fl, vol, _| {
-            if let Some(l) = lo.filter(|&l| !solid[l]) {
+            if let Some(l) = lo.filter(|&l| act(l)) {
                 out[l] -= (fl - vol * tt[l]) / area;
             }
-            if let Some(r) = hi.filter(|&r| !solid[r]) {
+            if let Some(r) = hi.filter(|&r| act(r)) {
                 out[r] += (fl - vol * tt[r]) / area;
             }
         });
+        if !self.kr.is_empty() {
+            for c in 0..out.len() {
+                if self.solid[c] && self.kr[c].is_finite() {
+                    out[c] = (out[c] + self.src[c]) / self.cr[c];
+                }
+            }
+        }
     }
 
-    /// Heat flows of the current state, per metre of depth, in K·m²/s (× ρ c_p for W/m):
-    /// [into the fluid from bodies, into the fluid from walls, carried in through inflow
-    /// sides, carried out through outflow sides]. Steady state: [0] + [1] + [2] = [3].
+    /// Heat flows of the current state, per metre of depth, in K·m²/s (× ρ c_p of the fluid
+    /// for W/m): [from bodies: out of obstacles that hold their temperature plus the heat
+    /// generated in conducting ones, in from walls, carried in through inflow sides,
+    /// carried out through outflow sides]. Steady state: [0] + [1] + [2] = [3].
     pub fn heat_flows(&self) -> [f64; 4] {
         let mut q = [0.0; 4];
         if !self.heat {
             return q;
         }
-        let solid = &self.solid;
+        q[0] = self.src.iter().sum::<f64>() * self.dx * self.dy;
         self.tfaces(&self.u, &self.v, &self.temp, self.alpha, |_, hi, fl, _, kind| {
-            let into = if hi.is_some_and(|r| !solid[r]) { fl } else { -fl };
+            let into = if hi.is_some_and(|r| self.tk(r).is_some()) { fl } else { -fl };
             match kind {
                 1 => q[0] += into,
                 2 => q[1] += into,
@@ -952,7 +1035,10 @@ impl Flow {
         let ic = um / self.dx + um / self.dy; // 1/dt from advection, per unit Courant number
         // explicit diffusion of momentum, and of heat (half-cell distances at fixed-T
         // walls make its largest eigenvalue up to 1.5× the interior one)
-        let d = if self.heat { self.nu.max(1.5 * self.alpha) } else { self.nu };
+        // (conducting obstacles: up to 2·k/(ρc) relative to the fluid; the implicit cap below
+        // follows the fluid's own diffusion)
+        let kd = if implicit || self.kr.is_empty() { 1.5 } else { 1.5f64.max(2.0 * self.diff_ratio()) };
+        let d = if self.heat { self.nu.max(self.alpha * kd) } else { self.nu };
         let mut iv = d * (1.0 / (self.dx * self.dx) + 1.0 / (self.dy * self.dy)) / 0.4;
         let mut inv = ic / self.cfl;
         if implicit {
@@ -1033,18 +1119,20 @@ impl Flow {
             rows.push(e);
             b.push(bb);
         }
-        DiffOp { k: Csr::from_rows(rows), b, idx }
+        let m = vec![1.0; idx.len()];
+        DiffOp { k: Csr::from_rows(rows), b, m, idx }
     }
 
-    /// ∇²T on the fluid cells with the boundary rules of `tfaces`: obstacles and walls at a
-    /// fixed temperature half a cell away, inflow at its temperature, the rest insulated.
+    /// ∇·(κ∇T) on the fluid and conducting cells with the boundary rules of `tfaces`:
+    /// obstacles and walls at a fixed temperature half a cell away, inflow at its
+    /// temperature, the rest insulated; harmonic-mean conductivity between cells.
     fn build_t_op(&self) -> DiffOp {
         let (nx, ny) = (self.nx, self.ny);
         let (ax, ay) = (1.0 / (self.dx * self.dx), 1.0 / (self.dy * self.dy));
         let mut row = vec![usize::MAX; nx * ny];
         let mut idx = vec![];
         for c in 0..nx * ny {
-            if !self.solid[c] {
+            if self.tk(c).is_some() {
                 row[c] = idx.len();
                 idx.push(c);
             }
@@ -1053,17 +1141,23 @@ impl Flow {
         for (r, &c) in idx.iter().enumerate() {
             let (i, j) = ((c % nx) as isize, (c / nx) as isize);
             let (mut e, mut d, mut bb) = (vec![], 0.0, 0.0);
+            let kc = self.tk(c).unwrap_or(1.0);
             for (di, dj) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
-                let w = if di != 0 { ax } else { ay };
+                let w0 = if di != 0 { ax } else { ay };
+                let w = w0 * kc;
                 let (a, cc) = (i + di, j + dj);
                 if a >= 0 && cc >= 0 && (a as usize) < nx && (cc as usize) < ny {
                     let m = cc as usize * nx + a as usize;
-                    if self.solid[m] {
-                        d += 2.0 * w;
-                        bb += 2.0 * w * self.temp[m];
-                    } else {
-                        d += w;
-                        e.push((row[m], -w));
+                    match self.tk(m) {
+                        None => {
+                            d += 2.0 * w;
+                            bb += 2.0 * w * self.temp[m];
+                        }
+                        Some(km) => {
+                            let g = w0 * 2.0 * kc * km / (kc + km);
+                            d += g;
+                            e.push((row[m], -g));
+                        }
                     }
                 } else {
                     let s = if di < 0 { XM } else if di > 0 { XP } else if dj < 0 { YM } else { YP };
@@ -1079,15 +1173,22 @@ impl Flow {
             rows.push(e);
             b.push(bb);
         }
-        DiffOp { k: Csr::from_rows(rows), b, idx }
+        let m = idx.iter().map(|&c| if self.solid[c] { self.cr[c] } else { 1.0 }).collect();
+        DiffOp { k: Csr::from_rows(rows), b, m, idx }
     }
 
     /// Heun step with implicit diffusion (A = advection + buoyancy, D = diffusion):
     ///   (I − Δt D) q₁ = q₀ + Δt A(q₀)                                  then project
     ///   (I − ½Δt D) q₂ = q₀ + ½Δt (A(q₀) + A(q₁)) + ½Δt D q₀            then project
-    /// for u, v (with −Δt∇p of the current pressure, incremental correction) and T. At a
-    /// steady state the second stage is exactly A + D = 0: the same discrete steady
-    /// solution as the explicit scheme, reached with steps set by the flow speed only.
+    /// for u, v (with −Δt∇p of the current pressure, incremental correction). Temperature
+    /// uses the L-stable IMEX scheme ARS(2,2,2) (Ascher, Ruuth & Spiteri 1997), γ = 1 − 1/√2,
+    /// δ = 1 − 1/(2γ):
+    ///   (I − γΔt D) Q₁ = T₀ + γΔt A(T₀)
+    ///   (I − γΔt D) T₂ = T₀ + Δt (δ A(T₀) + (1 − δ) A(Q₁)) + (1 − γ)Δt D Q₁
+    /// with A(Q₁) advected by the velocity at t + γΔt: stiff modes (a well-conducting solid
+    /// with a small heat capacity) are damped instead of ringing as under Crank–Nicolson.
+    /// At a steady state both are exactly A + D = 0: the same discrete steady solution as
+    /// the explicit scheme, reached with steps set by the flow speed only.
     fn step_implicit(&mut self, dt: f64) {
         if self.heat && self.top.is_none() {
             self.top = Some(self.build_t_op());
@@ -1107,11 +1208,14 @@ impl Flow {
         it += self.vop.as_ref().map_or(0, |o| o.solve(&mut v1, dt * nu));
         self.project(&mut u1, &mut v1, dt, true);
         let mut ft0 = vec![0.0; t0.len()];
-        let mut t1 = vec![];
+        let (g, de) = (1.0 - std::f64::consts::FRAC_1_SQRT_2, 1.0 - 0.5 / (1.0 - std::f64::consts::FRAC_1_SQRT_2));
+        let (mut q1, mut t1) = (vec![], vec![]);
         if self.heat {
             self.tflux(&u0, &v0, &t0, 0.0, &mut ft0);
-            t1 = t0.iter().zip(&ft0).map(|(a, f)| a + dt * f).collect();
-            it += self.top.as_ref().map_or(0, |o| o.solve(&mut t1, dt * al));
+            q1 = t0.iter().zip(&ft0).map(|(a, f)| a + g * dt * f).collect();
+            it += self.top.as_ref().map_or(0, |o| o.solve(&mut q1, g * dt * al));
+            // the temperature at t + Δt for the buoyancy of the velocity's second stage
+            t1 = t0.iter().zip(&q1).map(|(a, q)| a + (q - a) / g).collect();
         }
         // stage 2
         let (mut fu1, mut fv1) = (vec![0.0; u0.len()], vec![0.0; v0.len()]);
@@ -1132,11 +1236,13 @@ impl Flow {
         self.project(&mut u2, &mut v2, dt, true);
         if self.heat {
             let mut ft1 = vec![0.0; t0.len()];
-            self.tflux(&u1, &v1, &t1, 0.0, &mut ft1);
-            let mut t2: Vec<f64> = (0..t0.len()).map(|k| t0[k] + 0.5 * dt * (ft0[k] + ft1[k])).collect();
+            let ug: Vec<f64> = u0.iter().zip(&u1).map(|(a, b)| (1.0 - g) * a + g * b).collect();
+            let vg: Vec<f64> = v0.iter().zip(&v1).map(|(a, b)| (1.0 - g) * a + g * b).collect();
+            self.tflux(&ug, &vg, &q1, 0.0, &mut ft1);
+            let mut t2: Vec<f64> = (0..t0.len()).map(|k| t0[k] + dt * (de * ft0[k] + (1.0 - de) * ft1[k])).collect();
             if let Some(o) = &self.top {
-                o.add_lap(&t0, 0.5 * dt * al, &mut t2);
-                it += o.solve(&mut t2, 0.5 * dt * al);
+                o.add_lap(&q1, (1.0 - g) * dt * al, &mut t2);
+                it += o.solve(&mut t2, g * dt * al);
             }
             self.tresid = t2.iter().zip(&t0).fold(0.0f64, |m, (a, b)| m.max((a - b).abs())) / dt;
             self.temp = t2;
@@ -1435,6 +1541,10 @@ mod tests {
                 solid[j * nx + i] = true;
             }
         }
+        // a small block on the bottom wall (conducting below)
+        for c in [11, 12, nx + 11] {
+            solid[c] = true;
+        }
         f.configure(solid, [Side::Inflow(0.3), Side::Outflow, Side::Moving(0.2), Side::Slip], 1.0, false);
         for k in 0..f.u.len() {
             if f.uk[k] == ACTIVE {
@@ -1480,5 +1590,23 @@ mod tests {
         op.add_lap(&tt, 1.0, &mut lt);
         let et = (0..tt.len()).fold(0.0f64, |m, k| m.max((ft[k] - lt[k]).abs()));
         assert!(et < 1e-9, "T {et}");
+        // conjugate: obstacle cells conduct (k ratios 0.3 … 30, ρc ratio 2), except one that
+        // holds its temperature; the block on the bottom wall conducts to it
+        let n = nx * ny;
+        let kr: Vec<f64> = (0..n).map(|c| if c == 4 * nx + 6 { f64::NAN } else { 0.3 + 30.0 * rnd(c + 9000) }).collect();
+        f.set_conduction(&kr, &vec![2.0; n], &vec![0.0; n]);
+        for c in 0..n {
+            if f.tk(c).is_some() {
+                f.temp[c] = 20.0 + 5.0 * rnd(c + 7000);
+            }
+        }
+        let tt = f.temp.clone();
+        f.tflux(&zu, &zv, &tt, 1.0, &mut ft);
+        let op = f.build_t_op();
+        let mut lt = vec![0.0; tt.len()];
+        op.add_lap(&tt, 1.0, &mut lt);
+        let et = (0..tt.len()).fold(0.0f64, |m, k| m.max((ft[k] - lt[k]).abs()));
+        assert!(et < 1e-9 * ft.iter().fold(1.0f64, |m, x| m.max(x.abs())), "conjugate T {et}");
+        assert!(ft[11] != 0.0 && ft[4 * nx + 6] == 0.0);
     }
 }

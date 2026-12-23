@@ -108,6 +108,27 @@ plate the local Nusselt number is within 10.6% (mean 5.7%) on 30×60, 4.7% (mean
 1.7%) on 60×120 and 5.0% (mean 2.0%) on 80×160; the rest is the finite box and the
 open top. "Hot plate in still air" shows it, with the local Nu along the plate.
 
+**Conjugate heat.** An obstacle can hold its temperature (as before) or *conduct*:
+heat then flows through its material (its own k and ρc) and across its surface with
+continuous temperature and heat flux, and it may release heat (W/m³). Faces between
+two cells use the harmonic mean of their conductivities, so layers in series are
+exact. Validated: a layered wall (fluid | slab | fluid between a hot and a cold wall,
+k ratios 0.1 to 500) matches the exact piecewise-linear profile to 1e-13 of ΔT, and a
+heat-releasing block in a channel flow closes its energy balance (released = carried
+out − carried in) to 5e-7. On the page: **Double glazing** (exact, two glass panes and
+an air gap: U = 2.16 W/m²K) and **Cooling a warm chip** (energy balance). "Fast
+warm-up" (on by default) gives the solids the fluid's heat capacity: the steady state
+is the same, reached in fluid time instead of the solid's (aluminium stores 2000× more
+heat per volume than air).
+
+Implicit temperature steps use the L-stable IMEX scheme ARS(2,2,2) (Ascher, Ruuth &
+Spiteri 1997) instead of Crank–Nicolson: a well-conducting solid with a small heat
+capacity is very stiff, and Crank–Nicolson let it ring (alternating ±1e-4 K for
+hundreds of steps); ARS damps it and keeps the exact discrete steady state. The
+diffusion solves now also converge relative to each step's own change, not only to
+the temperature level (20 °C changing by 1e-6 K was lost in solver noise): the
+heated box (48², Ra = 10⁴, implicit) reaches the same Nu in 891 steps instead of 1807.
+
 Working with shapes: left-drag moves a shape, the arrow keys nudge it (Shift for
 fine steps), Ctrl+D duplicates, Delete removes, Ctrl+Z / Ctrl+Shift+Z undo and redo.
 Hovering highlights what a click would hit; a right-click opens a menu for that
@@ -126,7 +147,7 @@ double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
 
 `&sway=0` turns the sway off in a link.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotplate|hotpipe|wing|step|blank`,
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotplate|glazing|chip|hotpipe|wing|step|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
 `&view=mat`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
 
@@ -146,18 +167,19 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 22 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 24 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
   temperature preserved, heat balance round a hot body, de Vahl Davis heated box at
   Ra = 10⁴ on two grids, hot vertical plate in open air vs the similarity solution on two grids; implicit diffusion reaching the same steady states (heated box,
-  Poiseuille, heated channel, Ghia cavity) and its operators matching the explicit ones).
+  Poiseuille, heated channel, Ghia cavity) and its operators matching the explicit ones, also with
+  conducting obstacles; conjugate heat: exact layered wall, energy balance of a heated block in a stream).
   `cargo test --release --test fluid -- --ignored` adds the
   slower Ra = 10⁵ check.
-- `node --test tests/wasm.test.mjs`: 10 tests of the WASM build (air flow: mass
+- `node --test tests/wasm.test.mjs`: 11 tests of the WASM build (air flow: mass
   balance and divergence round an obstacle, heat from a hot body, heated box at
-  Ra = 10³, reference helpers; solid API: exact
+  Ra = 10³, reference helpers, exact layered wall through the conduction API; solid API: exact
   tension, cantilever vs beam theory; validation cases
   match native, analytic helpers, exact steady linear profile, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
@@ -171,8 +193,9 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   balance, divergence, the cavity and channel checks and a flow share link, then
   heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
   stays at one temperature; natural convection vs de Vahl Davis and the hot plate vs the
-  similarity solution; right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (93 checks).
+  similarity solution; conjugate heat (double glazing exact, the warm chip's energy balance,
+  a share link keeping a conducting body); right-click menus,
+  dragging, undo/redo, the 3D view and its depth cues (101 checks).
 
 ## Build and check
 

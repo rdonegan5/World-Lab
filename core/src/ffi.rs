@@ -286,6 +286,22 @@ pub unsafe extern "C" fn ws_flow_heat(h: *mut Flow, on: u32, alpha: f64, st: *co
     f.set_heat(on != 0, alpha, [s[0], s[1], s[2], s[3]], sl(body, n), t_init, keep != 0);
 }
 
+/// Conjugate heat: per cell, an obstacle's conductivity / the fluid's (NaN = holds its
+/// temperature), its ρc / the fluid's, and its heat source q'''/(ρc)_fluid (K/s).
+/// Call after `ws_flow_heat`; null `kr` = every obstacle holds its temperature.
+///
+/// # Safety
+/// Pointers must be null or hold nx·ny values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_conduction(h: *mut Flow, kr: *const f64, cr: *const f64, src: *const f64) {
+    let f = &mut *h;
+    if kr.is_null() || cr.is_null() || src.is_null() {
+        return f.set_conduction(&[], &[], &[]);
+    }
+    let n = f.nx * f.ny;
+    f.set_conduction(sl(kr, n), sl(cr, n), sl(src, n));
+}
+
 /// Buoyancy: gravity (m/s², along −y), thermal expansion β (1/K), reference temperature.
 ///
 /// # Safety

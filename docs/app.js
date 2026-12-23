@@ -296,9 +296,11 @@ function flowT0() {
   const ts = setTemps(); return ts.length ? 0.5 * (Math.max(...ts) + Math.min(...ts)) : 20;
 }
 // spread of the set temperatures (sides and obstacles): the scale for "how fast is T still changing"
+// (also the spread actually present: heat sources warm bodies above every set temperature)
+let tObs = 0;
 function tempSpan() {
   const ts = [flowT0(), ...setTemps()];
-  return Math.max(Math.max(...ts) - Math.min(...ts), 1e-9);
+  return Math.max(Math.max(...ts) - Math.min(...ts), tObs, 1e-9);
 }
 // natural convection (Boussinesq): warm fluid gets an upward force g·β·(T − Tref) per unit mass
 const buoyOn = () => !!(S.flow.heat && S.flow.buoy);
@@ -322,7 +324,10 @@ function setupFlow(keep) {
   const st = Float64Array.from(S.flow.sides.map(s => s.t)), sa = Float64Array.from(S.flow.sides.map(s => s.a));
   withBufs([solid, st, sa], (ps, pt, pa) => W.ws_flow_setup(flow, ps, pt, pa, fluidNow().nu, keep && same ? 1 : 0));
   fA = A; fA.solid = solid; flowDirty = false;
-  // heat carried by the flow: obstacles hold their shape's temperature
+  // conjugate heat: obstacles marked "conducts" carry heat through their material (before the heat setup, which
+  // keeps a conducting body's evolving temperature on a live edit)
+  setConduction(A, solid);
+  // heat carried by the flow: obstacles hold their shape's temperature (conducting ones start at it)
   const body = new Float64Array(A.n);
   for (let c = 0; c < A.n; c++) if (solid[c]) body[c] = S.shapes[A.owner[c]].T0;
   withBufs([Float64Array.from(S.flow.sides.map(sideTemp)), body], (pt, pb) => W.ws_flow_heat(flow, S.flow.heat ? 1 : 0, fluidNow().alpha, pt, pb, flowT0(), keep && same ? 1 : 0));
@@ -330,6 +335,21 @@ function setupFlow(keep) {
   flowCase = detectFlowCase();
   if (!(keep && same)) { fhist = { t: [], probes: S.probes.map(() => []), wake: [] }; initTracers(); flowFF = false; }
   readFlow(); sampleFlow(true);
+}
+// per cell: k/k_fluid, ρc/(ρc)_fluid and the heat source q'''/(ρc)_fluid. "Fast warm-up" sets the solids' heat
+// capacity to the fluid's: the same steady state, reached in fluid time instead of the (often 1000× slower) solid's.
+const conducting = sh => isObstacle(sh) && sh.cond;
+const shapeArea = sh => Math.abs(sh.pts.reduce((a, p, k) => { const q = sh.pts[(k + 1) % sh.pts.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+function setConduction(A, solid) {
+  const fl = fluidNow(), on = S.flow.heat && S.shapes.some(conducting);
+  if (!on) { W.ws_flow_conduction(flow, 0, 0, 0); return; }
+  const kr = new Float64Array(A.n).fill(NaN), cr = new Float64Array(A.n).fill(1), src = new Float64Array(A.n), rcf = fl.rho * fl.cp;
+  for (let c = 0; c < A.n; c++) {
+    if (!solid[c]) continue;
+    const sh = S.shapes[A.owner[c]], m = MAT[sh.mat]; if (!sh.cond) continue;
+    kr[c] = m.k / fl.k; cr[c] = S.flow.fast !== false ? 1 : m.rho * m.c / rcf; src[c] = (sh.q || 0) / rcf;
+  }
+  withBufs([kr, cr, src], (pk, pc, ps) => W.ws_flow_conduction(flow, pk, pc, ps));
 }
 function flowBufs(A) {
   const nu = (A.g.nx + 1) * A.g.ny, nv = A.g.nx * (A.g.ny + 1);
@@ -345,6 +365,9 @@ function readFlow() {
   if (code === 2) { const rho = fluidNow().rho; for (let c = 0; c < ffield.length; c++) ffield[c] *= rho; }
   W.ws_flow_field(flow, 5, FB.pu); fu = Float64Array.from(f64(FB.pu, FB.nu));
   W.ws_flow_field(flow, 6, FB.pv); fv = Float64Array.from(f64(FB.pv, FB.nv));
+  tObs = 0;
+  if (S.flow.heat) { let T = ffield; if (code !== 7) { W.ws_flow_field(flow, 7, FB.pc); T = f64(FB.pc, fA.n); }
+    let lo = Infinity, hi = -Infinity; for (let c = 0; c < fA.n; c++) if (Number.isFinite(T[c])) { lo = Math.min(lo, T[c]); hi = Math.max(hi, T[c]); } if (hi > lo) tObs = hi - lo; }
   flowRange();
 }
 function percentileAbs(a, q) {
@@ -421,8 +444,9 @@ function sampleFlow(force) {
   if (!force && fhist.t.length && t === fhist.t[fhist.t.length - 1]) return;
   fhist.t.push(t);
   S.probes.forEach((p, k) => { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; (fhist.probes[k] ||= []).push(Math.hypot(u, v)); });
+  { const fl = fluidNow(), [qw, qi, qo] = [12, 13, 14].map(fget); (fhist.carry ||= []).push(flowCase && flowCase.kind === 'balance' ? (qo - qi - qw) * fl.rho * fl.cp : NaN); }
   if (flowCase && flowCase.kind === 'cylinder') { const [, v] = velAt(Math.min(S.W * 0.999, flowCase.cx + 2 * flowCase.D), flowCase.cy); fhist.wake.push(v); } else fhist.wake.push(NaN);
-  if (fhist.t.length > 6000) { const keep = (_, i) => i % 2 === 0 || i === fhist.t.length - 1; fhist.t = fhist.t.filter(keep); fhist.wake = fhist.wake.filter(keep); fhist.probes = fhist.probes.map(a => a.filter(keep)); }
+  if (fhist.t.length > 6000) { const keep = (_, i) => i % 2 === 0 || i === fhist.t.length - 1; fhist.t = fhist.t.filter(keep); fhist.wake = fhist.wake.filter(keep); fhist.carry = (fhist.carry || []).filter(keep); fhist.probes = fhist.probes.map(a => a.filter(keep)); }
 }
 function detectFlowCase() {
   const obst = S.shapes.filter(isObstacle), [L, R, B, T] = S.flow.sides, nu = fluidNow().nu;
@@ -438,6 +462,22 @@ function detectFlowCase() {
       formula: 'benchmark mean Nusselt number of the hot wall, Nu = h·H/k, and the peak velocities on the centrelines (Pr = 0.71; fine-grid solution); compare once steady' };
     const kk = Math.min(5, k);
     return { kind: 'hint', Ra, name: 'Box heated from the side', text: `Benchmark data exist for Ra = 10³, 10⁴, 10⁵ and 10⁶. Now Ra = gβΔT·H³/(να) = ${Ra.toPrecision(3)}: set the temperature difference to ${(10 ** kk * fluidNow().nu * fluidNow().alpha / (GRAV * betaOf(fluidNow(), 0.5 * (L.T + R.T)) * S.H ** 3)).toPrecision(3)} K for Ra = 10${'³⁴⁵'[kk - 3]}.`, fix: fixRa(10 ** kk) };
+  }
+  // layered wall: still fluid and conducting slabs (full-height rectangles) between a hot and a cold side wall
+  const rect = sh => { const xs = sh.pts.map(p => p[0]), ys = sh.pts.map(p => p[1]); const b = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    return sh.pts.length === 4 && sh.pts.every(([x, y]) => (Math.abs(x - b[0]) < 1e-12 || Math.abs(x - b[1]) < 1e-12) && (Math.abs(y - b[2]) < 1e-12 || Math.abs(y - b[3]) < 1e-12)) ? b : null; };
+  if (obst.length && S.flow.heat && !buoyOn() && [L, R, B, T].every(s => s.t === 0) && Number.isFinite(L.T) && Number.isFinite(R.T) && L.T !== R.T && !Number.isFinite(B.T) && !Number.isFinite(T.T)
+    && obst.every(sh => sh.cond && !sh.q) && obst.map(rect).every(b => b && b[2] <= 1e-9 * S.H && b[3] >= S.H * (1 - 1e-9))) {
+    const fl = fluidNow(), slabs = obst.map(sh => { const b = rect(sh); return { x0: Math.max(0, b[0]), x1: Math.min(S.W, b[1]), k: MAT[sh.mat].k, name: MAT[sh.mat].name }; }).sort((a, b) => a.x0 - b.x0);
+    if (slabs.every((sl, i) => i === 0 || sl.x0 >= slabs[i - 1].x1 - 1e-12)) {
+      // layers across the box: fluid gaps between the slabs
+      const layers = []; let x = 0;
+      for (const sl of slabs) { if (sl.x0 > x + 1e-12) layers.push({ x0: x, x1: sl.x0, k: fl.k, name: fl.name }); layers.push(sl); x = sl.x1; }
+      if (x < S.W - 1e-12) layers.push({ x0: x, x1: S.W, k: fl.k, name: fl.name });
+      const Rt = layers.reduce((r, l) => r + (l.x1 - l.x0) / l.k, 0);
+      return { kind: 'layers', badge: 'exact', layers, Rt, TL: L.T, TR: R.T, name: `Heat through a layered wall: ${layers.map(l => l.name).join(' | ')}`,
+        formula: 'steady conduction through layers in series: the same heat flux q crosses every layer, q = ΔT/Σ(Lᵢ/kᵢ), and the temperature falls linearly in each layer by q·Lᵢ/kᵢ' };
+    }
   }
   // a hot (or cold) vertical plate in open air: the left or right side a wall at a fixed temperature, the other three open
   const plate = [0, 1].find(k => { const o = [L, R, B, T].filter((_, m) => m !== k); return S.flow.sides[k].t === 0 && Number.isFinite(S.flow.sides[k].T) && o.every(s => s.t === 2); });
@@ -475,6 +515,9 @@ function detectFlowCase() {
       return { kind: 'hint', Re, name: 'Cylinder in a stream', text: `Vortex shedding starts near Re = 47; the reference covers 47–180. Now Re = UD/ν = ${Re.toPrecision(3)}.` };
     }
   }
+  // bodies releasing heat into the flow: everything released must leave (energy balance, exact once steady)
+  if (S.flow.heat && obst.some(sh => sh.cond && sh.q)) return { kind: 'balance', badge: 'exact', name: 'Heat released in the bodies = heat carried away',
+    formula: 'energy conservation: at steady state the heat released inside the conducting bodies equals what leaves with the outflow minus what comes in, plus what the walls take' };
   return null;
 }
 // comparison for the detected flow case
@@ -501,6 +544,40 @@ function flowCheck() {
       chart: { xlabel: 'position along the centreline (y/H for u, x/H from the hot wall for v)', ylabel: 'velocity / (α/H)', series: [
         { name: 'u(y) sim', color: SERIES[0], pts: up }, { name: 'u ref', color: SERIES[0], pts: [[B.yu, B.u]], dots: true },
         { name: 'v(x) sim', color: SERIES[1], pts: vp }, { name: 'v ref', color: SERIES[1], pts: [[B.xv, B.v]], dots: true }] } };
+  }
+  if (cs.kind === 'layers') {
+    W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n), j = Math.floor(ny / 2), dT = cs.TL - cs.TR, q = dT / cs.Rt;
+    const exact = x => { let t = cs.TL; for (const l of cs.layers) { if (x <= l.x1) return t - q * (x - l.x0) / l.k; t -= q * (l.x1 - l.x0) / l.k; } return t; };
+    const sim = Array.from({ length: nx }, (_, i) => [(i + 0.5) * dx, T[j * nx + i]]);
+    const ex = [[0, cs.TL]]; for (const l of cs.layers) ex.push([l.x1, exact(l.x1)]);
+    const e = Math.max(...sim.map(([x, t]) => Math.abs(t - exact(x)))) / Math.abs(dT);
+    // the simulated flux: across the middle of the widest fluid layer (k of the fluid between two cell centres)
+    const gap = cs.layers.filter(l => l.k === fluidNow().k).sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0))[0];
+    let qs = NaN; if (gap) { const i = Math.min(nx - 2, Math.max(0, Math.floor((gap.x0 + gap.x1) / 2 / dx - 0.5))); qs = fluidNow().k * (T[j * nx + i] - T[j * nx + i + 1]) / dx; }
+    const aligned = cs.layers.every(l => [l.x0, l.x1].every(x => Math.abs(x / dx - Math.round(x / dx)) < 1e-6));
+    const warm = fget(10) * S.W ** 2 / fluidNow().alpha / Math.abs(dT);
+    const notes = [`heat flux ${Number.isFinite(qs) ? qs.toPrecision(4) : '–'} W/m² vs exact ${q.toPrecision(4)} W/m²`,
+      `U = q/ΔT = ${(q / Math.abs(dT)).toPrecision(3)} W/m²K (resistance ${cs.Rt.toPrecision(3)} m²K/W = ${cs.layers.map(l => `${l.name} ${((l.x1 - l.x0) / l.k).toPrecision(2)}`).join(' + ')})`,
+      aligned ? 'every layer boundary on a cell face' : '<b>a layer boundary falls inside a cell</b>: the staircase costs accuracy; pick sizes that are whole cells',
+      warm > 1e-3 ? 'still warming up: compare once steady (Steady state button)' : 'steady'];
+    return { main: e, label: 'max temperature difference / ΔT', extra: `${notes.join('; ')}.`,
+      chart: { xlabel: 'position across the wall (m)', ylabel: 'temperature (°C)', series: [{ name: 'exact', color: SERIES[1], pts: ex }, { name: 'sim', color: SERIES[0], pts: sim, dots: true }] } };
+  }
+  if (cs.kind === 'balance') {
+    const fl = fluidNow(), rcf = fl.rho * fl.cp, [qb, qw, qi, qo] = [11, 12, 13, 14].map(fget);
+    W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n);
+    let gen = 0, hot = -Infinity; for (let c = 0; c < fA.n; c++) if (fA.solid[c]) { const sh = S.shapes[fA.owner[c]]; if (sh.cond) { gen += (sh.q || 0) * dx * dy; hot = Math.max(hot, T[c]); } }
+    const mis = Math.abs((qb + qw + qi - qo) * rcf) / Math.abs(gen), Tin = flowT0();
+    const settled = fget(10) * S.W / driverSpeed() < 1e-5 * Math.max(1e-9, Math.abs(hot - Tin));
+    const notes = [`released ${fmtE(gen)} W/m, carried away ${fmtE((qo - qi - qw) * rcf)} W/m (out with the flow ${fmtE(qo * rcf)}, in ${fmtE(qi * rcf)}, into the walls ${fmtE(-qw * rcf)})`,
+      `hottest point in the bodies ${hot.toFixed(2)} °C, ${(hot - Tin).toFixed(2)} K above the incoming ${fl.name}`,
+      S.flow.fast !== false ? "fast warm-up on (solids at the fluid's heat capacity: same steady state)" : 'real heat capacities',
+      settled ? 'steady' : 'still warming up: the balance closes once steady (Steady state button)'];
+    const ts = fhist.t, cy = fhist.carry || [];
+    return { main: mis, label: 'energy balance mismatch', extra: `${notes.join('; ')}.`,
+      chart: { time: true, ylabel: 'heat per metre (W/m)', series: [{ name: 'released', color: SERIES[1], xs: [ts[0], ts[ts.length - 1]], ys: [gen, gen] },
+        // the start-up (inflow arriving before the outflow carries anything) is left out so the approach shows
+        { name: 'carried away', color: SERIES[0], xs: ts, ys: cy.map(v => Math.abs(v - gen) <= 2 * Math.abs(gen) ? v : NaN) }] } };
   }
   if (cs.kind === 'plate') {
     W.ws_flow_side_grad(flow, cs.plate, FB.pc); const g = f64(FB.pc, ny), H = S.H;
@@ -1473,12 +1550,21 @@ function renderSel() {
       <div class="muted">${props}</div>
       <div class="only-heat"><label class="row">Initial temperature <span><input type="number" step="any" id="s_T0" value="${sh.T0}"> °C</span></label>
       <label class="row">Heat source <span><input type="number" step="any" id="s_q" value="${sh.q || 0}"> W/m³</span></label></div>
-      ${S.physics === 'flow' && S.flow.heat && !m.fluid ? `<label class="row">Surface temperature <span><input type="number" step="any" id="s_Ts" value="${sh.T0}"> °C</span></label><div class="muted">Held fixed: the flow carries heat away from (or to) it.</div>` : ''}
+      ${S.physics === 'flow' && S.flow.heat && !m.fluid ? `<label class="row">Inside <select id="s_cond"><option value="0" ${sh.cond ? '' : 'selected'}>holds its temperature</option><option value="1" ${sh.cond ? 'selected' : ''}>conducts heat (${m.name})</option></select></label>` +
+        (sh.cond ? `<label class="row">Starting temperature <span><input type="number" step="any" id="s_Ts" value="${sh.T0}"> °C</span></label>
+          <label class="row">Heat released <span><input type="number" step="any" id="s_qf" value="${sh.q || 0}"> W/m³</span></label>
+          <div class="muted">Heat flows through it with k = ${m.k} W/mK (${(m.k / fluidNow().k).toPrecision(3)}× the ${fluidNow().name}'s) and crosses its surface continuously (conjugate heat transfer).${sh.q ? ` It releases ${fmtE((sh.q || 0) * shapeArea(sh))} W per metre of length.` : ''}</div>
+          <label class="row"><span><input type="checkbox" id="s_fast" ${S.flow.fast !== false ? 'checked' : ''}> fast warm-up</span></label>
+          <div class="muted">${S.flow.fast !== false ? `Solids warm up as fast as the ${fluidNow().name} would (heat capacity set to the ${fluidNow().name}'s): the steady state is the same, the warm-up is not real time.` : `Real heat capacity: ${m.name} stores ${(m.rho * m.c / (fluidNow().rho * fluidNow().cp)).toPrecision(3)}× as much heat per volume as the ${fluidNow().name}, so it takes far longer to settle.`}</div>`
+        : `<label class="row">Surface temperature <span><input type="number" step="any" id="s_Ts" value="${sh.T0}"> °C</span></label><div class="muted">Held fixed: the flow carries heat away from (or to) it.</div>`) : ''}
       <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button id="s_front">Bring to front</button><button id="s_del">Delete shape</button></div>`;
     $('s_mat').onchange = () => { sh.mat = $('s_mat').value; S.touched.material = true; apply(true); };
     $('s_q').onchange = () => { sh.q = +$('s_q').value; apply(true); };
     $('s_T0').onchange = () => { sh.T0 = +$('s_T0').value; apply(false); };
-    if ($('s_Ts')) $('s_Ts').onchange = () => { sh.T0 = +$('s_Ts').value; apply(true); saveHash(); };
+    if ($('s_Ts')) $('s_Ts').onchange = () => { sh.T0 = +$('s_Ts').value; apply(!sh.cond); saveHash(); };
+    if ($('s_cond')) $('s_cond').onchange = () => { sh.cond = $('s_cond').value === '1'; apply(false); saveHash(); };
+    if ($('s_qf')) $('s_qf').onchange = () => { sh.q = +$('s_qf').value; apply(true); saveHash(); };
+    if ($('s_fast')) $('s_fast').onchange = () => { S.flow.fast = $('s_fast').checked; apply(true); saveHash(); };
     $('s_del').onclick = () => { S.shapes.splice(sel.s, 1); S.sel = null; apply(false); };
     $('s_front').onclick = () => { S.shapes.push(...S.shapes.splice(sel.s, 1)); S.sel = { s: S.shapes.length - 1 }; apply(false); };
   }
@@ -1496,7 +1582,7 @@ function renderVal() {
       `<div class="big">${e.main < 1e-3 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>` +
       // open-air plate: the far field keeps drifting slowly (entrainment), so its own settling note applies instead
       (cs.kind !== 'cylinder' && cs.kind !== 'plate' && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
-    b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} (${cs.Re != null ? `Re = ${cs.Re.toPrecision(3)}` : `Ra = ${(cs.Ra ?? cs.GrH * cs.Pr).toPrecision(3)}`})</div>
+    b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} ${cs.Re != null ? `(Re = ${cs.Re.toPrecision(3)})` : cs.Ra || cs.GrH ? `(Ra = ${(cs.Ra ?? cs.GrH * cs.Pr).toPrecision(3)})` : ''}</div>
       <div class="small muted" style="margin:4px 0">${cs.formula}</div>${val}`;
     return;
   }
@@ -2019,6 +2105,12 @@ const EXAMPLES = [
       return { W: H, H, N: 60, shapes: [], probes: [{ x: 0.005, y: 0.025 }, { x: 0.025, y: 0.025 }], flow: { view: 'temp', heat: true, buoy: true, sides: [{ t: 0, a: 0, T: Tm + dT / 2 }, { t: 0, a: 0, T: Tm - dT / 2 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }; } },
   { id: 'hotplate', phys: 'flow', badge: 'exact', title: 'Hot plate in still air', desc: 'A 10 cm plate at 40 °C stands in 20 °C air, open above, below and to the side: air is drawn in, warms and rises in a thin boundary layer. Local heat transfer vs the similarity solution.',
     make: () => ({ W: 0.05, H: 0.1, N: 60, shapes: [], probes: [{ x: 0.002, y: 0.08 }, { x: 0.02, y: 0.05 }], flow: { view: 'temp', heat: true, buoy: true, sides: [{ t: 0, a: 0, T: 40 }, { t: 2, a: 0, T: 20 }, { t: 2, a: 0, T: 20 }, { t: 2, a: 0, T: 20 }] } }) },
+  { id: 'glazing', phys: 'flow', badge: 'exact', title: 'Double glazing', desc: 'Two 4 mm glass panes with a 12 mm air gap between a 20 °C room and 0 °C outside. Heat conducts through glass and still air in series: the temperature profile and the heat loss vs the exact solution.',
+    make: () => { const R = (x0, x1) => ({ pts: [[x0, 0], [x1, 0], [x1, 0.01], [x0, 0.01]], mat: 'glass', T0: 10, cond: true, edges: [E(0), E(0), E(0), E(0)] });
+      return { W: 0.02, H: 0.01, N: 40, shapes: [R(0, 0.004), R(0.016, 0.02)], probes: [{ x: 0.01, y: 0.005 }], flow: { view: 'temp', heat: true, buoy: false, sides: [{ t: 0, a: 0, T: 20 }, { t: 0, a: 0, T: 0 }, { t: 0, a: 0, T: null }, { t: 0, a: 0, T: null }] } }; } },
+  { id: 'chip', phys: 'flow', badge: 'exact', title: 'Cooling a warm chip', desc: 'A 10 × 5 mm aluminium block on the floor of a duct releases 3 W per metre; a 10 cm/s air stream carries it away. Heat conducts through the block into the air: the energy balance and the block temperature.',
+    make: () => ({ W: 0.1, H: 0.03, N: 80, shapes: [{ pts: [[0.02, 0], [0.03, 0], [0.03, 0.005], [0.02, 0.005]], mat: 'aluminium', T0: 20, cond: true, q: 3 / (0.01 * 0.005), edges: [E(0), E(0), E(0), E(0)] }],
+      probes: [{ x: 0.025, y: 0.006 }, { x: 0.06, y: 0.004 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: 0.1, T: 20 }, { t: 2, a: 0, T: 20 }, { t: 0, a: 0, T: null }, { t: 4, a: 0 }] } }) },
   { id: 'hotpipe', phys: 'flow', badge: null, title: 'Cooling a hot pipe', desc: 'A pipe at 80 °C in a 20 °C air stream (Re = 100): the wake carries the heat away in pulses. Heat loss vs the Churchill–Bernstein correlation.',
     make: () => { const D = 0.01, cx = 0.05, cy = 0.0503, pts = Array.from({ length: 48 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 48), cy + D / 2 * Math.sin(2 * Math.PI * k / 48)]);
       return { W: 0.2, H: 0.1, N: 120, shapes: [{ pts, mat: 'copper', T0: 80, edges: pts.map(() => E(0)) }], probes: [{ x: 0.08, y: 0.05 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: 100 * FLUIDS.air.nu / D, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] } }; } },
@@ -2070,7 +2162,7 @@ $('exClose').onclick = () => $('exDlg').close();
 // the whole setup as plain data (share links and undo)
 function stateObj() {
   return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, fl: S.flow,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, e: s.edges.map(e => [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) }));
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, e: s.edges.map(e => [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) }));
 }
 function saveHash() {
   const st = stateObj();
@@ -2083,7 +2175,7 @@ function loadHash() {
 }
 function loadState(st) {
   {
-    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0]) => ({ t, a, b, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })) });
+    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0]) => ({ t, a, b, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
     S.touched = { material: true, edges: true, fluid: true };
@@ -2126,6 +2218,7 @@ requestAnimationFrame(frame);
 window.WorldSim = {
   S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, flowAdvanceTo,
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
+  flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },
   flowState: () => {
     let tspan = NaN;
     if (flow && S.flow.heat) { flowBufs(fA); W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n); let lo = Infinity, hi = -Infinity; for (let c = 0; c < fA.n; c++) if (!fA.solid[c]) { lo = Math.min(lo, T[c]); hi = Math.max(hi, T[c]); } tspan = hi - lo; }

@@ -172,6 +172,22 @@
     const nuX = fs.check ? fs.check.chart.series[1].pts.filter(([x]) => x > 0.2 && x < 0.8) : [];
     check('hot plate: local Nu grows along the plate (thickening layer, Nu_x ∝ x^¾)', nuX.length > 10 && nuX[nuX.length - 1][1] > 1.5 * nuX[0][1], nuX.length && `${nuX[0][1]} ${nuX[nuX.length - 1][1]}`);
     check('hot plate: air drawn in stays at the surroundings temperature (no runaway)', fs.vmax < 0.3, fs.vmax);
+    // 26. conjugate heat: double glazing (exact layered wall) and a heat-releasing block in a stream (energy balance)
+    WS.preset('glazing'); WS.apply(false); fs = WS.flowState();
+    check('double glazing detected (exact layered wall)', fs.case.kind === 'layers' && fs.case.layers.length === 3, fs.case && fs.case.kind);
+    WS.flowAdvanceTo(60, 60); fs = WS.flowState();
+    check('double glazing: temperatures within 1e-4 ΔT of the exact profile', fs.check && fs.check.main < 1e-4, fs.check && `${fs.check.main} ${fs.check.extra}`);
+    const qx = fs.check && fs.check.extra.match(/heat flux ([\d.]+) W\/m² vs exact ([\d.]+)/);
+    check('double glazing: heat flux matches q = ΔT/ΣL/k', qx && Math.abs(qx[1] / qx[2] - 1) < 1e-3, qx && qx[0]);
+    check('glass panes conduct: the glass is warmer on the room side', (() => { const T = WS.flowField(7); const nx = 40, j = 10; return T && T[j * nx] > T[j * nx + 7] && T[j * nx + 7] > T[j * nx + 8]; })());
+    WS.preset('chip'); WS.apply(false); fs = WS.flowState();
+    check('warm chip detected (energy balance)', fs.case.kind === 'balance', fs.case && fs.case.kind);
+    WS.flowAdvanceTo(14, 60); fs = WS.flowState();
+    check('warm chip: heat released = heat carried away within 0.1%', fs.check && fs.check.main < 1e-3, fs.check && `${fs.check.main} ${fs.check.extra}`);
+    const hot = fs.check && +fs.check.extra.match(/hottest point in the bodies ([\d.]+)/)[1];
+    check('warm chip: the block warms above the incoming air', hot > 21 && hot < 60, hot);
+    WS.saveHash(); const link5 = location.hash; WS.preset('cavity'); history.replaceState(null, '', link5); WS.loadHash(); await tick();
+    check('share link keeps a conducting body and its heat source', S.shapes[0].cond === true && S.shapes[0].q > 0);
     S.flow.buoy = false; S.flow.heat = false;
     // 23. right-click menu, drag, undo, 3D view
     WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); await tick();

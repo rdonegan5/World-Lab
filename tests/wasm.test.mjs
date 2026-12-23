@@ -168,6 +168,30 @@ test('natural convection: heated box at Ra = 1e3 vs de Vahl Davis (Nu 1.118)', (
   W.ws_flow_free(h);
 });
 
+test('conjugate heat: fluid | slab (k ratio 10) | fluid between 100 °C and 0 °C is exact; hot plate gradient export', () => {
+  const nx = 30, ny = 3, n = nx * ny, hh = 1e-3;
+  const h = W.ws_flow_new(nx, ny, hh, hh), solid = W.ws_alloc(n), st = W.ws_alloc(4), sa = W.ws_alloc(4), tt = W.ws_alloc(4), body = W.ws_alloc(n);
+  const kr = W.ws_alloc(n), cr = W.ws_alloc(n), src = W.ws_alloc(n), T = W.ws_alloc(n), g = W.ws_alloc(ny);
+  f64(solid, n).forEach((_, c, a) => { a[c] = c % nx >= 10 && c % nx < 20 ? 1 : 0; });
+  f64(st, 4).fill(0); f64(sa, 4).fill(0); f64(tt, 4).set([100, 0, NaN, NaN]); f64(body, n).fill(50);
+  f64(kr, n).fill(10); f64(cr, n).fill(1); f64(src, n).fill(0);
+  W.ws_flow_setup(h, solid, st, sa, 1e-5, 0);
+  W.ws_flow_conduction(h, kr, cr, src);
+  W.ws_flow_heat(h, 1, 1e-5, tt, body, 50, 0);
+  W.ws_flow_implicit(h, 2);
+  assert.equal(W.ws_flow_advance(h, 200, 10000000), 1);
+  W.ws_flow_field(h, 7, T);
+  const l = 10 * hh, q = 100 / (l + l / 10 + l);
+  const exact = x => x < l ? 100 - q * x : x < 2 * l ? 100 - q * l - q * (x - l) / 10 : 100 - q * l - q * l / 10 - q * (x - 2 * l);
+  const e = Math.max(...Array.from(f64(T, n), (t, c) => Math.abs(t - exact((c % nx + 0.5) * hh))));
+  assert.ok(e < 1e-6, `max error ${e}`);
+  W.ws_flow_side_grad(h, 0, g);
+  assert.ok(f64(g, ny).every(v => Math.abs(v - q) < 1e-6 * q), `wall gradient ${f64(g, ny)} vs ${q}`);
+  W.ws_flow_conduction(h, 0, 0, 0); // back to obstacles holding their temperature
+  for (const [p, len] of [[solid, n], [st, 4], [sa, 4], [tt, 4], [body, n], [kr, n], [cr, n], [src, n], [T, n], [g, ny]]) W.ws_free(p, len);
+  W.ws_flow_free(h);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));
