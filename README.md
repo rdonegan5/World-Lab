@@ -97,7 +97,15 @@ probe, or empty space for tools and examples). The **3D view** button (or V)
 shows the 2D section extruded into the object it stands for: a long bar or wall
 for heat and plane strain, a thin plate for plane stress, a long channel with
 glass sides for air flow. Left-drag orbits, right-drag pans, the wheel zooms and a
-double-click resets it (`docs/view3d.js`, plain WebGL).
+double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
+- **Floor:** a floor with a soft contact shadow and a grid.
+- **Distance fade:** far parts sink into the background.
+- **Shading:** sky/ground ambient light, so the top, front and sides differ.
+- **Axis triad:** x, y and z arrows in the corner, turning with the view.
+- **Sway:** a slow camera swing (motion parallax). It is on when the view opens and stops when you grab the view; the "↔ sway" button toggles it.
+- **Particles (air flow):** they drift through the whole depth of the box in front of the coloured slice on the back wall, and nearer ones are drawn larger.
+
+`&sway=0` turns the sway off in a link.
 
 URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotpipe|wing|step|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
@@ -142,7 +150,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   balance, divergence, the cavity and channel checks and a flow share link, then
   heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
   stays at one temperature; natural convection vs de Vahl Davis; right-click menus,
-  dragging, undo/redo and the 3D view (83 checks).
+  dragging, undo/redo, the 3D view and its depth cues (87 checks).
 
 ## Build and check
 

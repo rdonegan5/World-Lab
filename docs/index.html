@@ -63,6 +63,9 @@ body.v3d #legendBar, body.v3d #hover, body.v3d #empty { display: none !important
 #viewToggle { position: absolute; right: 10px; bottom: 8px; display: flex; background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; padding: 2px; z-index: 5; }
 #viewToggle button { border: 0; background: transparent; padding: 3px 10px; font-size: 12px; border-radius: 6px; }
 #viewToggle button.on { background: var(--accent); color: #fff; }
+#swayBtn { display: none; margin-left: 4px; }
+body.v3d #swayBtn { display: inline-block; }
+#viewToggle #swayBtn.on { background: #2b3a4d; color: #cfe3ff; }
 /* right-click menu */
 #ctx { position: absolute; z-index: 30; display: none; min-width: 220px; max-height: 80%; overflow-y: auto; background: var(--surface-2); border: 1px solid var(--axis); border-radius: 8px; padding: 4px; box-shadow: 0 10px 28px rgba(0,0,0,.55); font-size: 13px; }
 #ctx .h { padding: 5px 8px 3px; color: var(--ink-2); font-size: 11px; letter-spacing: .04em; }
@@ -188,7 +191,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <div id="hover"></div>
       <div id="ctx" role="menu"></div>
       <div id="viewToggle" title="2D: draw and edit the section. 3D: see the object it stands for (V)">
-        <button data-v="2d" class="on">2D · edit</button><button data-v="3d">3D view</button>
+        <button data-v="2d" class="on">2D · edit</button><button data-v="3d">3D view</button><button id="swayBtn" title="Slowly swing the camera left and right: the motion makes depth easy to judge. Stops when you drag the view.">↔ sway</button>
       </div>
       <div id="hint"></div>
       <div id="empty"><div class="card">

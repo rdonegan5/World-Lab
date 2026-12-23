@@ -842,7 +842,7 @@ function depthInfo() {
   if (S.physics === 'solid') return { depth: 1.8 * big, word: 'long, cannot stretch along z',
     text: '<b>Plane strain</b>: a <b>long body</b> held so it cannot stretch along its length (a dam, a tunnel lining, a long beam between walls). Every slice deforms the same way.' };
   if (S.physics === 'flow') return { depth: 0.7 * big, word: 'every slice the same',
-    text: '<b>2D flow</b> is the same in every slice along z: the middle of a <b>long channel</b>, or flow past a <b>long pipe or wing</b>. The coloured slice in front is the result; obstacles run the full depth; the glass walls are the sides of the box.' };
+    text: '<b>2D flow</b> is the same in every slice along z: the middle of a <b>long channel</b>, or flow past a <b>long pipe or wing</b>. The coloured slice on the back wall is the result; the particles drift with the flow at every depth; obstacles run the full depth; the glass walls are the sides of the box.' };
   return { depth: 1.8 * big, word: 'long, every slice the same',
     text: '<b>Heat</b> is solved on a <b>2D slice of a long body</b>: no heat flows along z, so every slice has the same temperatures. Each edge you set is a <b>face</b> running the full length.' };
 }
@@ -851,7 +851,7 @@ function scene3D() {
   let mesh;
   if (S.physics === 'flow' && fA && ffield.length === fA.n) {
     const { nx, ny, dx, dy } = fA.g, L = flowLut(), [lo, hi] = frange, inv = 255 / (hi - lo);
-    mesh = View3D.grid({ nx, ny, depth, node: (i, j) => [i * dx, j * dy], extrude: c => fA.solid[c] === 1,
+    mesh = View3D.grid({ nx, ny, depth, face: -depth, node: (i, j) => [i * dx, j * dy], extrude: c => fA.solid[c] === 1,
       color: c => {
         if (fA.solid[c] && S.flow.view !== 'temp') return hexRgb(MAT[S.shapes[fA.owner[c]].mat].col).map(v => v * 0.7);
         const q = Math.max(0, Math.min(255, Math.round((ffield[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
@@ -911,13 +911,50 @@ function scene3D() {
   if (S.physics === 'flow' && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
   return { bounds: { W: W3, H: H3, depth }, solid: mesh, glass: { pos: new Float32Array(glass.pos), col: new Float32Array(glass.col), nrm: new Float32Array(glass.nrm) }, lines, labels, legend: legendInfo(), caption: di.text };
 }
+// particles through the whole depth of the flow box: each keeps its own z and follows the current flow field (which is
+// the same in every slice). They move even while the simulation is paused, as a picture of the flow; nearer ones look
+// bigger and brighter, and their motion against the slice behind them shows the depth.
+const NP3 = 900;
+let p3 = null;
+function initP3(depth) {
+  p3 = { depth, fA, x: new Float64Array(NP3), y: new Float64Array(NP3), z: new Float64Array(NP3), age: new Float64Array(NP3), life: new Float64Array(NP3) };
+  for (let k = 0; k < NP3; k++) { spawnP3(k); p3.age[k] = Math.random() * p3.life[k]; }
+}
+function spawnP3(k) {
+  p3.z[k] = -Math.random() * p3.depth; p3.age[k] = 0; p3.life[k] = 2.5 + 3 * Math.random();
+  for (let n = 0; n < 30; n++) { const x = Math.random() * S.W, y = Math.random() * S.H; if (fluidAt(x, y)) { p3.x[k] = x; p3.y[k] = y; return; } }
+  p3.x[k] = -1;
+}
+function stepP3(dtReal) {
+  if (!(S.physics === 'flow' && fA && fu && S.flow.tracers)) { if (p3) { p3 = null; v3.setParticles(null); } return false; }
+  const depth = depthInfo().depth;
+  if (!p3 || p3.depth !== depth || p3.fA !== fA) initP3(depth);
+  const um = Math.max(fget(7), 1e-12), L = Math.max(S.W, S.H), k = 0.2 * L / um, dt = dtReal * k; // the fastest fluid crosses the box in ~5 s
+  const tail = 0.1 * k, sp = [], sc = [], hp = [], hc = [];
+  for (let n = 0; n < NP3; n++) {
+    p3.age[n] += dtReal;
+    if (p3.x[n] < 0 || p3.age[n] > p3.life[n]) { spawnP3(n); if (p3.x[n] < 0) continue; }
+    let x = p3.x[n], y = p3.y[n];
+    const [u1, v1] = velAt(x, y), [u2, v2] = velAt(x + 0.5 * dt * u1, y + 0.5 * dt * v1);
+    x += dt * u2; y += dt * v2;
+    if (!fluidAt(x, y)) { spawnP3(n); continue; }
+    p3.x[n] = x; p3.y[n] = y;
+    const a = p3.age[n], f = Math.min(1, a / 0.4, (p3.life[n] - a) / 0.6), z = p3.z[n], c = [0.86 * f, 0.9 * f, f];
+    sp.push(x - tail * u2, y - tail * v2, z, x, y, z); sc.push(c[0] * 0.35, c[1] * 0.35, c[2] * 0.35, ...c);
+    hp.push(x, y, z); hc.push(...c);
+  }
+  v3.setParticles({ streaks: { pos: new Float32Array(sp), col: new Float32Array(sc) }, heads: { pos: new Float32Array(hp), col: new Float32Array(hc) } });
+  return true;
+}
+function setSwayBtn(on) { $('swayBtn').classList.toggle('on', on); }
 function set3D(on) {
   if (on && !v3) {
     v3 = window.View3D && View3D.create($('gl3d'), $('ov3d'));
     if (!v3) { flash('The 3D view needs WebGL, which is turned off in this browser.'); on = false; }
+    else { v3.onSway = setSwayBtn; if (q.get('sway') === '0') v3.setSway(false); setSwayBtn(v3.sway); }
   }
   is3D = on; document.body.classList.toggle('v3d', on);
-  document.querySelectorAll('#viewToggle button').forEach(b => b.classList.toggle('on', b.dataset.v === (on ? '3d' : '2d')));
+  document.querySelectorAll('#viewToggle button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === (on ? '3d' : '2d')));
   closeMenu();
   if (on) { update3D(true); flash('3D view: drag to turn · right-drag to pan · scroll to zoom · double-click resets. Switch to 2D to edit.'); }
   else setHint();
@@ -929,7 +966,8 @@ function update3D(force) {
   v3.setScene(sc, !first); if (first) v3.reset();
   dirty3D = false; last3D = performance.now();
 }
-document.querySelectorAll('#viewToggle button').forEach(b => b.onclick = () => set3D(b.dataset.v === '3d'));
+document.querySelectorAll('#viewToggle button[data-v]').forEach(b => b.onclick = () => set3D(b.dataset.v === '3d'));
+$('swayBtn').onclick = () => { if (v3) v3.setSway(!v3.sway); };
 window.addEventListener('resize', () => { if (is3D && v3) v3.render(); });
 // light highlight on what a click would act on
 function drawHover() {
@@ -1200,7 +1238,11 @@ function frame() {
   const now = performance.now(), dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
   if (S.running && S.physics === 'heat') { advance(dt); renderVal(); renderGuide(); }
   if (S.running && S.physics === 'flow') { advanceFlow(dt); renderVal(); renderGuide(); renderProbes(); }
-  if (is3D) { if (dirty3D || (S.running && now - last3D > 150)) update3D(false); } else draw();
+  if (is3D && v3) {
+    if (dirty3D || (S.running && now - last3D > 150)) update3D(false);
+    const moving = stepP3(dt);
+    if (!v3.tick(now) && moving) v3.render();
+  } else draw();
   drawCharts(); renderStatus();
   requestAnimationFrame(frame);
 }
@@ -2037,7 +2079,7 @@ renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
   S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, flowAdvanceTo,
-  undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0 }),
+  undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
   flowState: () => {
     let tspan = NaN;
     if (flow && S.flow.heat) { flowBufs(fA); W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n); let lo = Infinity, hi = -Infinity; for (let c = 0; c < fA.n; c++) if (!fA.solid[c]) { lo = Math.min(lo, T[c]); hi = Math.max(hi, T[c]); } tspan = hi - lo; }

@@ -199,6 +199,19 @@
     check('3D scene for deformation (plane stress = thin plate)', sc2.bounds.depth < 0.5 * Math.min(S.W, S.H) && sc2.solid.pos.length > 0);
     WS.setPhysics('flow'); WS.preset('cylinder'); const sc3 = WS.scene3D();
     check('3D scene for air flow: slice + pipe + glass sides', sc3.solid.pos.length > 0 && sc3.glass.pos.length === 4 * 18);
+    // depth cues: floor with shadow, sway on by default (off once you grab the view), particles through the depth of the flow
+    WS.flowAdvanceTo(0.5, 5); WS.set3D(true); await tick();
+    if (WS.view3D().on) {
+      WS.stepP3(0.05);
+      const v4 = WS.view3D();
+      check('3D depth cues: floor, sway and flow particles', v4.floor > 1000 && v4.sway && v4.particles > 400, JSON.stringify(v4));
+      $('gl3d').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 3, button: 0, clientX: 10, clientY: 10 }));
+      $('gl3d').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 3 }));
+      check('grabbing the 3D view stops the sway (button follows)', !WS.view3D().sway && !$('swayBtn').classList.contains('on'));
+      $('swayBtn').click(); check('sway button turns it back on', WS.view3D().sway && $('swayBtn').classList.contains('on'));
+      S.flow.tracers = false; WS.stepP3(0.05); check('no particles when tracers are off', WS.view3D().particles === 0); S.flow.tracers = true;
+      WS.set3D(false);
+    }
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);
