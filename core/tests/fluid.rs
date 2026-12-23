@@ -1,7 +1,8 @@
 //! Air-flow validation: Poiseuille channel (exact), lid-driven cavity vs Ghia et al.
 //! (benchmark data), mass conservation around an obstacle; heat carried by the flow:
 //! developed Nusselt number in a heated channel (exact 7.5407), uniform temperature
-//! preserved, steady heat balance around a hot body.
+//! preserved, steady heat balance around a hot body; natural convection: heated box vs
+//! de Vahl Davis, hot vertical plate in open air vs the similarity solution.
 use worldsim_core::fluid::{ghia_error, Flow, Side, XM, XP, YM, YP};
 
 fn sides(l: Side, r: Side, b: Side, t: Side) -> [Side; 4] {
@@ -197,4 +198,55 @@ fn implicit_diffusion_reaches_the_same_steady_states() {
     let (eu, ev) = ghia_error(&f, 1.0);
     println!("cavity 64² implicit, steady at t = {t:.1} in {} steps: max |u − Ghia| = {eu:.4}, |v − Ghia| = {ev:.4}", f.steps);
     assert!(eu < 0.02 && ev < 0.02 && f.max_div < 1e-6, "{eu} {ev}");
+}
+
+/// LeFevre's fit (Incropera eq. 9.20) of the similarity solution for a laminar
+/// natural-convection boundary layer on an isothermal vertical plate:
+/// Nu_x = (Gr_x / 4)^¼ · g(Pr).
+fn g_pr(pr: f64) -> f64 {
+    0.75 * pr.sqrt() / (0.609 + 1.221 * pr.sqrt() + 1.238 * pr).powf(0.25)
+}
+
+/// Hot vertical plate (the left side, 10 cm, 20 K above the air) in open air: the other
+/// three sides are open (outflow, p = 0), so air is drawn in and rises along the plate.
+/// Returns (max and mean |Nu_x / similarity − 1| over 0.3 H … 0.8 H, steps).
+fn hot_plate(n: usize) -> (f64, f64, u64) {
+    let (w, hh) = (0.05, 0.1);
+    let (nx, ny) = (n / 2, n);
+    let (nu, al, g, beta, dt) = (15.89e-6, 22.5e-6, 9.81, 1.0 / 293.15, 20.0);
+    let mut f = Flow::new(nx, ny, w / nx as f64, hh / ny as f64);
+    f.auto = true;
+    f.configure(vec![false; nx * ny], sides(Side::Wall, Side::Outflow, Side::Outflow, Side::Outflow), nu, false);
+    f.set_heat(true, al, [20.0 + dt, f64::NAN, f64::NAN, f64::NAN], &vec![0.0; nx * ny], 20.0, false);
+    f.set_buoyancy(g, beta, 20.0);
+    // the boundary layer settles in about one rise time H / u (≈ 0.7 s); 3 s is ample
+    assert_eq!(f.advance_to(3.0, 1_000_000), 1);
+    assert!(f.max_speed() < 0.2, "{}", f.max_speed());
+    let grad = f.side_grad(XM);
+    let gp = g_pr(nu / al);
+    let (mut emax, mut esum, mut cnt) = (0.0f64, 0.0, 0);
+    for (j, gr) in grad.iter().enumerate() {
+        let x = (j as f64 + 0.5) * hh / ny as f64;
+        if x < 0.3 * hh || x > 0.8 * hh {
+            continue;
+        }
+        let nu_sim = gr * x / dt;
+        let grx = g * beta * dt * x.powi(3) / (nu * nu);
+        let nu_ex = (grx / 4.0).powf(0.25) * gp;
+        let e = (nu_sim / nu_ex - 1.0).abs();
+        emax = emax.max(e);
+        esum += e;
+        cnt += 1;
+    }
+    println!("hot plate {nx}×{ny}: Nu_x vs similarity, max {:.2}%, mean {:.2}%, {} steps, dT/dt {:.1e}", 100.0 * emax, 100.0 * esum / cnt as f64, f.steps, f.tresid);
+    (emax, esum / cnt as f64, f.steps)
+}
+
+#[test]
+fn hot_vertical_plate_matches_the_similarity_solution() {
+    // 30×60: max 10.6 %, mean 5.7 %; 60×120: max 4.7 %, mean 1.7 % (80×160: 5.0 / 2.0 %)
+    let (_, m1, _) = hot_plate(60);
+    let (e2, m2, _) = hot_plate(120);
+    assert!(m2 < 0.5 * m1, "{m1} {m2}");
+    assert!(e2 < 0.06 && m2 < 0.03, "{e2} {m2}");
 }

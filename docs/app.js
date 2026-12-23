@@ -286,11 +286,13 @@ const fluidNow = () => FLUIDS[S.flow.fluid] || FLUIDS.air;
 const fget = what => flow ? W.ws_flow_get(flow, what) : 0;
 const isObstacle = s => !MAT[s.mat].fluid;
 // a side's temperature for the solver: inflow (default 20 °C), fixed wall, else NaN (insulated / not applicable)
-const sideTemp = s => s.t === 1 ? (Number.isFinite(s.T) ? s.T : 20) : (s.t === 0 || s.t === 3) && Number.isFinite(s.T) ? s.T : NaN;
+// an open (outflow) side: the temperature of air drawn in through it, i.e. the surroundings (default 20 °C)
+const sideTemp = s => s.t === 1 || s.t === 2 ? (Number.isFinite(s.T) ? s.T : 20) : (s.t === 0 || s.t === 3) && Number.isFinite(s.T) ? s.T : NaN;
 const setTemps = () => [...S.flow.sides.map(sideTemp).filter(Number.isFinite), ...S.shapes.filter(isObstacle).map(s => s.T0)];
-// starting and reference temperature: the inflow's, else the middle of the set temperatures, else 20 °C
+// starting and reference temperature: the inflow's, else the surroundings' (an open side), else the middle of the set
+// temperatures, else 20 °C. With open sides the reference must be the surroundings, or still outside air would be buoyant.
 function flowT0() {
-  const inl = S.flow.sides.find(s => s.t === 1); if (inl) return sideTemp(inl);
+  const inl = S.flow.sides.find(s => s.t === 1) || S.flow.sides.find(s => s.t === 2); if (inl) return sideTemp(inl);
   const ts = setTemps(); return ts.length ? 0.5 * (Math.max(...ts) + Math.min(...ts)) : 20;
 }
 // spread of the set temperatures (sides and obstacles): the scale for "how fast is T still changing"
@@ -437,6 +439,19 @@ function detectFlowCase() {
     const kk = Math.min(5, k);
     return { kind: 'hint', Ra, name: 'Box heated from the side', text: `Benchmark data exist for Ra = 10³, 10⁴, 10⁵ and 10⁶. Now Ra = gβΔT·H³/(να) = ${Ra.toPrecision(3)}: set the temperature difference to ${(10 ** kk * fluidNow().nu * fluidNow().alpha / (GRAV * betaOf(fluidNow(), 0.5 * (L.T + R.T)) * S.H ** 3)).toPrecision(3)} K for Ra = 10${'³⁴⁵'[kk - 3]}.`, fix: fixRa(10 ** kk) };
   }
+  // a hot (or cold) vertical plate in open air: the left or right side a wall at a fixed temperature, the other three open
+  const plate = [0, 1].find(k => { const o = [L, R, B, T].filter((_, m) => m !== k); return S.flow.sides[k].t === 0 && Number.isFinite(S.flow.sides[k].T) && o.every(s => s.t === 2); });
+  if (!obst.length && S.flow.heat && plate !== undefined) {
+    const amb = sideTemp(S.flow.sides[plate ^ 1]), Tw = S.flow.sides[plate].T, fl = fluidNow();
+    if ([B, T].every(s => sideTemp(s) === amb) && Tw !== amb) {
+      const name = `${Tw > amb ? 'Hot' : 'Cold'} vertical plate in open ${fl.name}`;
+      if (!S.flow.buoy) return { kind: 'hint', name, text: 'Without buoyancy nothing moves the air and heat only conducts away. Turn on buoyancy: the air next to the plate rises (or sinks) in a thin boundary layer that compares with the similarity solution.', fix: () => { S.flow.buoy = true; setupFlow(false); renderAll(); saveHash(); }, fixLabel: 'Turn on buoyancy' };
+      const dT = Math.abs(Tw - amb), Pr = fl.nu / fl.alpha, GrH = GRAV * betaOf(fl, flowT0()) * dT * S.H ** 3 / fl.nu ** 2;
+      if (GrH * Pr < 1e9) return { kind: 'plate', badge: 'exact', plate, dT, Pr, GrH, gPr: 0.75 * Math.sqrt(Pr) / (0.609 + 1.221 * Math.sqrt(Pr) + 1.238 * Pr) ** 0.25, down: Tw < amb, name,
+        formula: 'laminar boundary layer on an isothermal vertical plate (similarity solution, Ostrach 1953): Nu_x = h·x/k = (Gr_x/4)^¼·g(Pr), g(Pr) = 0.75√Pr/(0.609 + 1.221√Pr + 1.238Pr)^¼ (LeFevre), x from the leading edge' };
+      return { kind: 'hint', name, text: `Ra = Gr·Pr = ${(GrH * Pr).toPrecision(3)} along the plate: above about 10⁹ the boundary layer turns turbulent and the laminar solution no longer applies. Use a shorter plate or a smaller temperature difference.` };
+    }
+  }
   if (!obst.length && square && L.t === 0 && R.t === 0 && B.t === 0 && T.t === 3 && T.a !== 0) {
     const Re = Math.abs(T.a) * S.W / nu, U100 = 100 * nu / S.W;
     if (Math.abs(Re / 100 - 1) <= 0.02) return { kind: 'cavity', badge: 'ref', Re, U: T.a, name: 'Lid-driven cavity at Re = 100 vs Ghia, Ghia & Shin (1982)', formula: 'benchmark centreline velocities (fine-grid multigrid solution); compare once the flow is steady' };
@@ -486,6 +501,26 @@ function flowCheck() {
       chart: { xlabel: 'position along the centreline (y/H for u, x/H from the hot wall for v)', ylabel: 'velocity / (α/H)', series: [
         { name: 'u(y) sim', color: SERIES[0], pts: up }, { name: 'u ref', color: SERIES[0], pts: [[B.yu, B.u]], dots: true },
         { name: 'v(x) sim', color: SERIES[1], pts: vp }, { name: 'v ref', color: SERIES[1], pts: [[B.xv, B.v]], dots: true }] } };
+  }
+  if (cs.kind === 'plate') {
+    W.ws_flow_side_grad(flow, cs.plate, FB.pc); const g = f64(FB.pc, ny), H = S.H;
+    // local Nu along the plate, x from the leading edge (the bottom for a hot plate, the top for a cold one)
+    const sim = [], ex = [];
+    for (let j = 0; j < ny; j++) { const x = cs.down ? H - (j + 0.5) * dy : (j + 0.5) * dy, nu = Math.abs(g[j]) * x / cs.dT; if (Number.isFinite(nu)) sim.push([x / H, nu]); }
+    sim.sort((a, b) => a[0] - b[0]);
+    const nuEx = xi => (cs.GrH * xi ** 3 / 4) ** 0.25 * cs.gPr;
+    for (let k = 1; k <= 50; k++) ex.push([k / 50, nuEx(k / 50)]);
+    const win = sim.filter(([xi]) => xi >= 0.3 && xi <= 0.8), errs = win.map(([xi, nu]) => Math.abs(nu / nuEx(xi) - 1));
+    const emax = Math.max(...errs), emean = errs.reduce((a, b) => a + b, 0) / errs.length;
+    // mean Nu over the plate: Σ gradient·dy·H/(ΔT·H) vs the integrated similarity solution (4/3)·(Gr_H/4)^¼·g(Pr)
+    const nuM = g.reduce((s, v) => s + (Number.isFinite(v) ? Math.abs(v) : 0), 0) * dy / cs.dT, nuMex = 4 / 3 * nuEx(1);
+    const delta = 5 * H / (cs.GrH / 4) ** 0.25, cells = delta / dx, wide = S.W / delta;
+    const notes = [`mean Nu over the plate ${nuM.toFixed(2)} vs ${nuMex.toFixed(2)} (includes the leading edge and the open top, where the boundary layer is not a similarity profile)`,
+      `boundary layer ≈ ${fmtLen(delta)} thick at the top, ${cells.toFixed(0)} cells across it${cells < 8 ? ': refine the grid for a better match' : ''}`,
+      wide < 2 ? 'the box is narrow compared with the boundary layer: open air is assumed, so widen it' : `Gr_H = ${cs.GrH.toPrecision(3)}, Pr = ${cs.Pr.toFixed(2)}`,
+      fget(0) < 3 * H / driverSpeed() ? 'still developing: the layer settles after the air has risen the plate a few times' : 'settled'];
+    return { main: emax, label: 'max difference in local Nu (0.3–0.8 of the plate)', extra: `mean difference ${(100 * emean).toFixed(2)}% over 0.3–0.8 of the plate; ${notes.join('; ')}.`,
+      chart: { xlabel: 'distance from the leading edge x/H', ylabel: 'local Nusselt number h·x/k', series: [{ name: 'similarity', color: SERIES[1], pts: ex }, { name: 'sim', color: SERIES[0], pts: sim, dots: true }] } };
   }
   if (cs.kind === 'cavity') {
     const up = [[0, 0], ...Array.from({ length: ny }, (_, j) => [(j + 0.5) / ny, col(j) / cs.U]), [1, 1]];
@@ -1378,7 +1413,8 @@ function armBrush(t) {
   renderBrush(); setHint();
 }
 function paintSide(k) {
-  S.flow.sides[k] = { t: S.brush.t, a: S.brush.a, T: S.flow.sides[k].T ?? (S.brush.t === 1 ? 20 : null) };
+  const o = S.flow.sides[k], air = t => t === 1 || t === 2, same = air(o.t) === air(S.brush.t) && o.t !== 4 && S.brush.t !== 4;
+  S.flow.sides[k] = { t: S.brush.t, a: S.brush.a, T: same ? o.T ?? (air(S.brush.t) ? 20 : null) : air(S.brush.t) ? 20 : null };
   S.touched.edges = true; S.sel = { side: k };
   setupFlow(true); renderAll(); saveHash();
 }
@@ -1405,10 +1441,14 @@ function renderSel() {
     const heatRow = !S.flow.heat ? ''
       : sd.t === 1 ? `<label class="row">Temperature of the incoming ${fluidNow().name} <span><input type="number" step="any" id="f_T" value="${sideTemp(sd)}"> °C</span></label>`
       : sd.t === 0 || sd.t === 3 ? `<label class="row">Wall temperature <span><input type="number" step="any" id="f_T" value="${Number.isFinite(sd.T) ? sd.T : ''}" placeholder="insulated"> °C</span></label><div class="muted">Leave empty for an insulated wall (no heat crosses it).</div>`
-      : `<div class="muted">${sd.t === 2 ? 'Heat leaves with the outgoing flow.' : 'No heat crosses a slip side (symmetry).'}</div>`;
+      : sd.t === 2 ? `<label class="row">Temperature of the surroundings <span><input type="number" step="any" id="f_T" value="${sideTemp(sd)}"> °C</span></label><div class="muted">Heat leaves with the outgoing flow; ${fluidNow().name} drawn in through this open side comes in at this temperature.</div>`
+      : `<div class="muted">No heat crosses a slip side (symmetry).</div>`;
     b.innerHTML = `<div class="muted">The ${SIDE_NAMES[k]} side of the box, length ${fmtLen(Lr)}</div>` + bcForm(FBC, sd, 'f_') + heatRow +
       (U ? `<div class="muted">Re = U·L/ν = ${(U * Lr / fluidNow().nu).toPrecision(3)} with L = this side's length (${fluidNow().name})</div>` : '');
-    $('f_t').onchange = () => setFlowSide(k, { ...FBC[+$('f_t').value].def(), T: sd.T ?? (+$('f_t').value === 1 ? 20 : null) });
+    // the temperature carries over between inflow and open sides (an air temperature) and between walls (a wall's)
+    const airT = t => t === 1 || t === 2, wallT = t => t === 0 || t === 3;
+    $('f_t').onchange = () => { const t = +$('f_t').value, same = (airT(t) && airT(sd.t)) || (wallT(t) && wallT(sd.t));
+      setFlowSide(k, { ...FBC[t].def(), T: same ? sd.T ?? null : airT(t) ? 20 : null }); };
     if ($('f_a')) $('f_a').onchange = () => setFlowSide(k, { ...sd, a: +$('f_a').value });
     if ($('f_T')) $('f_T').onchange = () => { const v = $('f_T').value.trim(); setFlowSide(k, { ...sd, T: v === '' ? null : +v }); };
     return;
@@ -1454,8 +1494,9 @@ function renderVal() {
     const steady = fget(6) * Math.max(S.W, S.H) / driverSpeed() ** 2;
     const val = !e ? '<span class="muted small">Press Run to compare.</span>' : !Number.isFinite(e.main) ? `<div class="small">${e.extra}</div>` :
       `<div class="big">${e.main < 1e-3 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>` +
-      (cs.kind !== 'cylinder' && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
-    b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} (${cs.Re != null ? `Re = ${cs.Re.toPrecision(3)}` : `Ra = ${cs.Ra.toPrecision(3)}`})</div>
+      // open-air plate: the far field keeps drifting slowly (entrainment), so its own settling note applies instead
+      (cs.kind !== 'cylinder' && cs.kind !== 'plate' && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
+    b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} (${cs.Re != null ? `Re = ${cs.Re.toPrecision(3)}` : `Ra = ${(cs.Ra ?? cs.GrH * cs.Pr).toPrecision(3)}`})</div>
       <div class="small muted" style="margin:4px 0">${cs.formula}</div>${val}`;
     return;
   }
@@ -1976,6 +2017,8 @@ const EXAMPLES = [
   { id: 'heatbox', phys: 'flow', badge: 'ref', title: 'Warm air rises', desc: 'A 5 cm box of air, one side about 4 °C above 20 °C and the other about 4 °C below: warm air rises, cool air sinks (natural convection at Ra = 10⁵). Heat transfer vs the de Vahl Davis benchmark.',
     make: () => { const H = 0.05, Tm = 20, dT = 1e5 * FLUIDS.air.nu * FLUIDS.air.alpha / (GRAV * betaOf(FLUIDS.air, Tm) * H ** 3);
       return { W: H, H, N: 60, shapes: [], probes: [{ x: 0.005, y: 0.025 }, { x: 0.025, y: 0.025 }], flow: { view: 'temp', heat: true, buoy: true, sides: [{ t: 0, a: 0, T: Tm + dT / 2 }, { t: 0, a: 0, T: Tm - dT / 2 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }; } },
+  { id: 'hotplate', phys: 'flow', badge: 'exact', title: 'Hot plate in still air', desc: 'A 10 cm plate at 40 °C stands in 20 °C air, open above, below and to the side: air is drawn in, warms and rises in a thin boundary layer. Local heat transfer vs the similarity solution.',
+    make: () => ({ W: 0.05, H: 0.1, N: 60, shapes: [], probes: [{ x: 0.002, y: 0.08 }, { x: 0.02, y: 0.05 }], flow: { view: 'temp', heat: true, buoy: true, sides: [{ t: 0, a: 0, T: 40 }, { t: 2, a: 0, T: 20 }, { t: 2, a: 0, T: 20 }, { t: 2, a: 0, T: 20 }] } }) },
   { id: 'hotpipe', phys: 'flow', badge: null, title: 'Cooling a hot pipe', desc: 'A pipe at 80 °C in a 20 °C air stream (Re = 100): the wake carries the heat away in pulses. Heat loss vs the Churchill–Bernstein correlation.',
     make: () => { const D = 0.01, cx = 0.05, cy = 0.0503, pts = Array.from({ length: 48 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 48), cy + D / 2 * Math.sin(2 * Math.PI * k / 48)]);
       return { W: 0.2, H: 0.1, N: 120, shapes: [{ pts, mat: 'copper', T0: 80, edges: pts.map(() => E(0)) }], probes: [{ x: 0.08, y: 0.05 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: 100 * FLUIDS.air.nu / D, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] } }; } },
@@ -2086,7 +2129,8 @@ window.WorldSim = {
   flowState: () => {
     let tspan = NaN;
     if (flow && S.flow.heat) { flowBufs(fA); W.ws_flow_field(flow, 7, FB.pc); const T = f64(FB.pc, fA.n); let lo = Infinity, hi = -Infinity; for (let c = 0; c < fA.n; c++) if (!fA.solid[c]) { lo = Math.min(lo, T[c]); hi = Math.max(hi, T[c]); } tspan = hi - lo; }
-    return { t: fget(0), case: flowCase, check: flowCheck(), qin: fget(8), qout: fget(9), div: fget(5), resid: fget(6), steps: fget(2), heat: [11, 12, 13, 14].map(fget), tspan, implicit: fget(15) };
+    return { t: fget(0), case: flowCase, check: flowCheck(), qin: fget(8), qout: fget(9), div: fget(5), resid: fget(6), steps: fget(2), heat: [11, 12, 13, 14].map(fget), tspan, implicit: fget(15),
+      vmax: fu ? Math.max(...[fu, fv].map(a => a.reduce((m, x) => Math.max(m, Math.abs(x)), 0))) : NaN };
   },
   state: () => ({ t: get(0), err: lastErr, caseInfo, field, cells: cur ? cur.nb : 0, study, range, sel: S.sel, solid, guide: guideState() }),
   advanceTo(t) { W.ws_sim_advance(sim, t, 1e7); field = readField(sim, cur); updateRange(); sample(); renderVal(); renderGuide(); },

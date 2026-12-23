@@ -718,7 +718,7 @@ impl Flow {
     pub fn side_heat(&self, s: usize) -> f64 {
         let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
         let tw = self.side_t[s];
-        if !tw.is_finite() || !self.heat {
+        if !tw.is_finite() || !self.heat || !matches!(self.side[s], Side::Wall | Side::Moving(_)) {
             return f64::NAN;
         }
         let t = |i: usize, j: usize| self.temp[j * nx + i];
@@ -743,6 +743,34 @@ impl Flow {
             }
         }
         q
+    }
+
+    /// Wall-normal temperature gradient into the fluid (K/m) on each face of a side at a
+    /// fixed temperature (second-order one-sided, as `side_heat`); NaN where an obstacle
+    /// touches the side or the side has no fixed temperature. Local Nu = this · x / ΔT.
+    pub fn side_grad(&self, s: usize) -> Vec<f64> {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
+        let tw = self.side_t[s];
+        let along = if s == XM || s == XP { ny } else { nx };
+        if !tw.is_finite() || !self.heat || !matches!(self.side[s], Side::Wall | Side::Moving(_)) {
+            return vec![f64::NAN; along];
+        }
+        let t = |i: usize, j: usize| self.temp[j * nx + i];
+        (0..along)
+            .map(|k| {
+                let ((a0, b0), (a1, b1), h) = match s {
+                    XM => ((0, k), (1, k), dx),
+                    XP => ((nx - 1, k), (nx - 2, k), dx),
+                    YM => ((k, 0), (k, 1), dy),
+                    _ => ((k, ny - 1), (k, ny - 2), dy),
+                };
+                if self.solid[b0 * nx + a0] || self.solid[b1 * nx + a1] {
+                    f64::NAN
+                } else {
+                    (8.0 * tw - 9.0 * t(a0, b0) + t(a1, b1)) / (3.0 * h)
+                }
+            })
+            .collect()
     }
 
     /// Turn the temperature transport on or off. `side_t`: see the field; `body`: one
@@ -785,7 +813,13 @@ impl Flow {
                     let tb = if tb.is_finite() { tb } else { tc };
                     Some((w * tb + dif(tb), 3))
                 }
-                Side::Outflow => Some((w * tc, 4)),
+                // open side: what leaves carries the cell's temperature; what is drawn in
+                // is ambient air (the side's temperature, else the buoyancy reference)
+                Side::Outflow => {
+                    let inward = if fluid_hi { w > 0.0 } else { w < 0.0 };
+                    let amb = if tb.is_finite() { tb } else if self.gravity != 0.0 { self.t_ref } else { tc };
+                    Some((w * if inward { amb } else { tc }, 4))
+                }
                 Side::Wall | Side::Moving(_) if tb.is_finite() => Some((dif(tb), 2)),
                 _ => None,
             }

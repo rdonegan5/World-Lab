@@ -97,6 +97,17 @@ Nu 2.262 vs 2.243 at Ra = 10⁴ on 40² (0.85%) and 4.578 vs 4.519 at Ra = 10⁵
 (1.3%), with the peak centreline velocities within 1%. Natively the error halves
 or better with each grid refinement (Ra = 10⁴: 1.39% on 32², 0.61% on 48²).
 
+Open sides carry a **surroundings temperature**: air drawn in through an outflow side
+comes in at it (it used to re-enter at the temperature of the cell beside it, so
+warm air leaving at the top was fed back in and an open domain kept heating up and
+speeding up), and it becomes the buoyancy reference, so still outside air is in
+balance. Validated: a **hot vertical plate in open air** (the left side, 10 cm,
+20 K above the air; the other three sides open) vs the laminar similarity solution
+Nu_x = (Gr_x/4)^¼·g(Pr) (Ostrach 1953, LeFevre's fit for g): over 0.3–0.8 of the
+plate the local Nusselt number is within 10.6% (mean 5.7%) on 30×60, 4.7% (mean
+1.7%) on 60×120 and 5.0% (mean 2.0%) on 80×160; the rest is the finite box and the
+open top. "Hot plate in still air" shows it, with the local Nu along the plate.
+
 Working with shapes: left-drag moves a shape, the arrow keys nudge it (Shift for
 fine steps), Ctrl+D duplicates, Delete removes, Ctrl+Z / Ctrl+Shift+Z undo and redo.
 Hovering highlights what a click would hit; a right-click opens a menu for that
@@ -115,7 +126,7 @@ double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
 
 `&sway=0` turns the sway off in a link.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotpipe|wing|step|blank`,
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotplate|hotpipe|wing|step|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
 `&view=mat`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
 
@@ -135,12 +146,12 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 21 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 22 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
   temperature preserved, heat balance round a hot body, de Vahl Davis heated box at
-  Ra = 10⁴ on two grids; implicit diffusion reaching the same steady states (heated box,
+  Ra = 10⁴ on two grids, hot vertical plate in open air vs the similarity solution on two grids; implicit diffusion reaching the same steady states (heated box,
   Poiseuille, heated channel, Ghia cavity) and its operators matching the explicit ones).
   `cargo test --release --test fluid -- --ignored` adds the
   slower Ra = 10⁵ check.
@@ -159,8 +170,9 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   and a deformation share link, then air flow: side brush, obstacles, mass
   balance, divergence, the cavity and channel checks and a flow share link, then
   heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
-  stays at one temperature; natural convection vs de Vahl Davis; right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (88 checks).
+  stays at one temperature; natural convection vs de Vahl Davis and the hot plate vs the
+  similarity solution; right-click menus,
+  dragging, undo/redo, the 3D view and its depth cues (93 checks).
 
 ## Build and check
 

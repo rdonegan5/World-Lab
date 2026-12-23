@@ -320,6 +320,18 @@ pub unsafe extern "C" fn ws_flow_side_heat(h: *mut Flow, s: u32) -> f64 {
     }
 }
 
+/// Wall-normal temperature gradient into the fluid (K/m) on each face of side s (ny faces
+/// for the left/right sides, nx for the bottom/top), NaN where no fixed temperature.
+/// # Safety
+/// `out` must hold ny (s < 2) or nx (s ≥ 2) f64.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_side_grad(h: *mut Flow, s: u32, out: *mut f64) {
+    if s < 4 {
+        let g = (*h).side_grad(s as usize);
+        std::slice::from_raw_parts_mut(out, g.len()).copy_from_slice(&g);
+    }
+}
+
 /// Nusselt number on column i of a channel with fixed-temperature bottom and top walls
 /// (hydraulic diameter dh).
 ///

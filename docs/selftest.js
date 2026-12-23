@@ -162,6 +162,16 @@
     check('heated box: peak centreline velocity within 3% of 16.18 α/H', Math.abs(uPeak / 16.178 - 1) < 0.03, uPeak);
     check('heated box: warm fluid rises next to the hot wall', fs.check && fs.check.chart.series[2].pts.slice(0, 5).every(([, v]) => v > 0));
     check('heated box runs with implicit diffusion (diffusion would limit the step)', fs.implicit === 1 && /diffusion: implicit/.test((WS.renderStatus(), $('status').textContent)));
+    // 25. hot vertical plate in open air vs the similarity solution (30×60 grid)
+    WS.preset('hotplate'); S.flow.buoy = false; WS.apply(false);
+    check('hot plate without buoyancy: hint to turn it on', WS.flowState().case.kind === 'hint' && /buoyancy/.test(WS.flowState().case.text));
+    WS.preset('hotplate'); S.N = 30; WS.apply(false); fs = WS.flowState();
+    check('hot plate in open air detected (similarity solution)', fs.case.kind === 'plate' && !fs.case.down, fs.case && (fs.case.kind + ' ' + (fs.case.text || '')));
+    WS.flowAdvanceTo(3, 30); fs = WS.flowState();
+    check('hot plate: local Nu within 15% of the similarity solution on 30×60', fs.check && fs.check.main < 0.15, fs.check && `${fs.check.main} ${fs.check.extra}`);
+    const nuX = fs.check ? fs.check.chart.series[1].pts.filter(([x]) => x > 0.2 && x < 0.8) : [];
+    check('hot plate: local Nu grows along the plate (thickening layer, Nu_x ∝ x^¾)', nuX.length > 10 && nuX[nuX.length - 1][1] > 1.5 * nuX[0][1], nuX.length && `${nuX[0][1]} ${nuX[nuX.length - 1][1]}`);
+    check('hot plate: air drawn in stays at the surroundings temperature (no runaway)', fs.vmax < 0.3, fs.vmax);
     S.flow.buoy = false; S.flow.heat = false;
     // 23. right-click menu, drag, undo, 3D view
     WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); await tick();
