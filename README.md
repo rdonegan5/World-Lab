@@ -12,7 +12,10 @@ simulation can show its error against a known analytic or reference solution.
 - `core/` Rust solver crate (f64, no dependencies), compiled natively and to
   `wasm32-unknown-unknown` with plain C-ABI exports (no wasm-bindgen needed).
   - `grid.rs` cell grid, materials, BCs (fixed T, heat flux, convection,
-    insulated), cell-centred finite-volume assembly `C dT/dt = -K T + b`
+    radiation, insulated; radiation solves the surface temperature per face by Newton and the
+    stage solves linearise it, so steps and Steady state stay implicit; conductivity may vary
+    with temperature, k = k₃₀₀(1 + β(T − 300 K)), with K and b rebuilt at each iterate (Picard,
+    so the matrix stays symmetric for PCG)), cell-centred finite-volume assembly `C dT/dt = -K T + b`
   - `integrate.rs` method of lines: backward Euler, BDF2 (variable step),
     L-stable SDIRK2(1) and SDIRK3(2) with embedded, filtered error estimates and
     adaptive steps; steady solve
@@ -49,7 +52,9 @@ simulation can show its error against a known analytic or reference solution.
 No framework: `docs/index.html`, `docs/app.js` and `docs/worldsim_core.wasm`.
 Draw rectangles, circles and polygons (or import an SVG), give each shape a
 material (copper, aluminium, steels, glass, concrete, wood, water, air) and each
-edge a boundary condition (fixed T, heat flux, convection, insulated), then run.
+edge a boundary condition (fixed T, heat flux, convection, radiation εσ(T⁴ − T_sur⁴)
+with optional convection, insulated), then run. "k varies with T" uses handbook
+slopes of k(T) per material (stainless conducts better hot, carbon steel worse).
 Live colour field, probes with a plot and CSV export, step-size/CG/energy-balance
 status, steady-state jump. When the setup matches a textbook case (2D plate,
 1D slab, plane wall with convection, semi-infinite solid) the Validation panel
@@ -128,6 +133,15 @@ warm-up" (on by default) gives the solids the fluid's heat capacity: the steady 
 is the same, reached in fluid time instead of the solid's (aluminium stores 2000× more
 heat per volume than air).
 
+**Isotherms and heat-flux arrows** ("isotherms" and "heat flux" next to "fit colours";
+`&iso=1&flux=1` in a link): lines of equal temperature at round steps (marching squares
+through the cell centres) and arrows of the conducted heat flux q = −k∇T with each
+cell's own k, on the Heat result and on the air-flow temperature view (there the
+conducted part only). In "Double glazing" the arrows are the same length through glass
+and air: one flux crosses every layer. **Steady state** now also runs buoyancy-only
+flows and pure conduction (still fluid), and with real heat capacities it runs to the
+steady state with fast warm-up, then switches back.
+
 Implicit temperature steps use the L-stable IMEX scheme ARS(2,2,2) (Ascher, Ruuth &
 Spiteri 1997) instead of Crank–Nicolson: a well-conducting solid with a small heat
 capacity is very stiff, and Crank–Nicolson let it ring (alternating ±1e-4 K for
@@ -156,7 +170,7 @@ double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
 
 URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
-`&view=mat`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
+`&view=mat`, `&iso=1`, `&flux=1`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
 
 ## Start it on your PC
 
@@ -174,21 +188,23 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 24 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 29 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
   temperature preserved, heat balance round a hot body, de Vahl Davis heated box at
   Ra = 10⁴ on two grids, hot vertical plate in open air vs the similarity solution on two grids; implicit diffusion reaching the same steady states (heated box,
   Poiseuille, heated channel, Ghia cavity) and its operators matching the explicit ones, also with
-  conducting obstacles; conjugate heat: exact layered wall, energy balance of a heated block in a stream).
+  conducting obstacles; conjugate heat: exact layered wall, energy balance of a heated block in a stream; radiation:
+  exact steady radiating slab (steady and time-stepped), radiative cooling vs the closed-form lumped T⁴ law; k(T): exact Kirchhoff slab at second order, steady
+  and time-stepped, energy balance with every boundary kind, the rebuilt system equal to the assembly).
   `cargo test --release --test fluid -- --ignored` adds the
   slower Ra = 10⁵ check.
-- `node --test tests/wasm.test.mjs`: 11 tests of the WASM build (air flow: mass
+- `node --test tests/wasm.test.mjs`: 13 tests of the WASM build (air flow: mass
   balance and divergence round an obstacle, heat from a hot body, heated box at
   Ra = 10³, reference helpers, exact layered wall through the conduction API; solid API: exact
   tension, cantilever vs beam theory; validation cases
-  match native, analytic helpers, exact steady linear profile, live-sim API:
+  match native, analytic helpers, exact steady linear profile, exact radiating slab (edge code 4), Kirchhoff slab through ws_sim_set_kt, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
   Heat Transfer JS core when that folder sits next to this one).
 - `node tools/page_test.mjs`: opens `docs/?selftest=1` in headless Edge/Chrome;
@@ -201,8 +217,11 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   heat in the flow: heated-channel Nusselt number, heat budget, a closed box that
   stays at one temperature; natural convection vs de Vahl Davis and the hot plate vs the
   similarity solution; conjugate heat (double glazing exact, the warm chip's energy balance,
-  a share link keeping a conducting body; the hot pipe in still air and its plume); right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (105 checks).
+  a share link keeping a conducting body; the hot pipe in still air and its plume; Steady state for
+  buoyancy-only flows and real heat capacities; isotherms and heat-flux arrows; red-hot copper cooling by radiation vs the lumped law and a share link
+  keeping ε, T_sur and h; the furnace wall with k(T) vs the Kirchhoff profile, its order-2
+  convergence study and a share link keeping k(T)); right-click menus,
+  dragging, undo/redo, the 3D view and its depth cues (121 checks).
 
 ## Build and check
 

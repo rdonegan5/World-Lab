@@ -465,7 +465,8 @@ unsafe fn sl<'a>(p: *const f64, n: usize) -> &'a [f64] {
 /// Configure cells and boundary conditions. Arrays have one value per cell
 /// (`inside` 0/1, `k` W/mK, `rhoc` J/m³K, `source` W/m³, `t0` initial °C) or four per
 /// cell for the faces -x,+x,-y,+y (`bct` 0 insulated, 1 fixed T=a, 2 flux q=a W/m²,
-/// 3 convection h=a, T∞=b). With `keep` = 1 and an unchanged cell mask the current
+/// 3 convection h=a, T∞=b, 4 radiation ε=a to surroundings at b °C plus convection
+/// h=c (`bcc`, may be null = 0)). With `keep` = 1 and an unchanged cell mask the current
 /// temperatures and time are kept (live edits); otherwise the state restarts from `t0`.
 /// Returns the number of body cells.
 ///
@@ -482,6 +483,7 @@ pub unsafe extern "C" fn ws_sim_setup(
     bct: *const f64,
     bca: *const f64,
     bcb: *const f64,
+    bcc: *const f64,
     keep: u32,
 ) -> u32 {
     let s = &mut *sim;
@@ -490,6 +492,7 @@ pub unsafe extern "C" fn ws_sim_setup(
     let g = &mut s.grid;
     let (ins, kk, rc, src) = (sl(inside, n), sl(k, n), sl(rhoc, n), sl(source, n));
     let (bt, ba, bb) = (sl(bct, 4 * n), sl(bca, 4 * n), sl(bcb, 4 * n));
+    let bc3 = if bcc.is_null() { vec![0.0; 4 * n] } else { sl(bcc, 4 * n).to_vec() };
     for c in 0..n {
         g.inside[c] = ins[c] > 0.5;
         g.k[c] = kk[c].max(1e-12);
@@ -501,6 +504,7 @@ pub unsafe extern "C" fn ws_sim_setup(
                 1 => Bc::Fixed(ba[i]),
                 2 => Bc::Flux(ba[i]),
                 3 => Bc::Convection { h: ba[i], tinf: bb[i] },
+                4 => Bc::Radiation { eps: ba[i], tsur: bb[i], h: bc3[i] },
                 _ => Bc::Insulated,
             };
         }
@@ -519,6 +523,22 @@ pub unsafe extern "C" fn ws_sim_setup(
         }
     }
     nb as u32
+}
+
+/// Conductivity slope per cell, β (1/K), for the next `ws_sim_setup`: k(T) = k·(1 + β(T − 26.85 °C)),
+/// k given at 300 K. A null pointer sets every β to 0 (constant k).
+///
+/// # Safety
+/// `sim` must be a live handle; `kt` null or nx*ny f64.
+#[no_mangle]
+pub unsafe extern "C" fn ws_sim_set_kt(sim: *mut Sim, kt: *const f64) {
+    let g = &mut (*sim).grid;
+    let n = g.nx * g.ny;
+    if kt.is_null() {
+        g.kt.iter_mut().for_each(|v| *v = 0.0);
+    } else {
+        g.kt.copy_from_slice(sl(kt, n));
+    }
 }
 
 /// # Safety

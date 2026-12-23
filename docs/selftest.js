@@ -70,6 +70,33 @@
     // 12. editing a validated case switches the comparison off
     WS.preset('plate'); S.shapes[0].edges[0] = { t: 3, a: 10, b: 20, m: { t: 0, a: 0, b: 0 } }; WS.apply(true);
     check('edited plate is no longer a known case', !WS.state().caseInfo);
+    // 12b. radiation edges: red-hot copper follows the lumped T⁴ law; ε, T_sur and h survive a share link
+    WS.preset('glow'); WS.advanceTo(120);
+    let sr = WS.state();
+    check('glow: detected as lumped radiation', sr.caseInfo && sr.caseInfo.kind === 'lumprad' && sr.caseInfo.Bi < 0.01, sr.caseInfo && sr.caseInfo.kind);
+    const dropped = sr.err && 800 - sr.err.T[0];
+    check('glow: within 0.5% of ΔT of the lumped law, cooled > 150 K', sr.err && sr.err.valid && sr.err.max < 0.005 * sr.err.dT && dropped > 150, sr.err && `${sr.err.max} K, dropped ${dropped}`);
+    S.shapes[0].edges[1] = { ...S.shapes[0].edges[1], c: 15 }; WS.apply(true);
+    check('glow: adding convection leaves the lumped case', !WS.state().caseInfo);
+    WS.saveHash(); const linkR = location.hash;
+    WS.preset('plate'); history.replaceState(null, '', linkR); WS.loadHash(); await tick();
+    check('radiation edge survives a share link', S.shapes[0].edges[1].t === 4 && S.shapes[0].edges[1].a === 0.8 && S.shapes[0].edges[1].c === 15 && S.shapes[0].edges[0].c === 0);
+    // 12c. k(T): the furnace wall compares with the Kirchhoff profile at steady state, second order
+    WS.preset('kwall'); let sk = WS.state();
+    check('furnace wall: detected as the k(T) slab', sk.caseInfo && sk.caseInfo.kind === 'kslab', sk.caseInfo && sk.caseInfo.kind);
+    WS.advanceTo(5); sk = WS.state();
+    check('furnace wall: no comparison before the steady state', sk.err && !sk.err.valid);
+    $('steadyBtn').click(); sk = WS.state();
+    const midT = sk.field[Math.floor(sk.field.length / 2) + 40];
+    check('furnace wall: steady within 0.05 K of the Kirchhoff profile, bowed above the straight line', sk.err && sk.err.valid && sk.err.max < 0.05 && midT > 330, sk.err && `${sk.err.max} K, mid ${midT}`);
+    await WS.runStudy(); const kr = WS.state().study.rows, kp = Math.log2(kr[1].max / kr[2].max);
+    check('furnace wall: convergence study order ≈ 2', Math.abs(kp - 2) < 0.15, kp.toFixed(3));
+    WS.saveHash(); const linkK = location.hash;
+    WS.preset('plate'); check('examples without k(T) switch it off', !S.kT && !$('ktChk').checked);
+    history.replaceState(null, '', linkK); WS.loadHash(); await tick();
+    check('share link keeps "k varies with T"', S.kT && $('ktChk').checked && WS.state().caseInfo.kind === 'kslab');
+    $('ktChk').checked = false; $('ktChk').onchange();
+    check('unticking k(T) leaves the k(T) case', !WS.state().caseInfo || WS.state().caseInfo.kind !== 'kslab');
     // 13. convergence study in the browser
     WS.preset('wall'); S.N = 40; WS.apply(false); WS.advanceTo(30); await WS.runStudy();
     const rows = WS.state().study.rows, p = Math.log2(rows[1].max / rows[2].max);
@@ -197,6 +224,22 @@
     check('hot pipe: Nu within 30% of Churchill–Chu (information case)', fs.check && fs.check.main < 0.3, fs.check && fs.check.extra);
     { const T = WS.flowField(7), nx = 40, ny = Math.round(40 * 0.1 / 0.06), i = 20, dyc = 0.1 / ny, row = y => Math.floor(y / dyc);
       check('hot pipe: a warm plume rises (warmer above the pipe than below)', T && T[row(0.06) * nx + i] > T[row(0.012) * nx + i] + 1, T && `${T[row(0.06) * nx + i]} vs ${T[row(0.012) * nx + i]}`); }
+    // 28. Steady state button: buoyancy alone drives the flow; real heat capacities run to steady with fast warm-up
+    WS.preset('heatbox'); WS.apply(false); $('steadyBtn').click();
+    check('Steady state runs a buoyancy-only flow (heated box)', S.running === true, S.running);
+    S.running = false;
+    WS.preset('glazing'); S.flow.fast = false; WS.apply(false); $('steadyBtn').click();
+    check('Steady state with real heat capacities uses fast warm-up while it runs', S.running === true && WS.ffFast() === true, WS.ffFast());
+    S.running = false; S.flow.fast = true;
+    // 29. isotherms and heat-flux arrows
+    WS.setPhysics('heat'); WS.preset('insert'); WS.advanceTo(200); S.iso = true; S.hflux = true; WS.draw();
+    let ov = WS.overlay();
+    check('isotherms and heat-flux arrows drawn on the heat field', ov.levels >= 4 && ov.arrows >= 20, JSON.stringify(ov));
+    S.hflux = false; WS.draw(); ov = WS.overlay();
+    check('heat-flux arrows switch off', ov.arrows === 0 && ov.levels >= 4, JSON.stringify(ov));
+    WS.setPhysics('flow'); WS.preset('glazing'); WS.flowAdvanceTo(30, 20); S.hflux = true; WS.draw(); ov = WS.overlay();
+    check('isotherms and heat flux on the air-flow temperature view', ov.levels >= 4 && ov.arrows >= 20, JSON.stringify(ov));
+    S.iso = false; S.hflux = false;
     S.flow.buoy = false; S.flow.heat = false;
     // 23. right-click menu, drag, undo, 3D view
     WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); await tick();

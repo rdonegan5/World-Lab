@@ -5,25 +5,30 @@ const $ = id => document.getElementById(id);
 
 // ---------------------------------------------------------------- data
 // Thermal: near 300 K, Incropera Tables A.1–A.6 (k W/mK, rho kg/m³, c J/kgK).
+// bk: conductivity slope 1/K, k(T) = k·(1 + bk·(T − 26.85 °C)), fitted to Incropera's k at 300 and 600 K
+// (water and air: 300–350 / 300–400 K); 0 = no table data, kept constant.
 // Mechanical: E Pa, nu, at = thermal expansion 1/K (handbook values). fluid: not a solid.
 const MAT = {
-  copper:    { name: 'Copper', k: 401, rho: 8933, c: 385, E: 117e9, nu: 0.34, at: 16.5e-6, col: '#b87333' },
-  aluminium: { name: 'Aluminium', k: 237, rho: 2702, c: 903, E: 70e9, nu: 0.33, at: 23.1e-6, col: '#a8b2bd' },
-  steel:     { name: 'Carbon steel', k: 63.9, rho: 7832, c: 434, E: 200e9, nu: 0.29, at: 12e-6, col: '#6d7781' },
-  stainless: { name: 'Stainless steel 304', k: 14.9, rho: 7900, c: 477, E: 193e9, nu: 0.29, at: 17.3e-6, col: '#8d99a3' },
-  glass:     { name: 'Glass (plate)', k: 1.4, rho: 2500, c: 750, E: 70e9, nu: 0.22, at: 9e-6, col: '#9fd3d9' },
-  concrete:  { name: 'Concrete', k: 1.4, rho: 2300, c: 880, E: 30e9, nu: 0.2, at: 10e-6, col: '#a9a39a' },
-  wood:      { name: 'Wood (oak)', k: 0.17, rho: 545, c: 2385, E: 11e9, nu: 0.35, at: 5e-6, col: '#a0703c' },
-  water:     { name: 'Water (still)', k: 0.613, rho: 997, c: 4179, E: 0, nu: 0, at: 0, fluid: true, col: '#3d7fd1' },
-  air:       { name: 'Air (still)', k: 0.0263, rho: 1.161, c: 1007, E: 0, nu: 0, at: 0, fluid: true, col: '#d6e6f2' },
+  copper:    { name: 'Copper', k: 401, bk: -1.83e-4, rho: 8933, c: 385, E: 117e9, nu: 0.34, at: 16.5e-6, col: '#b87333' },
+  aluminium: { name: 'Aluminium', k: 237, bk: -8.4e-5, rho: 2702, c: 903, E: 70e9, nu: 0.33, at: 23.1e-6, col: '#a8b2bd' },
+  steel:     { name: 'Carbon steel', k: 63.9, bk: -7.9e-4, rho: 7832, c: 434, E: 200e9, nu: 0.29, at: 12e-6, col: '#6d7781' },
+  stainless: { name: 'Stainless steel 304', k: 14.9, bk: 1.1e-3, rho: 7900, c: 477, E: 193e9, nu: 0.29, at: 17.3e-6, col: '#8d99a3' },
+  glass:     { name: 'Glass (plate)', k: 1.4, bk: 0, rho: 2500, c: 750, E: 70e9, nu: 0.22, at: 9e-6, col: '#9fd3d9' },
+  concrete:  { name: 'Concrete', k: 1.4, bk: 0, rho: 2300, c: 880, E: 30e9, nu: 0.2, at: 10e-6, col: '#a9a39a' },
+  wood:      { name: 'Wood (oak)', k: 0.17, bk: 0, rho: 545, c: 2385, E: 11e9, nu: 0.35, at: 5e-6, col: '#a0703c' },
+  water:     { name: 'Water (still)', k: 0.613, bk: 1.8e-3, rho: 997, c: 4179, E: 0, nu: 0, at: 0, fluid: true, col: '#3d7fd1' },
+  air:       { name: 'Air (still)', k: 0.0263, bk: 2.85e-3, rho: 1.161, c: 1007, E: 0, nu: 0, at: 0, fluid: true, col: '#d6e6f2' },
 };
 const alphaOf = m => MAT[m].k / (MAT[m].rho * MAT[m].c);
+const T_REF = 26.85; // °C at which k is quoted (300 K)
+const kVaries = () => S.kT && S.shapes.some(s => MAT[s.mat].bk);
 // heat edge conditions
 const HBC = [
   { name: 'Insulated', col: '#9c9c9c', def: () => ({ t: 0, a: 0, b: 0 }) },
   { name: 'Fixed temperature', col: '#338ced', p: [['a', 'T', '°C', 'Surface held at this temperature']], def: () => ({ t: 1, a: 20, b: 0 }) },
   { name: 'Heat flux', col: '#e76624', p: [['a', 'q', 'W/m²', 'Positive = heat flowing into the body']], def: () => ({ t: 2, a: 1000, b: 0 }) },
   { name: 'Convection', col: '#0aac23', p: [['a', 'h', 'W/m²K', 'Still air 5–25, moving air 10–200, water 500–10 000'], ['b', 'T∞', '°C', 'Temperature of the fluid']], def: () => ({ t: 3, a: 10, b: 20 }) },
+  { name: 'Radiation', col: '#e24d8b', p: [['a', 'ε', '', 'Emissivity 0–1: polished metal 0.03–0.1, oxidised metal 0.6–0.9, paint and skin 0.9+'], ['b', 'T_sur', '°C', 'Temperature of the large surroundings it sees'], ['c', 'h', 'W/m²K', 'Convection to the air at T_sur as well (0 = radiation only)']], def: () => ({ t: 4, a: 0.8, b: 20, c: 0 }) },
 ];
 // deformation edge conditions
 const MBC = [
@@ -47,6 +52,7 @@ const FBC = [
 const FLUIDS = { air: { name: 'air', nu: 15.89e-6, rho: 1.1614, alpha: 22.5e-6, cp: 1007, k: 0.0263, beta: null },
   water: { name: 'water', nu: 0.858e-6, rho: 997, alpha: 0.147e-6, cp: 4179, k: 0.613, beta: 2.76e-4 } };
 const GRAV = 9.81;
+const SIGMA = 5.670374419e-8, KELVIN = 273.15; // Stefan–Boltzmann constant (W/m²K⁴), 0 °C in kelvin
 const betaOf = (fl, Tc) => fl.beta ?? 1 / (Tc + 273.15);
 const SIDE_NAMES = ['left', 'right', 'bottom', 'top']; // FFI order: XM, XP, YM, YP
 const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23']; // dark-mode categorical order
@@ -65,7 +71,7 @@ function withBufs(arrays, fn) { // copy JS arrays into fresh WASM buffers for on
 const S = {
   physics: 'heat', W: 0.1, H: 0.1, N: 80, shapes: [], probes: [],
   tool: 'select', snap: true, sel: null, draft: null, running: false, brush: null,
-  speed: 10, tol: 1e-3, view: 'field', smooth: false, fit: false, preset: '',
+  speed: 10, tol: 1e-3, view: 'field', smooth: false, fit: false, iso: false, hflux: false, kT: false, preset: '',
   solid: { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20 },
   flow: null,
   touched: { material: false, edges: false, fluid: false },
@@ -73,8 +79,8 @@ const S = {
 // side.T: inflow temperature, or a wall's fixed temperature (null = insulated); used when heat is on
 const defaultFlow = () => ({ fluid: 'air', view: 'speed', tracers: true, heat: false, buoy: false, sides: [{ t: 1, a: 0.05, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] });
 S.flow = defaultFlow();
-const newEdge = () => ({ t: 3, a: 10, b: 20, m: { t: 0, a: 0, b: 0 } });
-const cloneEdge = e => ({ t: e.t, a: e.a, b: e.b, m: { ...e.m } });
+const newEdge = () => ({ t: 3, a: 10, b: 20, c: 0, m: { t: 0, a: 0, b: 0 } });
+const cloneEdge = e => ({ t: e.t, a: e.a, b: e.b, c: e.c || 0, m: { ...e.m } });
 
 // ---------------------------------------------------------------- geometry
 function pip(x, y, pts) {
@@ -134,15 +140,16 @@ const edgeScale = (A, s, e) => edgeGeom(S.shapes[s], e).L / (A.flen[s + ':' + e]
 // Heat arrays for raster A
 function heatArrays(A) {
   const n = A.n, H = { k: new Float64Array(n).fill(1), rhoc: new Float64Array(n).fill(1), src: new Float64Array(n), t0: new Float64Array(n),
-    bct: new Float64Array(4 * n), bca: new Float64Array(4 * n), bcb: new Float64Array(4 * n) };
+    bct: new Float64Array(4 * n), bca: new Float64Array(4 * n), bcb: new Float64Array(4 * n), bcc: new Float64Array(4 * n), kt: new Float64Array(n) };
   for (let c = 0; c < n; c++) {
     if (!A.inside[c]) continue;
     const sh = S.shapes[A.owner[c]], m = MAT[sh.mat];
-    H.k[c] = m.k; H.rhoc[c] = m.rho * m.c; H.t0[c] = sh.T0; H.src[c] = sh.q || 0;
+    H.k[c] = m.k; H.rhoc[c] = m.rho * m.c; H.t0[c] = sh.T0; H.src[c] = sh.q || 0; H.kt[c] = S.kT ? m.bk || 0 : 0;
     for (let d = 0; d < 4; d++) {
       const s = A.fs[4 * c + d]; if (s < 0) continue;
       const e = A.fe[4 * c + d], bc = S.shapes[s].edges[e], sc = Math.min(1, edgeScale(A, s, e)), i = 4 * c + d;
-      H.bct[i] = bc.t; H.bca[i] = bc.a; H.bcb[i] = bc.b;
+      H.bct[i] = bc.t; H.bca[i] = bc.a; H.bcb[i] = bc.b; H.bcc[i] = bc.c || 0;
+      if (bc.t === 4) { H.bca[i] = bc.a * sc; H.bcc[i] = (bc.c || 0) * sc; } // partial edge: scale ε and h with the covered fraction
       if (bc.t === 2) H.bca[i] = bc.a * sc;
       if (bc.t === 3 && bc.a > 0 && sc < 1) { const r = (d < 2 ? A.g.dx : A.g.dy) / (2 * m.k); H.bca[i] = 1 / ((1 / bc.a + r) / sc - r); }
     }
@@ -154,19 +161,20 @@ function heatArrays(A) {
 let sim = 0, cur = null, P = { n: -1 }, field = new Float64Array(0);
 function buffers(n) {
   if (P.n === n) return;
-  if (P.n >= 0) for (const [key, len] of [['inside', 1], ['k', 1], ['rhoc', 1], ['src', 1], ['t0', 1], ['field', 1], ['bct', 4], ['bca', 4], ['bcb', 4]]) W.ws_free(P[key], len * P.n);
+  if (P.n >= 0) for (const [key, len] of [['inside', 1], ['k', 1], ['rhoc', 1], ['src', 1], ['t0', 1], ['field', 1], ['kt', 1], ['bct', 4], ['bca', 4], ['bcb', 4], ['bcc', 4]]) W.ws_free(P[key], len * P.n);
   P = { n };
-  for (const key of ['inside', 'k', 'rhoc', 'src', 't0', 'field']) P[key] = W.ws_alloc(n);
-  for (const key of ['bct', 'bca', 'bcb']) P[key] = W.ws_alloc(4 * n);
+  for (const key of ['inside', 'k', 'rhoc', 'src', 't0', 'field', 'kt']) P[key] = W.ws_alloc(n);
+  for (const key of ['bct', 'bca', 'bcb', 'bcc']) P[key] = W.ws_alloc(4 * n);
 }
 function makeSim(A, handle, keep) {
   if (!handle) handle = W.ws_sim_new(A.g.nx, A.g.ny, A.g.dx, A.g.dy);
   const H = heatArrays(A);
   buffers(A.n);
   f64(P.inside, A.n).set(A.inside);
-  for (const key of ['k', 'rhoc', 'src', 't0']) f64(P[key], A.n).set(H[key]);
-  for (const key of ['bct', 'bca', 'bcb']) f64(P[key], 4 * A.n).set(H[key]);
-  A.nb = W.ws_sim_setup(handle, P.inside, P.k, P.rhoc, P.src, P.t0, P.bct, P.bca, P.bcb, keep ? 1 : 0);
+  for (const key of ['k', 'rhoc', 'src', 't0', 'kt']) f64(P[key], A.n).set(H[key]);
+  W.ws_sim_set_kt(handle, P.kt);
+  for (const key of ['bct', 'bca', 'bcb', 'bcc']) f64(P[key], 4 * A.n).set(H[key]);
+  A.nb = W.ws_sim_setup(handle, P.inside, P.k, P.rhoc, P.src, P.t0, P.bct, P.bca, P.bcb, P.bcc, keep ? 1 : 0);
   return handle;
 }
 function readField(handle, A) { W.ws_sim_field(handle, P.field); return Float64Array.from(f64(P.field, A.n)); }
@@ -341,6 +349,8 @@ function setupFlow(keep) {
 // per cell: k/k_fluid, ρc/(ρc)_fluid and the heat source q'''/(ρc)_fluid. "Fast warm-up" sets the solids' heat
 // capacity to the fluid's: the same steady state, reached in fluid time instead of the (often 1000× slower) solid's.
 const conducting = sh => isObstacle(sh) && sh.cond;
+// "Steady state" with real heat capacities: the run to steady uses the fluid's (same steady state), then switches back
+let ffFast = false;
 const shapeArea = sh => Math.abs(sh.pts.reduce((a, p, k) => { const q = sh.pts[(k + 1) % sh.pts.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
 function setConduction(A, solid) {
   const fl = fluidNow(), on = S.flow.heat && S.shapes.some(conducting);
@@ -349,7 +359,7 @@ function setConduction(A, solid) {
   for (let c = 0; c < A.n; c++) {
     if (!solid[c]) continue;
     const sh = S.shapes[A.owner[c]], m = MAT[sh.mat]; if (!sh.cond) continue;
-    kr[c] = m.k / fl.k; cr[c] = S.flow.fast !== false ? 1 : m.rho * m.c / rcf; src[c] = (sh.q || 0) / rcf;
+    kr[c] = m.k / fl.k; cr[c] = S.flow.fast !== false || ffFast ? 1 : m.rho * m.c / rcf; src[c] = (sh.q || 0) / rcf;
   }
   withBufs([kr, cr, src], (pk, pc, ps) => W.ws_flow_conduction(flow, pk, pc, ps));
 }
@@ -426,6 +436,7 @@ function moveTracers(dtSim, dtReal) {
 }
 function advanceFlow(dtReal) {
   if (!flow) return;
+  if (ffFast && !flowFF) { ffFast = false; setConduction(fA, fA.solid); }
   const t = fget(0), s0 = fget(2), t0 = performance.now();
   const target = flowFF ? t + 1e9 : t + S.speed * dtReal;
   const st = W.ws_flow_advance(flow, target, Math.max(1, Math.floor(35 / msPerFlowStep)));
@@ -435,7 +446,8 @@ function advanceFlow(dtReal) {
   if (st === 0) { S.running = false; flowFF = false; setPlay(); flash('The flow solver became unstable and stopped.'); }
   readFlow(); moveTracers(fget(0) - t, dtReal); sampleFlow();
   if (flowFF) {
-    const U = driverSpeed(), L = Math.max(S.W, S.H);
+    // speed scale: the flow's, or for still fluid (pure conduction) the diffusion speed α/L
+    const L = Math.max(S.W, S.H), U = Math.max(driverSpeed(), S.flow.heat ? fluidNow().alpha / L : 0);
     if (fget(6) * L / (U * U) < 1e-5 && (!S.flow.heat || fget(10) * L / U / tempSpan() < 1e-5)) { flowFF = false; S.running = false; setPlay(); flash('Steady state: the flow no longer changes.'); }
     else if (fget(0) > Math.max(300 * L / U, buoyOn() ? 1.5 * S.H * S.H / fluidNow().alpha : 0)) { flowFF = false; S.running = false; setPlay(); flash('No steady state: this flow keeps changing (it is unsteady).'); }
   }
@@ -718,6 +730,18 @@ function detectHeatCase() {
   const [B, R, T, L] = s.edges;
   const ins = e => e.t === 0, fix = e => e.t === 1, conv = e => e.t === 3;
   const base = { alpha, T0, k: m.k };
+  if (kVaries()) { // only the steady slab has an exact answer once k depends on T (Kirchhoff transform)
+    const ks = (axis, a, b, o1, o2) => fix(a) && fix(b) && a.a !== b.a && ins(o1) && ins(o2) &&
+      { ...base, kind: 'kslab', steadyOnly: true, axis, T1: a.a, T2: b.a, bk: m.bk, name: `Slab along ${axis} with k(T), faces at ${a.a} and ${b.a} °C (steady)`,
+        formula: 'k = k_ref(1 + β(T − T_ref)), T_ref = 300 K. Kirchhoff: Θ = ∫k dT / k_ref = (T − T_ref) + β(T − T_ref)²/2 is a straight line between the faces, so T = T_ref + (√(1 + 2βΘ) − 1)/β' };
+    return ks('x', L, R, B, T) || ks('y', B, T, L, R) || null;
+  }
+  const rad = e => e.t === 4 && !e.c && e.a > 0 && e.a === B.a && e.b === B.b;
+  if ([B, R, T, L].every(rad) && B.b !== T0) {
+    const Ta = T0 + KELVIN, Ts = B.b + KELVIN, hr = B.a * SIGMA * (Ta * Ta + Ts * Ts) * (Ta + Ts), Lc = S.W * S.H / (2 * (S.W + S.H));
+    return { ...base, kind: 'lumprad', model: true, eps: B.a, Tsur: B.b, Bi: hr * Lc / m.k, K: B.a * SIGMA / (m.rho * m.c * Lc),
+      name: `Lumped body radiating to ${B.b} °C surroundings (ε = ${B.a})`, formula: 'ρcV dT/dt = −εσA(T⁴ − T_sur⁴), solved in closed form: F(T) = [ln|(T − Tₛ)/(T + Tₛ)| − 2 atan(T/Tₛ)]/(4Tₛ³) = F(T₀) − (εσA/ρcV)·t' };
+  }
   if ([B, R, T, L].every(fix) && [R, T, L].every(e => e.a === B.a))
     return { ...base, kind: 'plate', Ts: B.a, name: '2D plate, all edges at fixed T', formula: 'θ = θ₁(x/W, αt/W²)·θ₁(y/H, αt/H²), θ₁ = Σ 4/(nπ) sin(nπξ) e^(−n²π²Fo)' };
   const slab = (axis, a, b, o1, o2) => fix(a) && fix(b) && a.a === b.a && ins(o1) && ins(o2) &&
@@ -731,10 +755,16 @@ function detectHeatCase() {
     semi('x', L, false, R, B, T) || semi('x', R, true, L, B, T) || semi('y', B, false, T, L, R) || semi('y', T, true, B, L, R) || null;
 }
 function exactField(cs, A, t) {
+  if (cs && cs.kind === 'kslab') return kslabField(cs, A);
   if (!cs || !(t > 0)) return null;
   const { nx, ny, dx, dy } = A.g, out = new Float64Array(A.n).fill(NaN);
   const xs = i => (i + 0.5) * dx, ys = j => (j + 0.5) * dy;
   let valid = true, note = '';
+  if (cs.kind === 'lumprad') {
+    const T = lumpedRad(cs, t); out.fill(T);
+    valid = cs.Bi < 0.1; if (!valid) note = `Biot number ${cs.Bi.toPrecision(2)} ≥ 0.1: the inside is not uniform enough for the lumped model.`;
+    return { T: out, valid, note, dT: Math.abs(cs.T0 - cs.Tsur), params: `lumped T = ${T.toFixed(2)} °C · radiative Biot ${cs.Bi.toPrecision(2)}` };
+  }
   if (cs.kind === 'plate') {
     const cx = Array.from({ length: nx }, (_, i) => W.ws_slab_theta(xs(i) / S.W, cs.alpha * t / S.W ** 2));
     const cy = Array.from({ length: ny }, (_, j) => W.ws_slab_theta(ys(j) / S.H, cs.alpha * t / S.H ** 2));
@@ -762,6 +792,26 @@ function exactField(cs, A, t) {
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out[j * nx + i] = prof[cs.axis === 'x' ? i : j];
   return { T: out, valid, note, dT, params };
 }
+// steady slab with k = k₀(1 + β(T − T₀)): Θ(T) is linear between the faces
+function kslabField(cs, A) {
+  const { nx, ny, dx, dy } = A.g, out = new Float64Array(A.n).fill(NaN), b = cs.bk;
+  const th = T => (T - T_REF) + 0.5 * b * (T - T_REF) ** 2, inv = q => T_REF + (Math.sqrt(1 + 2 * b * q) - 1) / b;
+  const len = cs.axis === 'x' ? S.W : S.H, d = cs.axis === 'x' ? dx : dy, n1 = cs.axis === 'x' ? nx : ny;
+  const prof = Array.from({ length: n1 }, (_, i) => inv(th(cs.T1) + (th(cs.T2) - th(cs.T1)) * (i + 0.5) * d / len));
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out[j * nx + i] = prof[cs.axis === 'x' ? i : j];
+  const mid = inv(0.5 * (th(cs.T1) + th(cs.T2))), q = cs.k * Math.abs(th(cs.T1) - th(cs.T2)) / len;
+  return { T: out, valid: true, note: '', dT: Math.abs(cs.T1 - cs.T2),
+    params: `midplane ${mid.toFixed(1)} °C (constant k would give ${(0.5 * (cs.T1 + cs.T2)).toFixed(1)}), heat flux ${fmtE(q)} W/m²` };
+}
+// lumped radiative cooling (or heating): invert F(T) = F(T₀) − K t by bisection (F is increasing in T)
+function lumpedRad(cs, t) {
+  const a = cs.Tsur + KELVIN, T0 = cs.T0 + KELVIN;
+  const F = T => (Math.log(Math.abs((T - a) / (T + a))) - 2 * Math.atan(T / a)) / (4 * a ** 3), target = F(T0) - cs.K * t;
+  let lo = Math.min(T0, a), hi = Math.max(T0, a);
+  for (let i = 0; i < 200 && hi - lo > 1e-12 * hi; i++) { const mid = (lo + hi) / 2; if ((F(mid) < target) === (T0 > a)) lo = mid; else hi = mid; }
+  return (lo + hi) / 2 - KELVIN;
+}
+function steadyErr() { const ex = exactField(caseInfo, cur, 0); return { ...errorsOf(field, ex.T, cur), ...ex }; }
 function errorsOf(T, ex, A) {
   let mx = 0, s2 = 0, n = 0;
   for (let c = 0; c < A.n; c++) if (A.inside[c]) { const e = Math.abs(T[c] - ex[c]); mx = Math.max(mx, e); s2 += e * e; n++; }
@@ -873,7 +923,7 @@ function updateRange() {
     if (hi - lo < 1e-6) { const m = isFinite(lo) ? (lo + hi) / 2 : 20; lo = m - 0.5; hi = m + 0.5; }
     range = [lo, hi]; return;
   }
-  for (const s of S.shapes) { add(s.T0); for (const e of s.edges) { if (e.t === 1) add(e.a); if (e.t === 3) add(e.b); } }
+  for (const s of S.shapes) { add(s.T0); for (const e of s.edges) { if (e.t === 1) add(e.a); if (e.t === 3 || e.t === 4) add(e.b); } }
   for (const v of field) add(v);
   if (!(hi > lo)) { lo = (isFinite(lo) ? lo : 20) - 1; hi = lo + 2; }
   range = [lo, hi];
@@ -925,6 +975,7 @@ function draw() {
       offCtx.putImageData(img, 0, 0);
       ctx.imageSmoothingEnabled = S.smooth;
       ctx.drawImage(off, x0, y0, wpx, hpx);
+      if (!matView && (S.iso || S.hflux)) drawIsoFlux(field, nx, ny, cur.g.dx, cur.g.dy, c => cur.inside[c] ? MAT[S.shapes[cur.owner[c]].mat].k : 0, ...range);
     }
   }
   // edges, coloured by the condition of the current physics (in air flow obstacle edges are walls)
@@ -1162,6 +1213,71 @@ function drawSolid() {
 }
 const SEQ_AIR = lut(['#123034', '#14505a', '#137a85', '#1fa6a8', '#5fcfc4', '#a8ecdf', '#effffb']); // speed (one hue, dark → light)
 const flowLut = () => S.flow.view === 'speed' ? SEQ_AIR : DIVERGING; // temperature uses the Heat tab's cold ↔ hot colours
+// Isotherms (marching squares through the cell centres, at round temperature steps) and conduction heat-flux
+// arrows q = −k∇T on a coarse grid. T: cell temperatures; kOf(c): conductivity of cell c, or 0 where no heat
+// is computed (outside the shapes, obstacles that hold their temperature).
+function drawIsoFlux(T, nx, ny, dx, dy, kOf, lo, hi) {
+  if (!(hi > lo)) return { levels: 0, arrows: 0 };
+  const ok = c => kOf(c) > 0 && Number.isFinite(T[c]);
+  const X = i => toPx((i + 0.5) * dx, 0)[0], Y = j => toPx(0, (j + 0.5) * dy)[1];
+  let levels = 0, arrows = 0;
+  if (S.iso) {
+    // levels strictly inside the range: one at exactly the lowest or highest set temperature only traces round-off
+    const st = niceStep((hi - lo) / 10), eps = 1e-6 * (hi - lo), first = Math.ceil((lo + eps) / st) * st;
+    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(10,10,10,0.55)';
+    ctx.beginPath();
+    for (let v = first; v < hi - eps; v += st) {
+      levels++;
+      for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+        const c = [j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i];
+        if (!c.every(ok)) continue;
+        const t = c.map(k => T[k] - v);
+        // corners (i,j) (i+1,j) (i+1,j+1) (i,j+1); crossing points on the four sides of the square
+        const P = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], pts = [];
+        for (let e = 0; e < 4; e++) {
+          const a = t[e], b = t[(e + 1) % 4];
+          if ((a < 0) !== (b < 0)) { const f = a / (a - b), [ia, ja] = P[e], [ib, jb] = P[(e + 1) % 4]; pts.push([X(ia) + f * (X(ib) - X(ia)), Y(ja) + f * (Y(jb) - Y(ja))]); }
+        }
+        if (pts.length === 2) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); }
+        else if (pts.length === 4) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); ctx.moveTo(...pts[2]); ctx.lineTo(...pts[3]); }
+      }
+    }
+    ctx.stroke();
+  }
+  if (S.hflux) {
+    // sample every ~26 px; gradient by central differences inside, one-sided at the edge of the heat region
+    const pxCell = Math.min(X(1) - X(0), Y(0) - Y(1)), every = Math.max(1, Math.round(26 / Math.max(pxCell, 1e-9)));
+    const samp = [];
+    for (let j = Math.floor(every / 2); j < ny; j += every) for (let i = Math.floor(every / 2); i < nx; i += every) {
+      const c = j * nx + i; if (!ok(c)) continue;
+      const g = (a, b, h) => ok(a) && ok(b) ? (T[b] - T[a]) / (2 * h) : ok(b) ? (T[b] - T[c]) / h : ok(a) ? (T[c] - T[a]) / h : 0;
+      const gx = g(i > 0 ? c - 1 : -1, i + 1 < nx ? c + 1 : -1, dx), gy = g(j > 0 ? c - nx : -1, j + 1 < ny ? c + nx : -1, dy);
+      const k = kOf(c); samp.push([i, j, -k * gx, -k * gy]);
+    }
+    const mags = samp.map(([, , a, b]) => Math.hypot(a, b)).sort((a, b) => a - b), ref = mags[Math.floor(0.95 * (mags.length - 1))] || 0;
+    if (ref > 0) {
+      const len = 0.85 * every * pxCell;
+      ctx.lineCap = 'round';
+      for (const pass of [0, 1]) {
+        ctx.strokeStyle = pass ? 'rgba(255,255,255,0.95)' : 'rgba(0,0,0,0.6)'; ctx.lineWidth = pass ? 1.4 : 3.2;
+        ctx.beginPath();
+        for (const [i, j, qx, qy] of samp) {
+          const m = Math.hypot(qx, qy); if (m < 0.03 * ref) continue;
+          const l = len * Math.min(1, m / ref), ux = qx / m, uy = -qy / m; // screen y points down
+          const cx = X(i), cy = Y(j), ax = cx - 0.5 * l * ux, ay = cy - 0.5 * l * uy, bx = cx + 0.5 * l * ux, by = cy + 0.5 * l * uy, hd = Math.min(5, 0.35 * l);
+          ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+          ctx.moveTo(bx - hd * (ux - 0.6 * uy), by - hd * (uy + 0.6 * ux)); ctx.lineTo(bx, by); ctx.lineTo(bx - hd * (ux + 0.6 * uy), by - hd * (uy - 0.6 * ux));
+          if (!pass) arrows++;
+        }
+        ctx.stroke();
+      }
+      ctx.lineCap = 'butt';
+    }
+  }
+  overlayStats = { levels, arrows };
+  return overlayStats;
+}
+let overlayStats = { levels: 0, arrows: 0 };
 function drawFlow(x0, y0, wpx, hpx) {
   const { nx, ny } = fA.g, L = flowLut(), [lo, hi] = frange, inv = 255 / (hi - lo);
   off.width = nx; off.height = ny;
@@ -1178,6 +1294,10 @@ function drawFlow(x0, y0, wpx, hpx) {
   offCtx.putImageData(img, 0, 0);
   ctx.imageSmoothingEnabled = S.smooth;
   ctx.drawImage(off, x0, y0, wpx, hpx);
+  if (S.flow.view === 'temp' && S.flow.heat && (S.iso || S.hflux)) {
+    const fl = fluidNow(), { dx, dy } = fA.g;
+    drawIsoFlux(ffield, nx, ny, dx, dy, c => !fA.solid[c] ? fl.k : S.shapes[fA.owner[c]].cond ? MAT[S.shapes[fA.owner[c]].mat].k : 0, lo, hi);
+  }
   if (S.flow.tracers && tr) {
     ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.2;
     ctx.beginPath();
@@ -1356,7 +1476,8 @@ function sample(force) {
   hist.t.push(t);
   S.probes.forEach((p, k) => { (hist.probes[k] ||= []).push(probeValue(p)); });
   lastErr = null;
-  if (caseInfo && t > 0 && !steadied) { const ex = exactField(caseInfo, cur, t); if (ex) lastErr = { ...errorsOf(field, ex.T, cur), ...ex }; }
+  if (caseInfo && caseInfo.steadyOnly) lastErr = steadied ? steadyErr() : { valid: false, note: 'The exact answer is for the steady state: press Steady state (or run until nothing changes).' };
+  else if (caseInfo && t > 0 && !steadied) { const ex = exactField(caseInfo, cur, t); if (ex) lastErr = { ...errorsOf(field, ex.T, cur), ...ex }; }
   hist.err.push(lastErr && lastErr.valid ? lastErr.max : NaN);
   if (hist.t.length > 3000) { const keep = (_, i) => i % 2 === 0 || i === hist.t.length - 1; hist.t = hist.t.filter(keep); hist.err = hist.err.filter(keep); hist.probes = hist.probes.map(a => a.filter(keep)); }
 }
@@ -1441,7 +1562,8 @@ function setHint() {
 
 // ---------------------------------------------------------------- guide (steps + next)
 function flowGuide() {
-  const sd = S.flow.sides, driven = sd.some(s => (s.t === 1 || s.t === 3) && s.a !== 0) || (buoyOn() && rayleigh() > 0);
+  // something to compute: a moving fluid, buoyancy, or heat conducting through still fluid and bodies (a detected case)
+  const sd = S.flow.sides, driven = sd.some(s => (s.t === 1 || s.t === 3) && s.a !== 0) || (buoyOn() && rayleigh() > 0) || !!(flowCase && flowCase.kind === 'layers');
   const inflow = sd.some(s => s.t === 1 && s.a !== 0), out = sd.some(s => s.t === 2);
   const chk = lastFlowCheck && Number.isFinite(lastFlowCheck.main);
   const st = { shape: true, material: S.touched.fluid, edges: driven && (!inflow || out), run: fget(0) > 0, check: !!(flowCase && flowCase.kind !== 'hint' && chk) };
@@ -1477,6 +1599,8 @@ function guideState() {
   else if (!st.run) next = heat ? { step: 'run', txt: 'Press Run and watch the heat spread. Place probes to plot temperatures over time.', act: ['Run', toggleRun] }
     : { step: 'run', txt: 'The part could not be solved: it is not held. Add a Fixed edge, or Rollers in two directions.', act: ['Fixed', () => armBrush(1)] };
   else if (!st.check) next = { step: 'check', txt: 'This setup has no textbook solution to compare with: keep exploring, or open an example marked "exact" to see the error.', act: ['Examples', openExamples] };
+  else if (heat && caseInfo && caseInfo.steadyOnly && !steadied) next = { step: 'check', txt: 'The exact answer for k(T) is the steady state: jump to it and compare in Check.', act: ['Steady state', () => $('steadyBtn').click()] };
+  else if (heat && caseInfo && caseInfo.model) next = { step: 'check', txt: 'Compare with the lumped model in Check: the gap is the temperature spread inside the body. Try a lower-conductivity material and watch the Biot number grow.', act: null };
   else next = { step: 'check', txt: heat ? 'Compare with the exact solution in Check, then run a convergence study to watch the error shrink.' : 'Compare with the textbook answer in Check, then run a convergence study as the grid refines.', act: ['Convergence study', runStudy] };
   return { st, next };
 }
@@ -1525,7 +1649,7 @@ function paintSide(k) {
 function setFlowSide(k, obj) { S.flow.sides[k] = obj; S.touched.edges = true; setupFlow(true); renderAll(); saveHash(); }
 function paintEdge(s, e) {
   const ed = S.shapes[s].edges[e];
-  if (S.physics === 'solid') ed.m = { ...S.brush }; else Object.assign(ed, { t: S.brush.t, a: S.brush.a, b: S.brush.b });
+  if (S.physics === 'solid') ed.m = { ...S.brush }; else Object.assign(ed, { t: S.brush.t, a: S.brush.a, b: S.brush.b, c: S.brush.c || 0 });
   S.touched.edges = true; S.sel = { s, e };
   apply(true);
 }
@@ -1566,12 +1690,12 @@ function renderSel() {
       `<div style="margin-top:6px"><button id="bcAll">Apply to all edges of this shape</button></div>`;
     const set = obj => { if (solidMode) ed.m = obj; else Object.assign(ed, obj); S.touched.edges = true; apply(true); };
     $(idp + 't').onchange = () => set(list[+$(idp + 't').value].def());
-    for (const k of ['a', 'b']) if ($(idp + k)) $(idp + k).onchange = () => set({ t: e.t, a: e.a, b: e.b, [k]: +$(idp + k).value });
+    for (const k of ['a', 'b', 'c']) if ($(idp + k)) $(idp + k).onchange = () => set({ t: e.t, a: e.a, b: e.b, ...(solidMode ? {} : { c: e.c || 0 }), [k]: +$(idp + k).value });
     $('bcAll').onclick = () => { sh.edges = sh.edges.map(old => solidMode ? { ...old, m: { ...ed.m } } : { ...cloneEdge(ed), m: { ...old.m } }); S.touched.edges = true; apply(true); };
   } else {
     const m = MAT[sh.mat];
     const props = S.physics === 'flow' ? (m.fluid ? 'Fluid: flows like the rest of the box.' : 'Obstacle: the fluid flows around it and sticks to its surface (no-slip).') : S.physics === 'solid' ? (m.fluid ? 'A fluid: it is left out of the deformation solve.' : `E = ${fmtPa(m.E)}, ν = ${m.nu}, thermal expansion ${(m.at * 1e6).toFixed(1)}×10⁻⁶/K, ρ = ${m.rho} kg/m³`)
-      : `k = ${m.k} W/mK, ρ = ${m.rho} kg/m³, c = ${m.c} J/kgK, α = ${alphaOf(sh.mat).toExponential(2)} m²/s`;
+      : `k = ${m.k} W/mK at 300 K${m.bk ? ` (${m.bk > 0 ? 'rises' : 'falls'} ${(100 * Math.abs(m.bk)).toPrecision(2)}% per K${S.kT ? ', used' : ': tick “k varies with T” to use it'})` : ' (no data on how it changes with T: kept constant)'}, ρ = ${m.rho} kg/m³, c = ${m.c} J/kgK, α = ${alphaOf(sh.mat).toExponential(2)} m²/s`;
     b.innerHTML = `<div class="muted">Shape ${sel.s + 1}: ${sh.pts.length} edges</div>
       <label class="row">Material <select id="s_mat">${Object.entries(MAT).map(([k, mm]) => `<option value="${k}" ${k === sh.mat ? 'selected' : ''}>${mm.name}</option>`).join('')}</select></label>
       <div class="muted">${props}</div>
@@ -1626,8 +1750,9 @@ function renderVal() {
   const errTxt = !e ? '<span class="muted small">Press Run to compare.</span>' : !e.valid ? `<span class="badge warn">comparison stopped</span> <span class="small">${e.note}</span>` :
     `<div class="big">${e.max.toExponential(2)} K <span class="small muted">max error</span></div>
      <div class="small">${(100 * e.max / (e.dT || 1)).toPrecision(2)}% of ΔT = ${e.dT.toPrecision(4)} K · RMS ${e.rms.toExponential(2)} K · ${e.params}</div>`;
-  b.innerHTML = `<div class="small"><span class="badge ok">exact solution</span> ${caseInfo.name}</div><div class="small muted" style="margin:4px 0">${caseInfo.formula}</div>${errTxt}`;
-  studyButton();
+  b.innerHTML = `<div class="small">${caseInfo.model ? '<span class="badge ref">reference model</span>' : '<span class="badge ok">exact solution</span>'} ${caseInfo.name}</div><div class="small muted" style="margin:4px 0">${caseInfo.formula}</div>${errTxt}` +
+    (caseInfo.model ? '<div class="small muted" style="margin-top:4px">The lumped model treats the body as one temperature, so what is left is mostly the real temperature spread inside it (about Bi × ΔT), not solver error: a finer grid will not shrink it.</div>' : '');
+  if (caseInfo.model) $('studyBody').innerHTML = ''; else studyButton();
 }
 function studyButton() {
   if (!study && !$('studyBtn')) {
@@ -1637,7 +1762,7 @@ function studyButton() {
 }
 async function runStudy() {
   const heat = S.physics === 'heat';
-  if (heat ? !caseInfo : !(solid && solid.case)) return;
+  if (heat ? !caseInfo || caseInfo.model : !(solid && solid.case)) return;
   S.running = false; setPlay(); studying = true;
   const t = heat ? (get(0) > 0 ? get(0) : 0.02 * Math.min(S.W, S.H) ** 2 / caseInfo.alpha) : 0;
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N].filter(N => { const g = dims(N); return g.nx * g.ny <= 90000; });
@@ -1645,7 +1770,7 @@ async function runStudy() {
   const box = $('studyBody');
   const show = msg => {
     const head = heat ? '<th>max error K</th><th>order</th><th>RMS K</th><th>order</th>' : '<th>error</th><th>order</th>';
-    box.innerHTML = `<div class="small" style="margin-top:6px">${heat ? `Convergence at t = ${fmtTime(t)} (time tolerance 1e-7·ΔT)` : 'Convergence as the grid refines'}</div>
+    box.innerHTML = `<div class="small" style="margin-top:6px">${heat ? caseInfo.steadyOnly ? 'Convergence of the steady state' : `Convergence at t = ${fmtTime(t)} (time tolerance 1e-7·ΔT)` : 'Convergence as the grid refines'}</div>
       <table><tr><th>cells across</th><th>${heat ? 'cells' : 'unknowns'}</th>${head}</tr>
       ${study.rows.map((r, i) => `<tr><td>${r.N}</td><td>${r.n}</td><td>${heat ? r.max.toExponential(2) : r.max.toExponential(2)}</td><td>${i ? Math.log2(study.rows[i - 1].max / r.max).toFixed(2) : ''}</td>${heat ? `<td>${r.rms.toExponential(2)}</td><td>${i ? Math.log2(study.rows[i - 1].rms / r.rms).toFixed(2) : ''}</td>` : ''}</tr>`).join('')}</table>
       <div class="small muted">${msg}</div>`;
@@ -1656,7 +1781,7 @@ async function runStudy() {
     const A = rasterize(N);
     if (heat) {
       const h = makeSim(A, 0, false), ex = exactField(caseInfo, A, t);
-      W.ws_sim_set_tol(h, 1e-7 * (ex.dT || 1), 3); W.ws_sim_advance(h, t, 1e9);
+      if (caseInfo.steadyOnly) W.ws_sim_steady(h); else { W.ws_sim_set_tol(h, 1e-7 * (ex.dT || 1), 3); W.ws_sim_advance(h, t, 1e9); }
       const T = readField(h, A); W.ws_sim_free(h);
       study.rows.push({ N, n: A.nb, ...errorsOf(T, ex.T, A) });
     } else {
@@ -1953,6 +2078,9 @@ function setTool(t) {
 document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 $('snap').onchange = () => { S.snap = $('snap').checked; };
 $('smooth').onchange = () => { S.smooth = $('smooth').checked; };
+$('isoChk').onchange = () => { S.iso = $('isoChk').checked; saveHash(); };
+$('ktChk').onchange = () => { S.kT = $('ktChk').checked; apply(true); };
+$('fluxChk').onchange = () => { S.hflux = $('fluxChk').checked; saveHash(); };
 function setFit(on) { S.fit = on; $('fitRange').checked = on; updateRange(); }
 $('fitRange').onchange = () => setFit($('fitRange').checked);
 document.querySelectorAll('input[name=view]').forEach(r => r.onchange = () => { S.view = r.value; });
@@ -1983,14 +2111,17 @@ $('stepBtn').onclick = () => { if (studying) return; if (S.physics === 'flow') a
 $('resetBtn').onclick = () => { S.running = false; flowFF = false; setPlay(); apply(false); };
 $('steadyBtn').onclick = () => {
   if (S.physics === 'flow') {
-    if (!S.flow.sides.some(s => (s.t === 1 || s.t === 3) && s.a !== 0)) { flash('Nothing drives the flow: add an inflow or a moving wall first.'); return; }
+    const driven = S.flow.sides.some(s => (s.t === 1 || s.t === 3) && s.a !== 0) || (buoyOn() && rayleigh() > 0) || (S.flow.heat && S.shapes.some(conducting));
+    if (!driven) { flash('Nothing drives the flow: add an inflow or a moving wall, or heat with "warm rises" on.'); return; }
     flowFF = true; S.running = true; lastFrame = performance.now(); setPlay();
+    if (S.flow.heat && S.flow.fast === false && S.shapes.some(conducting)) { ffFast = true; setConduction(fA, fA.solid);
+      flash('Running to the steady state with fast warm-up (same steady state; real heat capacities again afterwards)…'); return; }
     flash('Running as fast as possible until the flow stops changing…'); return;
   }
   if (!cur || cur.nb === 0) return;
-  if (!S.shapes.some(s => s.edges.some(e => e.t === 1 || (e.t === 3 && e.a > 0)))) { flash('No steady state: with only insulated or flux edges the temperature never settles.'); return; }
+  if (!S.shapes.some(s => s.edges.some(e => e.t === 1 || (e.t === 3 && e.a > 0) || (e.t === 4 && (e.a > 0 || e.c > 0))))) { flash('No steady state: with only insulated or flux edges the temperature never settles.'); return; }
   W.ws_sim_steady(sim); field = readField(sim, cur); updateRange();
-  steadied = true; lastErr = null; renderVal(); renderGuide();
+  steadied = true; lastErr = caseInfo && caseInfo.steadyOnly ? steadyErr() : null; renderVal(); renderGuide();
   flash('Steady state (t → ∞): temperatures no longer change; time and history are kept.');
 };
 function setSpeed(v) { S.speed = v; $('speed').value = Math.log10(v); $('speedTxt').textContent = `1 s = ${fmtTime(v)} simulated`; }
@@ -2088,7 +2219,7 @@ function importSvg(text) {
 
 // ---------------------------------------------------------------- examples
 const rect = (W, H) => [[0, 0], [W, 0], [W, H], [0, H]];
-const E = (t, a = 0, b = 0, m = [0, 0, 0]) => ({ t, a, b, m: { t: m[0], a: m[1], b: m[2] } });
+const E = (t, a = 0, b = 0, m = [0, 0, 0], c = 0) => ({ t, a, b, c, m: { t: m[0], a: m[1], b: m[2] } });
 const Mx = (t, a = 0, b = 0) => E(0, 0, 0, [t, a, b]); // edge with only a mechanical condition
 const EXAMPLES = [
   { id: 'plate', phys: 'heat', badge: 'exact', title: 'Copper plate cooling', desc: 'Edges held at 0 °C, starts at 100 °C. Compared with the 2D series solution.',
@@ -2099,6 +2230,10 @@ const EXAMPLES = [
     make: () => ({ W: 0.1, H: 0.02, shapes: [{ pts: rect(0.1, 0.02), mat: 'aluminium', T0: 300, edges: [E(0), E(3, 2000, 20), E(0), E(0)] }], probes: [{ x: 0.001, y: 0.01 }, { x: 0.099, y: 0.01 }] }) },
   { id: 'semi', phys: 'heat', badge: 'exact', title: 'Wood surface heated', desc: 'Surface suddenly at 100 °C: the erf solution for a semi-infinite solid.',
     make: () => ({ W: 0.02, H: 0.005, shapes: [{ pts: rect(0.02, 0.005), mat: 'wood', T0: 20, edges: [E(0), E(0), E(0), E(1, 100)] }], probes: [{ x: 0.001, y: 0.0025 }, { x: 0.004, y: 0.0025 }] }) },
+  { id: 'glow', phys: 'heat', badge: 'ref', title: 'Red-hot copper cooling by radiation', desc: 'A 2 cm copper bar at 800 °C losing heat only by radiation (ε 0.8): compared with the lumped T⁴ cooling law.',
+    make: () => ({ W: 0.02, H: 0.02, N: 40, fit: true, shapes: [{ pts: rect(0.02, 0.02), mat: 'copper', T0: 800, edges: [E(4, 0.8, 20), E(4, 0.8, 20), E(4, 0.8, 20), E(4, 0.8, 20)] }], probes: [{ x: 0.01, y: 0.01 }, { x: 0.001, y: 0.001 }] }) },
+  { id: 'kwall', phys: 'heat', badge: 'exact', title: 'Furnace wall: k changes with T', desc: 'Stainless steel, 600 °C inside, 20 °C outside. It conducts better hot, so the profile bows: exact by the Kirchhoff transform.',
+    make: () => ({ W: 0.05, H: 0.0125, kT: true, shapes: [{ pts: rect(0.05, 0.0125), mat: 'stainless', T0: 20, edges: [E(0), E(1, 20), E(0), E(1, 600)] }], probes: [{ x: 0.025, y: 0.006 }, { x: 0.0125, y: 0.006 }] }) },
   { id: 'sink', phys: 'heat', badge: null, title: 'Aluminium heat sink', desc: 'Base held at 80 °C, fins cooled by air. "Fit colours" shows the small gradients.',
     make: () => { const pts = [[0, 0], [0.1, 0], [0.1, 0.015], [0.09, 0.015], [0.09, 0.07], [0.08, 0.07], [0.08, 0.015], [0.055, 0.015], [0.055, 0.07], [0.045, 0.07], [0.045, 0.015], [0.02, 0.015], [0.02, 0.07], [0.01, 0.07], [0.01, 0.015], [0, 0.015]];
       return { W: 0.1, H: 0.08, fit: true, shapes: [{ pts, mat: 'aluminium', T0: 20, edges: pts.map((_, i) => i === 0 ? E(1, 80, 0, [1, 0, 0]) : E(3, 25, 20)) }], probes: [{ x: 0.05, y: 0.005 }, { x: 0.015, y: 0.065 }] }; } },
@@ -2165,6 +2300,7 @@ function preset(id) {
   S.flow = { ...defaultFlow(), ...(p.flow || {}) };
   S.touched = { material: id !== 'blank', edges: id !== 'blank', fluid: id !== 'blank' };
   S.fit = !!p.fit; $('fitRange').checked = S.fit;
+  S.kT = !!p.kT; $('ktChk').checked = S.kT;
   flowFF = false;
   $('res').value = String(S.N); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls();
   cv.classList.remove('brush');
@@ -2174,8 +2310,9 @@ function preset(id) {
 function autoSpeed(name) {
   if (S.physics === 'flow') { setSpeed(Math.max(1e-3, +(S.W / driverSpeed() / 3).toPrecision(1))); return; }
   if (!S.shapes.length) { setSpeed(10); return; }
+  if (name === 'glow') { setSpeed(10); return; }
   const a = alphaOf(S.shapes[0].mat);
-  const L = { semi: S.W / 4, sink: 0.2, slab: S.W, wall: S.W, insert: S.W }[name] || Math.min(S.W, S.H);
+  const L = { semi: S.W / 4, sink: 0.2, slab: S.W, kwall: S.W, wall: S.W, insert: S.W }[name] || Math.min(S.W, S.H);
   setSpeed(Math.max(0.01, +(L * L / a / 40).toPrecision(1)));
 }
 function openExamples() {
@@ -2191,8 +2328,8 @@ $('exClose').onclick = () => $('exDlg').close();
 // ---------------------------------------------------------------- share link
 // the whole setup as plain data (share links and undo)
 function stateObj() {
-  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, fl: S.flow,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, e: s.edges.map(e => [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) }));
+  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow,
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) }));
 }
 function saveHash() {
   const st = stateObj();
@@ -2205,7 +2342,9 @@ function loadHash() {
 }
 function loadState(st) {
   {
-    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0]) => ({ t, a, b, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })) });
+    S.kT = !!st.kT; $('ktChk').checked = S.kT;
+    if (st.ov) { S.iso = !!st.ov[0]; S.hflux = !!st.ov[1]; $('isoChk').checked = S.iso; $('fluxChk').checked = S.hflux; }
+    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
     S.touched = { material: true, edges: true, fluid: true };
@@ -2240,6 +2379,8 @@ if (+q.get('t') > 0 && S.physics === 'flow') flowAdvanceTo(+q.get('t'));
 if (q.get('examples')) openExamples();
 if (q.get('study')) await runStudy();
 if (q.get('run')) { S.running = true; setPlay(); }
+if (q.get('iso') === '1') { S.iso = true; $('isoChk').checked = true; }
+if (q.get('flux') === '1') { S.hflux = true; $('fluxChk').checked = true; }
 if (q.get('sel')) { S.sel = { s: +q.get('sel') }; renderSel(); }
 if (q.get('v3d')) set3D(true);
 if (q.get('ctx')) { const [x, y] = q.get('ctx').split(',').map(Number), [px, py] = toPx(x, y), k = probeAt(px, py), hit = k >= 0 ? { probe: k } : pick(px, py); if (hit && hit.probe == null) S.sel = hit; S.hover = hit; renderSel(); menuFor(hit, px, py); }
@@ -2248,6 +2389,7 @@ requestAnimationFrame(frame);
 window.WorldSim = {
   S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, flowAdvanceTo,
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
+  overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast,
   flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },
   flowState: () => {
     let tspan = NaN;

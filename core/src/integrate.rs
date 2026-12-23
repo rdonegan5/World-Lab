@@ -1,7 +1,10 @@
-//! Implicit time integration of  C y' = b - K y  (method of lines).
+//! Implicit time integration of  C y' = b - K y + R(y)  (method of lines).
 //!
-//! Every stage solves (C + s K) x = r, which is SPD; we cache the matrix and its
-//! IC(0) factor for the current `s` and solve with PCG.
+//! Every stage solves (C + s K) x = r + s R(x). Without radiating faces (R = 0) that is
+//! one SPD system; we cache the matrix and its IC(0) factor for the current `s` and
+//! solve with PCG. With radiating faces, Newton: R is linearised per face (a diagonal
+//! tangent conductance, so the matrix stays SPD) and the stage solve repeats until the
+//! temperatures stop changing (quadratic convergence, typically 2–4 iterations).
 
 use crate::grid::System;
 use crate::sparse::{pcg, Csr, Ic0};
@@ -150,9 +153,12 @@ impl Solver {
         self.y_prev = None;
     }
 
-    /// Net heat inflow rate Σ(b - K y) for a state (W per unit depth).
+    /// Net heat inflow rate Σ(b - K y) + R(y) for a state (W per unit depth).
     pub fn net_inflow(&self, y: &[f64]) -> f64 {
-        self.sys.b.iter().sum::<f64>() - y.iter().zip(&self.rowsum).map(|(y, r)| y * r).sum::<f64>()
+        if self.sys.kvar.is_some() {
+            return self.sys.inflow_at(y);
+        }
+        self.sys.b.iter().sum::<f64>() - y.iter().zip(&self.rowsum).map(|(y, r)| y * r).sum::<f64>() + self.sys.rad_heat(y)
     }
 
     /// Stored heat Σ C y (J per unit depth, relative to 0 °C/K).
@@ -162,10 +168,49 @@ impl Solver {
 
     /// Jump to the steady state (keeps t). Returns CG iterations.
     pub fn to_steady(&mut self) -> usize {
-        let (x, it) = solve_steady(&self.sys, 1e-12);
+        let (x, it) = if self.sys.rad.is_empty() && self.sys.kvar.is_none() { solve_steady(&self.sys, 1e-12) } else { solve_steady_rad(&self.sys, &self.y, 1e-12) };
+        self.sys.relinearise(&x);
+        self.mat = None;
         self.y = x;
         self.y_prev = None;
         it
+    }
+
+    /// Stage solve (C + s K(x)) x = r + s (b(x) − b₀) + s R(x): linear, or Newton on the radiating
+    /// faces and Picard on a temperature-dependent conductivity (K, b rebuilt at the latest x).
+    /// x holds the initial guess.
+    fn stage_solve(&mut self, s: f64, r: &[f64], x: &mut [f64]) {
+        if self.sys.rad.is_empty() && self.sys.kvar.is_none() {
+            return self.lin_solve(s, r, x);
+        }
+        // r = C z + s b was formed with the b of the previous linearisation: keep its C z part
+        let cz: Vec<f64> = r.iter().zip(&self.sys.b).map(|(r, b)| r - s * b).collect();
+        for _ in 0..100 {
+            self.sys.relinearise(x);
+            let (d, e) = self.sys.rad_linear(x);
+            let diag: Vec<f64> = self.sys.c.iter().zip(&d).map(|(c, d)| c + s * d).collect();
+            let a = self.sys.k.scaled_plus_diag(s, &diag);
+            let ic = Ic0::new(&a);
+            let rhs: Vec<f64> = (0..self.sys.n).map(|i| cz[i] + s * (self.sys.b[i] + e[i])).collect();
+            let old = x.to_vec();
+            let (it, res) = pcg(&a, &ic, &rhs, x, self.lin_rtol, 10 * self.sys.n + 100);
+            self.stats.solves += 1;
+            self.stats.factorizations += 1;
+            self.stats.cg_iters += it;
+            self.stats.max_lin_res = self.stats.max_lin_res.max(res);
+            let (mut dx, mut sc) = (0.0f64, 1.0f64);
+            for (a, b) in x.iter().zip(&old) {
+                dx = dx.max((a - b).abs());
+                sc = sc.max(a.abs());
+            }
+            if dx <= 1e-11 * sc {
+                break;
+            }
+        }
+        if self.sys.kvar.is_some() {
+            self.sys.relinearise(x);
+            self.mat = None;
+        }
     }
 
     /// Solve (C + s K) x = rhs, x holds the initial guess.
@@ -205,7 +250,7 @@ impl Solver {
             Method::BackwardEuler => {
                 let r = self.rhs(&self.y.clone(), h);
                 let mut x = self.y.clone();
-                self.lin_solve(h, &r, &mut x);
+                self.stage_solve(h, &r, &mut x);
                 let q = h * self.net_inflow(&x);
                 (x, 0.0, q)
             }
@@ -220,7 +265,7 @@ impl Solver {
                 let r = self.rhs(&z, s);
                 // extrapolated guess
                 let mut x: Vec<f64> = self.y.iter().zip(yp).map(|(y, p)| y + w * (y - p)).collect();
-                self.lin_solve(s, &r, &mut x);
+                self.stage_solve(s, &r, &mut x);
                 // BDF2 energy: C(a0 y+ - a1 y + a2 yp) = h(b - K y+); report C·Δy-consistent inflow
                 let q = h * self.net_inflow(&x);
                 (x, 0.0, q)
@@ -249,7 +294,7 @@ impl Solver {
                 Some(kp) => (0..n).map(|q| z[q] + s * kp[q]).collect(),
                 None => z.clone(),
             };
-            self.lin_solve(s, &r, &mut yi);
+            self.stage_solve(s, &r, &mut yi);
             q_step += h * tb.b[i] * self.net_inflow(&yi);
             let ki: Vec<f64> = (0..n).map(|q| (yi[q] - z[q]) / s).collect();
             ks.push(ki);
@@ -355,6 +400,33 @@ fn row_sums(sys: &System) -> Vec<f64> {
     (0..sys.n)
         .map(|i| (sys.k.ptr[i]..sys.k.ptr[i + 1]).map(|p| sys.k.val[p]).sum())
         .collect()
+}
+
+/// Steady state K(y) y = b(y) + R(y) with radiating faces (Newton) and/or a temperature-dependent
+/// conductivity (Picard: K and b rebuilt at the latest iterate), from `y0`.
+pub fn solve_steady_rad(sys: &System, y0: &[f64], rtol: f64) -> (Vec<f64>, usize) {
+    let mut sys = sys.clone();
+    let mut x = y0.to_vec();
+    let mut total = 0;
+    for _ in 0..400 {
+        sys.relinearise(&x);
+        let (d, e) = sys.rad_linear(&x);
+        let a = sys.k.scaled_plus_diag(1.0, &d);
+        let ic = Ic0::new(&a);
+        let rhs: Vec<f64> = sys.b.iter().zip(&e).map(|(b, e)| b + e).collect();
+        let old = x.clone();
+        let (it, _) = pcg(&a, &ic, &rhs, &mut x, rtol, 20 * sys.n + 100);
+        total += it;
+        let (mut dx, mut sc) = (0.0f64, 1.0f64);
+        for (a, b) in x.iter().zip(&old) {
+            dx = dx.max((a - b).abs());
+            sc = sc.max(a.abs());
+        }
+        if dx <= 1e-11 * sc {
+            break;
+        }
+    }
+    (x, total)
 }
 
 /// Steady state K y = b (needs at least one fixed or convective boundary).

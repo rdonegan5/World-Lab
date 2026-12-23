@@ -32,13 +32,13 @@ test('analytic helpers', () => {
 function makeSim(nx, ny, L, H, { k, rhoc, t0, bc }) {
   const n = nx * ny, sim = W.ws_sim_new(nx, ny, L / nx, H / ny);
   const bufs = Object.fromEntries(['inside', 'k', 'rhoc', 'src', 't0'].map(key => [key, W.ws_alloc(n)]));
-  for (const key of ['bct', 'bca', 'bcb']) bufs[key] = W.ws_alloc(4 * n);
+  for (const key of ['bct', 'bca', 'bcb', 'bcc']) bufs[key] = W.ws_alloc(4 * n);
   const setup = (keep) => {
     f64(bufs.inside, n).fill(1); f64(bufs.k, n).fill(k); f64(bufs.rhoc, n).fill(rhoc); f64(bufs.src, n).fill(0); f64(bufs.t0, n).fill(t0);
-    const t = f64(bufs.bct, 4 * n), a = f64(bufs.bca, 4 * n), b = f64(bufs.bcb, 4 * n);
-    t.fill(0); a.fill(0); b.fill(0);
-    for (let c = 0; c < n; c++) for (let d = 0; d < 4; d++) { const s = bc[d]; if (s) { t[4 * c + d] = s[0]; a[4 * c + d] = s[1]; b[4 * c + d] = s[2] || 0; } }
-    return W.ws_sim_setup(sim, bufs.inside, bufs.k, bufs.rhoc, bufs.src, bufs.t0, bufs.bct, bufs.bca, bufs.bcb, keep ? 1 : 0);
+    const t = f64(bufs.bct, 4 * n), a = f64(bufs.bca, 4 * n), b = f64(bufs.bcb, 4 * n), cc = f64(bufs.bcc, 4 * n);
+    t.fill(0); a.fill(0); b.fill(0); cc.fill(0);
+    for (let c = 0; c < n; c++) for (let d = 0; d < 4; d++) { const s = bc[d]; if (s) { t[4 * c + d] = s[0]; a[4 * c + d] = s[1]; b[4 * c + d] = s[2] || 0; cc[4 * c + d] = s[3] || 0; } }
+    return W.ws_sim_setup(sim, bufs.inside, bufs.k, bufs.rhoc, bufs.src, bufs.t0, bufs.bct, bufs.bca, bufs.bcb, bufs.bcc, keep ? 1 : 0);
   };
   const field = () => { const p = W.ws_alloc(n); W.ws_sim_field(sim, p); const f = Float64Array.from(f64(p, n)); W.ws_free(p, n); return f; };
   return { sim, setup, field, bc };
@@ -68,6 +68,39 @@ test('sim API: adaptive run, energy balance, live BC change keeps state', () => 
   assert.equal(W.ws_sim_get(s.sim, 0), 60, 'time kept');
   assert.deepEqual(Array.from(s.field()), Array.from(before), 'temperatures kept');
   assert.equal(W.ws_sim_advance(s.sim, 120, 3), 2, 'step budget respected');
+  W.ws_sim_free(s.sim);
+});
+
+test('sim API: radiation edge (code 4) matches the exact steady slab', () => {
+  // 4 cm slab, k 50, left at 500 °C, right radiates (ε 0.8) and convects (h 10) to 20 °C: steady flux is uniform,
+  // so the surface temperature solves k(T_L − Ts)/L = h(Ts − T∞) + εσ(Ts⁴ − T∞⁴) exactly
+  const sg = 5.670374419e-8, K = 273.15, L = 0.04, k = 50;
+  const s = makeSim(40, 1, L, 0.001, { k, rhoc: 3e6, t0: 20, bc: [[1, 500], [4, 0.8, 20, 10], null, null] });
+  s.setup(false);
+  W.ws_sim_steady(s.sim);
+  const f = s.field();
+  const g = Ts => k * (500 - Ts) / L - 10 * (Ts - 20) - 0.8 * sg * ((Ts + K) ** 4 - (20 + K) ** 4);
+  let lo = 20, hi = 500; for (let i = 0; i < 200; i++) { const m = (lo + hi) / 2; if (g(m) > 0) lo = m; else hi = m; }
+  const Ts = (lo + hi) / 2;
+  let e = 0; for (let i = 0; i < 40; i++) e = Math.max(e, Math.abs(f[i] - (500 + (Ts - 500) * (i + 0.5) / 40)));
+  assert.ok(e < 1e-6, `max error ${e} K (Ts ${Ts})`);
+  W.ws_sim_free(s.sim);
+});
+
+test('sim API: conductivity slope (ws_sim_set_kt) gives the exact Kirchhoff slab', () => {
+  // stainless k 14.9 at 300 K, β 1.1e-3/K, faces at 600 and 20 °C: Θ = (T − T₀) + β(T − T₀)²/2 is linear
+  const nx = 80, L = 0.05, b = 1.1e-3, T0 = 26.85;
+  const s = makeSim(nx, 1, L, 0.001, { k: 14.9, rhoc: 3.8e6, t0: 20, bc: [[1, 600], [1, 20], null, null] });
+  const kt = W.ws_alloc(nx); f64(kt, nx).fill(b); W.ws_sim_set_kt(s.sim, kt); W.ws_free(kt, nx);
+  s.setup(false); W.ws_sim_steady(s.sim);
+  const f = s.field(), th = T => (T - T0) + 0.5 * b * (T - T0) ** 2, inv = q => T0 + (Math.sqrt(1 + 2 * b * q) - 1) / b;
+  let e = 0; for (let i = 0; i < nx; i++) e = Math.max(e, Math.abs(f[i] - inv(th(600) + (th(20) - th(600)) * (i + 0.5) / nx)));
+  assert.ok(e < 0.02, `max error ${e} K`);
+  assert.ok(f[nx / 2] > 330, `bowed profile: ${f[nx / 2]}`);
+  // null resets to constant k: the straight line again
+  W.ws_sim_set_kt(s.sim, 0); s.setup(false); W.ws_sim_steady(s.sim);
+  const g = s.field();
+  for (let i = 0; i < nx; i++) assert.ok(Math.abs(g[i] - (600 - 580 * (i + 0.5) / nx)) < 1e-8);
   W.ws_sim_free(s.sim);
 });
 
