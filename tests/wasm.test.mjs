@@ -274,6 +274,57 @@ test('conjugate heat: fluid | slab (k ratio 10) | fluid between 100 °C and 0 °
   W.ws_flow_free(h);
 });
 
+// the page's background jobs (docs/jobs.js, run by docs/worker.js) on the same WASM build
+await import('../docs/jobs.js');
+const J = globalThis.WSJobs;
+const boxJob = n => ({ g: { nx: n, ny: n, dx: 1 / n, dy: 1 / n }, solid: new Float64Array(n * n), st: Float64Array.from([0, 0, 0, 0]), sa: new Float64Array(4), nu: 0.71, implicit: 2,
+  heat: { on: 1, alpha: 1, sideT: Float64Array.from([0.5, -0.5, NaN, NaN]), body: new Float64Array(n * n), t0: 0 }, cond: null, buoy: [1, 0.71 * 1e4, 0], force: [0, 0], tg: 0,
+  run: { kind: 'steady', L: 1, U: 100, tspan: 1, directT: false, tMax: 5 }, nusseltCol: null });
+test('jobs: grid error estimate of the heated box (Ra 1e4) covers the error vs de Vahl Davis', () => {
+  let calls = 0;
+  const nu = [12, 24, 48].map(n => { const r = J.flow(W, boxJob(n), () => calls++); assert.ok(r.steady, `${n}: ${r.note}`); return r.sideHeat[0]; });
+  const g = J.gci(...nu), err = Math.abs(nu[1] - 2.243);
+  assert.equal(g.kind, 'mono', JSON.stringify(g));
+  assert.ok(g.err >= err && g.err < 4 * err, `band ${g.err} vs true error ${err} (${nu})`);
+  assert.ok(Math.abs(g.ext - 2.243) < 0.25 * err, `limit ${g.ext}`);
+  assert.ok(calls > 0, 'progress was reported');
+});
+test('jobs: heat and solid jobs equal the direct API; vortex street frequency from the shedding helper', () => {
+  const n = 20, A = { nx: n, ny: n, dx: 0.005, dy: 0.005 }, ones = new Float64Array(n * n).fill(1), z = () => new Float64Array(4 * n * n);
+  const bct = z(), bca = z(); for (let i = 0; i < n; i++) { bct[4 * i + 2] = 1; bca[4 * i + 2] = 100; bct[4 * ((n - 1) * n + i) + 3] = 1; }
+  const r = J.heat(W, { g: A, inside: ones, k: new Float64Array(n * n).fill(50), rhoc: new Float64Array(n * n).fill(4e6), src: new Float64Array(n * n), t0: new Float64Array(n * n), kt: new Float64Array(n * n), bct, bca, bcb: z(), bcc: z(), steady: true }, () => {});
+  for (let j = 0; j < n; j++) assert.ok(Math.abs(r.T[j * n + 3] - 100 * (1 - (j + 0.5) / n)) < 1e-6, `T row ${j}: ${r.T[j * n + 3]}`);
+  const ts = Array.from({ length: 2000 }, (_, k) => k * 0.01), sh = J.shedding(ts, ts.map(t => 0.3 + Math.sin(2 * Math.PI * 1.7 * t)));
+  assert.ok(Math.abs(sh.f - 1.7) < 2e-3 && sh.periods > 10, JSON.stringify(sh));
+  const E = new Float64Array(n * n).fill(2e11), bt = z(); for (let j = 0; j < n; j++) bt[4 * (j * n) + 0] = 1; // left edge fixed
+  const sj = { g: A, inside: ones, E, nu: new Float64Array(n * n).fill(0.3), rho: new Float64Array(n * n).fill(7800), al: new Float64Array(n * n).fill(1e-5), dT: new Float64Array(n * n).fill(100), bct: bt, bca: z(), bcb: z(), gx: 0, gy: -9.81, flags: 0 };
+  const s = J.solid(W, sj, () => {});
+  assert.equal(s.info[0], 1, 'solved');
+  // the same solve through the API directly
+  const keys = ['inside', 'E', 'nu', 'rho', 'al', 'dT', 'bct', 'bca', 'bcb'], ps = keys.map(k => { const p = W.ws_alloc(sj[k].length); f64(p, sj[k].length).set(sj[k]); return p; });
+  const h = W.ws_solid_solve(n, n, A.dx, A.dy, ...ps, 0, -9.81, 0), nn = 2 * (n + 1) ** 2, d = W.ws_alloc(nn);
+  W.ws_solid_disp(h, d);
+  const diff = f64(d, nn).reduce((m, v, i) => Math.max(m, Math.abs(v - s.disp[i])), 0);
+  W.ws_free(d, nn); W.ws_solid_free(h); ps.forEach((p, i) => W.ws_free(p, sj[keys[i]].length));
+  assert.ok(diff === 0 && s.disp.some(v => v !== 0), `job vs API: ${diff}`);
+});
+
+test('developed inflow profile (ws_flow_profile): parabolic faces, same mean speed, flux in = out', () => {
+  const nx = 40, ny = 10, n = nx * ny, h = W.ws_flow_new(nx, ny, 0.01, 0.01), U = 0.05;
+  const put = a => { const p = W.ws_alloc(a.length); f64(p, a.length).set(a); return p; };
+  const ps = put(new Float64Array(n)), pt = put([1, 2, 0, 0]), pa = put([U, 0, 0, 0]), pu = W.ws_alloc((nx + 1) * ny);
+  W.ws_flow_profile(h, 1, 0, 0, 0);
+  W.ws_flow_setup(h, ps, pt, pa, 1e-4, 0);
+  W.ws_flow_field(h, 5, pu);
+  const u = f64(pu, (nx + 1) * ny);
+  for (let j = 0; j < ny; j++) { const s = (j + 0.5) / ny; assert.ok(Math.abs(u[j * (nx + 1)] - 6 * U * s * (1 - s)) < 1e-15, `face ${j}: ${u[j * (nx + 1)]}`); }
+  assert.ok(Math.abs(W.ws_flow_get(h, 7) - 1.5 * U) < 1e-12, 'peak speed counts the profile');
+  assert.equal(W.ws_flow_advance(h, 0.5, 1e6), 1);
+  const qi = W.ws_flow_get(h, 8), qo = W.ws_flow_get(h, 9);
+  assert.ok(Math.abs(qi - U * 0.1 * (1 + 1 / (2 * ny * ny))) < 1e-12 && Math.abs(qi - qo) < 1e-10 * qi, `in ${qi} out ${qo}`);
+  [[ps, n], [pt, 4], [pa, 4], [pu, (nx + 1) * ny]].forEach(([p, len]) => W.ws_free(p, len)); W.ws_flow_free(h);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));

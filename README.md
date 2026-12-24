@@ -49,7 +49,8 @@ simulation can show its error against a known analytic or reference solution.
 
 ## Web page (`docs/`, the GitHub Pages root)
 
-No framework: `docs/index.html`, `docs/app.js` and `docs/worldsim_core.wasm`.
+No framework: `docs/index.html`, `docs/app.js` and `docs/worldsim_core.wasm`, plus
+`docs/jobs.js` and `docs/worker.js` for long solves in the background.
 Draw rectangles, circles and polygons (or import an SVG), give each shape a
 material (copper, aluminium, steels, glass, concrete, wood, water, air) and each
 edge a boundary condition (fixed T, heat flux, convection, radiation εσ(T⁴ − T_sur⁴)
@@ -102,6 +103,38 @@ exact stress is infinite: the L-bracket's peak grows 14.7 → 20.5 → 27.1 MPa)
 the copper plate: at every probe the band covers the true error (and is less than 4× it),
 and the zero-cell limit is 6–1000× closer to the exact answer than the grid value.
 
+**Grid error estimate for air flow.** The same button in Air flow solves the flow from rest on
+N/2 and 2N to its steady state (the page's Steady state criteria), or, behind a cylinder, runs
+the vortex street for 240 D/U and measures the shedding frequency over the second half.
+Quantities: speed (and temperature) at each probe, the highest speed, the pressure drop from
+inflow to outflow, the heat through each fixed-temperature wall and from the bodies, the hottest
+point of conducting bodies, and, where the case is known, the hot-wall Nusselt number (heated
+box), the developed Nusselt number (heated channel), the lowest u on the cavity centreline and
+the Strouhal number. Time steps shrink with the cells, so the band covers time-stepping error
+too. A flow that never settles is reported as such (the estimate needs a steady flow or a
+vortex street). Validated (`core/tests/grid_estimate.rs`, the page self-test, the Node tests):
+- heated box at Ra = 10⁴, hot-wall Nu on 12/24/48 (page): 2.5545 / 2.3017 / 2.2565, order 2.48,
+  band ±0.069 vs the true error 0.059 against de Vahl Davis' 2.243; zero-cell limit 2.2467.
+  Natively on 16/32/64: band ±0.035 vs 0.031, limit 2.2460;
+- heated channel, developed Nu on 4/8/16 cells across: 7.932 / 7.598 / 7.551, order 2.81, band
+  ±0.070 vs the true 0.058 against the exact 7.5407; limit 7.5426;
+- lid-driven cavity at Re = 100, lowest u on the vertical centreline on 16/32/64: band ±3.9e-3
+  vs the true 3.0e-3 against the same scheme on 128²; limit −0.21406 (Ghia et al. list −0.21090,
+  but at their grid point y = 0.4531, not the minimum);
+- Strouhal number of the "Vortex street" example (Re = 100, D/H = 0.1, slip walls) on 5/10/20 cells per
+  diameter (100×50, 200×100, 400×200 natively): 0.1617 / 0.1772 / 0.1793, order 2.87, zero-cell limit
+  0.1796 ± 0.0031 (1.7%) for the 10-cell grid. That limit is 7.8% above the unconfined Williamson–Brown
+  fit (0.1666): the side walls speed the wake up. The old "≈3% on 120×60" agreement was coarse-grid
+  error cancelling that blockage, so the Vortex street comparison is now labelled information, and the
+  new **Cylinder in a channel** example checks against a confined benchmark (below).
+
+**Long solves run in the background.** The convergence study and the grid error estimate run
+in a Web Worker (`docs/worker.js`) on its own copy of the WASM core, with a progress bar, the
+time left and a Cancel button; the page stays usable meanwhile (the self-test counts timer
+ticks during the run: about 100 per second). The jobs themselves (`docs/jobs.js`: heat, deformation,
+flow, the GCI and the shedding frequency) are plain data in and out, so the same code also runs
+on the page when workers are not available (`&worker=0` forces that) and in the Node tests.
+
 **Reading the result** (side panel): a plain-language reading of what is on screen. Heat:
 where the hottest and coolest points are, how far heat has spread (√(αt)) and the Fourier
 number. Deformation: what the coloured quantity means, the peak von Mises stress and, for
@@ -122,8 +155,20 @@ a channel driven by a pressure drop (periodic left↔right: the exact start-up s
 the Poiseuille parabola), Taylor–Green vortices in a box periodic both ways (exact decaying Navier–Stokes
 solution, 3e-4 of the amplitude on 40²), lid-driven cavity at Re = 100 (Ghia, Ghia & Shin 1982, ≈1% of the lid speed on
 80²), developed channel flow (exact Poiseuille profile, ≈0.4%), cylinder wake for
-47 ≤ Re ≤ 180 (Strouhal number from the wake vs Williamson & Brown, ≈3% on 120×60
-with a 10% blockage). `tools/flowbench.mjs` times the cylinder in Node.
+47 ≤ Re ≤ 180 (Strouhal number from the wake vs Williamson & Brown for an unconfined cylinder:
+information, since the box's walls raise St; see the grid study above). `tools/flowbench.mjs`
+times the cylinder in Node.
+
+**Cylinder in a channel (Schäfer–Turek benchmark 2D-2).** A cylinder of diameter D at (2D, 2D)
+in a channel 4.1 D high and 22 D long, no-slip walls, a *developed* (parabolic) inflow of mean
+speed Ū and Re = ŪD/ν = 100 (Schäfer & Turek 1996, "Benchmark computations of laminar flow around
+a cylinder"). The cylinder sits slightly below the middle, so the wake starts shedding on its own.
+Reference: St = D·f/Ū between 0.2950 and 0.3050 (the spread of the best solutions submitted).
+An inflow side can now be **uniform or developed** (side form: Profile; u = 6Ū·s(1 − s), peak
+1.5 Ū; `ws_flow_profile`). Natively over 10 s (≈30 periods, frequency from the last half):
+5 cells per D 0.2741, 10 cells **0.2992**, 20 cells **0.3036**: both finer grids inside the range,
+converging at order 2.49 to a zero-cell limit of 0.3046 (GCI band ±0.0068 on the 10-cell grid). The page checks whether the measured St is inside the
+range; a hint sets Re back to 100.
 
 "Carry heat" lets the flow carry temperature (forced convection, no buoyancy):
 ∂T/∂t + u·∇T = α∇²T with the same MUSCL/Heun steps. Obstacles keep a fixed
@@ -214,9 +259,9 @@ double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
 
 `&sway=0` turns the sway off in a link.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|hotstrip|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|blank`,
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|hotstrip|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|turek|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`, `&estimate=1` (grid error estimate),
-`&view=mat`, `&iso=1`, `&flux=1`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
+`&view=mat`, `&iso=1`, `&flux=1`, `&examples=1`, `&v3d=1` (3D view), `&worker=0` (long solves on the page, not in a worker). "Copy link" stores the whole setup in the `#s=` hash.
 
 ## Start it on your PC
 
@@ -234,7 +279,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 38 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 41 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever, a free strip with a linear temperature (exact curvature, error 1/n², stress-free in the limit,
   plane stress and strain), the bimetal strip vs Timoshenko to 1e-6; air flow: Poiseuille second-order convergence, Ghia cavity, mass
@@ -249,17 +294,17 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   with heat, velocity and temperature exact; steady plane Couette flow vs its exact linear profile; a pressure-driven periodic channel vs the exact start-up series and the
   parabola at second order, explicit and implicit; direct steady temperature: a heated channel equal to
   time stepping (Nu to 1e-4), a heated conducting block with 2000× the heat capacity equal to a time-stepped
-  run and in energy balance to 1e-8, the layered wall exact at rest in two iterations).
-  `cargo test --release --test fluid -- --ignored` adds the
-  slower Ra = 10⁵ check.
-- `node --test tests/wasm.test.mjs`: 16 tests of the WASM build (air flow: direct steady temperature vs long time stepping, mass
+  run and in energy balance to 1e-8, the layered wall exact at rest in two iterations; grid error estimate: the GCI band covers the true error of the heated box's Nu vs de Vahl Davis and of the heated channel's developed Nu, and the zero-cell limit is closer; the Schäfer–Turek cylinder's Strouhal number inside the benchmark range on 10 cells per diameter).
+  `cargo test --release -- --ignored` adds the slower checks: Ra = 10⁵, the cavity estimate against a 128² solution
+  (~3 min), the Strouhal grid studies of the vortex street (~45 min) and of the Schäfer–Turek cylinder (~15 min).
+- `node --test tests/wasm.test.mjs`: 19 tests of the WASM build (the developed inflow profile: parabolic faces, mean speed and flux kept; background jobs: the heated-box estimate on 12/24/48 covering the error vs de Vahl Davis, heat and deformation jobs equal to the direct API, the shedding frequency helper; air flow: direct steady temperature vs long time stepping, mass
   balance and divergence round an obstacle, heat from a hot body, heated box at
   Ra = 10³, Taylor–Green on periodic sides, a force-driven periodic channel, reference helpers, exact layered wall through the conduction API; solid API: exact
   tension, cantilever vs beam theory; validation cases
   match native, analytic helpers, exact steady linear profile, exact radiating slab (edge code 4), Kirchhoff slab through ws_sim_set_kt, live-sim API:
   energy balance, live BC edits keep state, step budget; cross-check with the
   Heat Transfer JS core when that folder sits next to this one).
-- `node tools/page_test.mjs`: opens `docs/?selftest=1` in headless Edge/Chrome;
+- `node tools/page_test.mjs`: opens `docs/?selftest=1` in headless Edge/Chrome in real time and reads the result over the DevTools protocol (Chrome's virtual time would race ahead while a worker solves);
   `docs/selftest.js` draws with the tools, edits edges and materials, places a
   probe, runs, imports an SVG, round-trips a share link, checks the four
   validated cases and a convergence study, then the guide, the edge brush, the
@@ -277,7 +322,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   dragging, undo/redo, the 3D view and its depth cues; the bimetal strip vs Timoshenko and the strip heated on
   one face (exact curvature, order 2, the settle-the-heat hint); the grid error estimate covering the true error
   on the copper plate and flagging the L-bracket's corner peak; Reading the result in all three physics; saved
-  projects and project files (161 checks).
+  projects and project files; the air-flow estimate in the Web Worker (Cancel, progress, the page answering timers meanwhile, the heated box's Nu band covering the error vs de Vahl Davis); the Schäfer–Turek cylinder (detection, the profile choice, the Re hint, a coarse run matching the native solver) (175 checks).
 
 ## Build and check
 

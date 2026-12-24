@@ -154,6 +154,48 @@
       check('reading the result: the corner peak is explained once the estimate shows it diverging', /keeps growing/.test($('readBody').textContent), $('readBody').textContent.slice(0, 300));
       WS.preset('blank'); await tick();
     }
+    // 16c. grid error estimate for air flow, in the background worker: heated box at Ra = 1e4 (de Vahl Davis Nu 2.243)
+    {
+      WS.preset('heatbox'); S.N = 24;
+      const fl = { nu: 15.89e-6, alpha: 22.5e-6 }, Tm = 20, dT = 1e4 * fl.nu * fl.alpha / (9.81 / (Tm + 273.15) * S.H ** 3);
+      S.flow.sides[0].T = Tm + dT / 2; S.flow.sides[1].T = Tm - dT / 2; WS.apply(false);
+      check('flow estimate: offered for the heated box', WS.flowState().case && WS.flowState().case.kind === 'heatcavity' && !!$('estBtn'), WS.flowState().case && WS.flowState().case.name);
+      // cancel: the worker is stopped, the panel says so, nothing is left running
+      const p1 = WS.runEstimate(); await tick(); await tick();
+      const busy = WS.jobBusy(), bar = !!$('jobBar') && !!$('jobCancel');
+      $('jobCancel').click(); const c1 = await p1;
+      check('background job: progress bar and Cancel while it runs; Cancel stops it', busy && bar && !WS.jobBusy() && /cancelled/.test(c1.msg) && /cancelled/.test($('studyBody').textContent) && WS.jobStat().cancelled >= 1, `${busy} ${bar} ${c1.msg}`);
+      // the real run: the page keeps answering timers while the worker solves
+      let ticks = 0; const timer = setInterval(() => ticks++, 10);
+      const t0 = performance.now(), es = await WS.runEstimate(); clearInterval(timer);
+      const secs = (performance.now() - t0) / 1000, nu = es.rows && es.rows.find(r => /Nusselt/.test(r.name));
+      check('background job: the estimate ran in the Web Worker and the page stayed responsive', es.where === 'worker' && WS.jobStat().worker >= 3 && ticks > 5 * secs, `${es.where} ${JSON.stringify(WS.jobStat())} ticks ${ticks} in ${secs.toFixed(1)} s`);
+      const err = nu && Math.abs(nu.f[1] - 2.243);
+      check('flow estimate: hot-wall Nu band covers the error vs de Vahl Davis (12/24/48), within 4×', nu && nu.g.kind === 'mono' && nu.g.err >= err && nu.g.err < 4 * err, nu && `${nu.f.map(v => v.toFixed(4))} band ${nu.g.err && nu.g.err.toFixed(4)} err ${err && err.toFixed(4)} p ${nu.g.p && nu.g.p.toFixed(2)}`);
+      check('flow estimate: zero-cell limit closer to the benchmark than the grid value', nu && Math.abs(nu.g.ext - 2.243) < 0.25 * err, nu && nu.g.ext);
+      check('flow estimate: probes, peak speed and wall heat listed; shown in Check', es.rows.some(r => /speed at P1/.test(r.name)) && es.rows.some(r => /highest speed/.test(r.name)) && /Grid error estimate/.test($('studyBody').textContent) && /steady flow/.test($('studyBody').textContent));
+      check('reading the result (air flow): points to the estimate once it exists', /grid error estimate in Check/.test($('readBody').textContent), $('readBody').textContent.slice(-200));
+      WS.preset('cylinder');
+      check('flow estimate: offered for the vortex street, not for the time-dependent Taylor–Green check', !!$('estBtn') && (WS.preset('taylorgreen'), !$('estBtn')));
+      WS.preset('blank'); await tick();
+    }
+    // 16c2. cylinder in a channel: the Schäfer–Turek benchmark 2D-2 (developed inflow, St 0.295–0.305)
+    {
+      WS.preset('turek'); let fs = WS.flowState();
+      check('Schäfer–Turek cylinder: detected, with a developed (parabolic) inflow', fs.case && fs.case.kind === 'cylinder' && fs.case.turek && Math.abs(fs.case.Re - 100) < 1, fs.case && fs.case.name);
+      S.sel = { side: 0 }; WS.setFlowSide(0, { ...S.flow.sides[0] }); await tick();
+      check('side form: the inflow offers a uniform or developed profile', $('f_prof') && $('f_prof').value === '1');
+      WS.setFlowSide(0, { ...S.flow.sides[0], a: 2 * S.flow.sides[0].a }); fs = WS.flowState();
+      check('Schäfer–Turek cylinder: a hint sets Re back to 100', fs.case && fs.case.kind === 'hint' && /Re = 100/.test(fs.case.fixLabel || ''), fs.case && fs.case.name);
+      fs.case.fix(); fs = WS.flowState(); S.sel = null;
+      check('Schäfer–Turek cylinder: the hint restores the benchmark', fs.case && fs.case.turek, fs.case && fs.case.Re);
+      // a short coarse run (5 cells across: natively St 0.274, 7% low; 10 cells 0.2992 and 20 cells 0.3036 are inside the range)
+      S.N = 110; WS.apply(false); const D = 0.1, U = S.flow.sides[0].a;
+      WS.flowAdvanceTo(70 * D / U, 1400); fs = WS.flowState();
+      check('Schäfer–Turek cylinder: the wake sheds; on 5 cells across St matches the native solver on that grid (0.274 ± 0.01, below the range as expected)', fs.check && Number.isFinite(fs.check.St) && Math.abs(fs.check.St - 0.274) < 0.01 && fs.check.main > 0 && /benchmark range/.test(fs.check.label + fs.check.extra), fs.check && `${fs.check.St} ${fs.check.label}`);
+      check('Schäfer–Turek cylinder: the grid error estimate is offered', !!$('estBtn'));
+      WS.preset('blank'); await tick();
+    }
     // 16d. reading the result (plain-language interpretation)
     WS.preset('plate'); WS.advanceTo(5);
     check('reading the result (heat): extremes and the spread depth √(αt)', /Hottest/.test($('readBody').textContent) && /√\(αt\)/.test($('readBody').textContent), $('readBody').textContent.slice(0, 200));

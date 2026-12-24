@@ -273,6 +273,16 @@ pub unsafe extern "C" fn ws_flow_setup(h: *mut Flow, solid: *const f64, st: *con
     f.configure(s, side, if nu.is_finite() { nu } else { 1e-6 }, keep != 0);
 }
 
+/// Inflow profile per side (left, right, bottom, top): 1 = the developed parabola 6·U·s(1 − s)
+/// (mean U, peak 1.5·U), 0 = uniform. Call before `ws_flow_setup`, which applies it.
+///
+/// # Safety
+/// `h` must be a live flow handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_profile(h: *mut Flow, left: u32, right: u32, bottom: u32, top: u32) {
+    (*h).profile = [left != 0, right != 0, bottom != 0, top != 0];
+}
+
 /// Uniform driving force per unit mass (m/s²) in +x and +y: the mean pressure drop along a
 /// periodic direction, Δp/(ρL). 0, 0 = none.
 ///

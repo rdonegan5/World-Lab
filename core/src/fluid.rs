@@ -113,6 +113,9 @@ pub struct Flow {
     /// Uniform driving force per unit mass (m/s², +x, +y): a mean pressure drop along a periodic
     /// direction, −(1/ρ)·Δp/L. Zero by default.
     pub force: [f64; 2],
+    /// Inflow sides with the developed parabolic profile 6·w·s(1 − s) across the side (same mean
+    /// speed w, peak 1.5·w) instead of a uniform one; read by `configure`. All false by default.
+    pub profile: [bool; 4],
     /// temperature fluxes with first-order upwind faces instead of MUSCL (the linear operator
     /// used to precondition the direct steady solve)
     t_up: bool,
@@ -272,6 +275,7 @@ impl Flow {
             cr: vec![],
             src: vec![],
             force: [0.0; 2],
+            profile: [false; 4],
             t_up: false,
             uop: None,
             vop: None,
@@ -422,7 +426,7 @@ impl Flow {
                     (None, Some(true)) | (Some(true), None) => BURIED,
                     (None, _) => match side[XM] {
                         Side::Inflow(w) => {
-                            ufix[k] = w;
+                            ufix[k] = w * self.shape(XM, j);
                             FIXED
                         }
                         Side::Outflow => OUT,
@@ -430,7 +434,7 @@ impl Flow {
                     },
                     (Some(_), None) => match side[XP] {
                         Side::Inflow(w) => {
-                            ufix[k] = -w;
+                            ufix[k] = -w * self.shape(XP, j);
                             FIXED
                         }
                         Side::Outflow => OUT,
@@ -463,7 +467,7 @@ impl Flow {
                     (None, Some(true)) | (Some(true), None) => BURIED,
                     (None, _) => match side[YM] {
                         Side::Inflow(w) => {
-                            vfix[k] = w;
+                            vfix[k] = w * self.shape(YM, i);
                             FIXED
                         }
                         Side::Outflow => OUT,
@@ -471,7 +475,7 @@ impl Flow {
                     },
                     (Some(_), None) => match side[YP] {
                         Side::Inflow(w) => {
-                            vfix[k] = -w;
+                            vfix[k] = -w * self.shape(YP, i);
                             FIXED
                         }
                         Side::Outflow => OUT,
@@ -1278,11 +1282,21 @@ impl Flow {
         0.5 * (nb + nt)
     }
 
+    /// Inflow profile factor on side s at face m along it: 1, or 6·x(1 − x) when parabolic.
+    fn shape(&self, s: usize, m: usize) -> f64 {
+        if !self.profile[s] {
+            return 1.0;
+        }
+        let n = if s < 2 { self.ny } else { self.nx };
+        let x = (m as f64 + 0.5) / n as f64;
+        6.0 * x * (1.0 - x)
+    }
+
     pub fn max_speed(&self) -> f64 {
         let mut m = self.u.iter().chain(self.v.iter()).fold(0.0f64, |m, x| m.max(x.abs()));
-        for s in self.side {
-            if let Side::Inflow(w) | Side::Moving(w) = s {
-                m = m.max(w.abs());
+        for (k, s) in self.side.iter().enumerate() {
+            if let Side::Inflow(w) | Side::Moving(w) = *s {
+                m = m.max(w.abs() * if self.profile[k] && matches!(s, Side::Inflow(_)) { 1.5 } else { 1.0 });
             }
         }
         m
