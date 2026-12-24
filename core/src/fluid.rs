@@ -131,6 +131,27 @@ pub struct Flow {
     sys: Option<(Csr, PressPre)>,
     comp: Vec<usize>,
     comp_closed: Vec<bool>,
+    /// Smooth obstacle outlines (cut-cell immersed boundary): a level set at the (nx+1)·(ny+1)
+    /// cell corners, negative inside obstacles (a signed distance), read by `configure`. Empty =
+    /// obstacles are the staircase of `solid` cells. See `set_outline`.
+    phi: Vec<f64>,
+    /// smallest wall distance (in face spacings) the no-slip ghost uses (outline mode)
+    pub theta_min: f64,
+    /// pressure-projection weight of each u / v face: its open fraction (outline mode), else 1
+    wu: Vec<f64>,
+    wv: Vec<f64>,
+    /// cells carrying a pressure: fluid cells and (outline mode) cut cells with an open face
+    pcell: Vec<bool>,
+    /// largest viscous operator diagonal relative to the plain 5-point one (≥ 1; outline mode
+    /// raises it near walls closer than a face spacing): limits the explicit step
+    stiff: f64,
+    /// (u, v) change per second of the last two steps, and the step before the last (∂u/∂t for
+    /// `outline_force`)
+    du: Vec<f64>,
+    dv: Vec<f64>,
+    du0: Vec<f64>,
+    dv0: Vec<f64>,
+    dt0: f64,
 }
 
 #[inline]
@@ -289,6 +310,17 @@ impl Flow {
             sys: None,
             comp: vec![],
             comp_closed: vec![],
+            phi: vec![],
+            theta_min: 0.1,
+            wu: vec![],
+            wv: vec![],
+            pcell: vec![],
+            stiff: 1.0,
+            du: vec![],
+            dv: vec![],
+            du0: vec![],
+            dv0: vec![],
+            dt0: 0.0,
         };
         f.configure(vec![false; nx * ny], [Side::Wall; 4], 1e-6, false);
         f
@@ -484,6 +516,88 @@ impl Flow {
                 };
             }
         }
+        // smooth outlines: a face is open when its centre is in the fluid (the level set there,
+        // linear between its corners, is positive), whatever the cell mask says; its pressure
+        // weight is the open fraction of its length
+        let (mut wu, mut wv) = (vec![1.0; uk.len()], vec![1.0; vk.len()]);
+        if self.phi.len() == (nx + 1) * (ny + 1) {
+            let ph = &self.phi;
+            let nd = |i: usize, j: usize| ph[j * (nx + 1) + i];
+            let open = |a: f64, b: f64| {
+                if a > 0.0 && b > 0.0 {
+                    1.0
+                } else if a <= 0.0 && b <= 0.0 {
+                    0.0
+                } else {
+                    a.max(b) / (a.abs() + b.abs())
+                }
+            };
+            // the kind a boundary face has without obstacles
+            let bkind = |s: usize, m: usize, sign: f64| match side[s] {
+                Side::Inflow(w) => (FIXED, sign * w * self.shape(s, m)),
+                Side::Outflow => (OUT, 0.0),
+                _ => (FIXED, 0.0),
+            };
+            for j in 0..ny {
+                for i in 0..=nx {
+                    let k = j * (nx + 1) + i;
+                    if uk[k] == PER {
+                        continue;
+                    }
+                    let (a, b) = (nd(i, j), nd(i, j + 1));
+                    if a + b <= 0.0 {
+                        // on the outline (a wall along cell faces): held at 0, as a staircase's
+                        (uk[k], ufix[k]) = (if a + b == 0.0 { HALF } else { BURIED }, 0.0);
+                        continue;
+                    }
+                    if uk[k] == HALF || uk[k] == BURIED {
+                        (uk[k], ufix[k]) = if (i == 0 && !px) || i == nx { if i == 0 { bkind(XM, j, 1.0) } else { bkind(XP, j, -1.0) } } else { (ACTIVE, 0.0) };
+                    }
+                    if uk[k] == ACTIVE {
+                        wu[k] = open(a, b);
+                    }
+                }
+            }
+            for j in 0..=ny {
+                for i in 0..nx {
+                    let k = j * nx + i;
+                    if vk[k] == PER {
+                        continue;
+                    }
+                    let (a, b) = (nd(i, j), nd(i + 1, j));
+                    if a + b <= 0.0 {
+                        // on the outline (a wall along cell faces): held at 0, as a staircase's
+                        (vk[k], vfix[k]) = (if a + b == 0.0 { HALF } else { BURIED }, 0.0);
+                        continue;
+                    }
+                    if vk[k] == HALF || vk[k] == BURIED {
+                        (vk[k], vfix[k]) = if (j == 0 && !py) || j == ny { if j == 0 { bkind(YM, i, 1.0) } else { bkind(YP, i, -1.0) } } else { (ACTIVE, 0.0) };
+                    }
+                    if vk[k] == ACTIVE {
+                        wv[k] = open(a, b);
+                    }
+                }
+            }
+        }
+        if px {
+            for j in 0..ny {
+                wu[j * (nx + 1) + nx] = wu[j * (nx + 1)];
+            }
+        }
+        if py {
+            for i in 0..nx {
+                wv[ny * nx + i] = wv[i];
+            }
+        }
+        // pressure cells: fluid cells, and cut cells with an open face (outline mode)
+        let pcell: Vec<bool> = (0..nx * ny)
+            .map(|c| {
+                let (i, j) = (c % nx, c / nx);
+                let ue = if px && i + 1 == nx { uk[j * (nx + 1)] } else { uk[j * (nx + 1) + i + 1] };
+                let vn = if py && j + 1 == ny { vk[i] } else { vk[(j + 1) * nx + i] };
+                !solid[c] || [uk[j * (nx + 1) + i], ue, vk[j * nx + i], vn].contains(&ACTIVE)
+            })
+            .collect();
         if !keep {
             self.u = vec![0.0; uk.len()];
             self.v = vec![0.0; vk.len()];
@@ -506,7 +620,7 @@ impl Flow {
             }
         }
         for c in 0..nx * ny {
-            if solid[c] {
+            if !pcell[c] {
                 self.p[c] = 0.0;
             }
         }
@@ -517,13 +631,99 @@ impl Flow {
         self.vk = vk;
         self.ufix = ufix;
         self.vfix = vfix;
+        self.wu = wu;
+        self.wv = wv;
+        self.pcell = pcell;
         let (mut u, mut v) = (std::mem::take(&mut self.u), std::mem::take(&mut self.v));
         self.sync(&mut u, &mut v);
         (self.u, self.v) = (u, v);
         self.build_pressure();
-        self.uop = Some(self.build_vel_op(true));
-        self.vop = Some(self.build_vel_op(false));
+        let (uo, vo) = (self.build_vel_op(true), self.build_vel_op(false));
+        let base = 2.0 / (self.dx * self.dx) + 2.0 / (self.dy * self.dy);
+        self.stiff = if !self.outline() { 1.0 } else { [&uo, &vo].iter().flat_map(|o| o.k.diag.iter().map(|&d| o.k.val[d])).fold(1.0f64, |m, d| m.max(d / base)) };
+        self.uop = Some(uo);
+        self.vop = Some(vo);
         self.top = None;
+        (self.du, self.dv, self.du0, self.dv0, self.dt0) = (vec![], vec![], vec![], vec![], 0.0);
+    }
+
+    /// Smooth obstacle outlines (cut-cell immersed boundary), used from the next `configure` on:
+    /// `phi` at the (nx+1)·(ny+1) cell corners (index j·(nx+1)+i), negative inside obstacles, best
+    /// a signed distance. A velocity face is then open when its centre is in the fluid, the
+    /// projection weights each face by the open fraction of its length (a variational cut-cell
+    /// pressure: Batty, Bertails & Bridson 2007, Ng, Min & Gibou 2009), and the viscous term puts
+    /// the no-slip wall where the outline crosses the line between two faces (the symmetric ghost
+    /// of Gibou et al. 2002). The `solid` mask still marks the obstacle cells for heat and the
+    /// fields. Anything else (empty) = the staircase of `solid` cells.
+    pub fn set_outline(&mut self, phi: Vec<f64>) {
+        // corners on the outline (to round-off) are on it: a face along a wall is then closed
+        let eps = 1e-9 * self.dx.min(self.dy);
+        self.phi = if phi.len() == (self.nx + 1) * (self.ny + 1) && phi.iter().all(|x| x.is_finite()) { phi.into_iter().map(|x| if x.abs() < eps { 0.0 } else { x }).collect() } else { vec![] };
+    }
+
+    /// Obstacles have smooth outlines (`set_outline`) rather than staircases.
+    pub fn outline(&self) -> bool {
+        self.phi.len() == (self.nx + 1) * (self.ny + 1)
+    }
+
+    /// Outline mode: the wall position θ ∈ [theta_min, 1] (in face spacings) between active face
+    /// (i, j) of u (or v) and its neighbour (a, b), when that neighbour is buried in an obstacle.
+    fn ib_theta(&self, is_u: bool, i: usize, j: usize, a: isize, b: isize) -> Option<f64> {
+        self.wall_at(is_u, i as isize, j as isize, a, b).map(|t| t.max(self.theta_min))
+    }
+
+    /// Outline mode: where the outline crosses the line from face (i, j) of u (or v), not buried,
+    /// to the face (a, b) next to it, buried in an obstacle: θ ∈ (0, 1] face spacings from (i, j).
+    /// None when either face is outside the domain or (a, b) is not buried.
+    fn wall_at(&self, is_u: bool, i: isize, j: isize, a: isize, b: isize) -> Option<f64> {
+        if !self.outline() {
+            return None;
+        }
+        let (nx, ny) = (self.nx as isize, self.ny as isize);
+        let (ni, nj) = if is_u { (nx + 1, ny) } else { (nx, ny + 1) };
+        let wrap = |a: isize, b: isize| {
+            let a = if self.px() { a.rem_euclid(nx) } else { a };
+            let b = if self.py() { b.rem_euclid(ny) } else { b };
+            (a >= 0 && b >= 0 && a < ni && b < nj).then_some((a as usize, b as usize))
+        };
+        let ((i, j), (a, b)) = (wrap(i, j)?, wrap(a, b)?);
+        let kind = if is_u { &self.uk } else { &self.vk };
+        if kind[b * ni as usize + a] != BURIED || kind[j * ni as usize + i] == BURIED {
+            return None;
+        }
+        let (pc, pn) = (self.face_phi(is_u, i, j), self.face_phi(is_u, a, b));
+        Some((pc / (pc - pn)).clamp(1e-12, 1.0))
+    }
+
+    /// Outline mode: the advection stencil of active face (i, j) with value c, [w2, w1, e1, e2,
+    /// s2, s1, n1, n2], with first neighbours buried in an obstacle replaced by the ghost that puts
+    /// u = 0 at the outline, −c(1 − θ)/θ with θ ≥ ½ (at most a mirror image). Buried second
+    /// neighbours stay the mirror image −c, as on a staircase: a box on cell faces is then exactly
+    /// its staircase (test `an_outline_on_cell_faces_is_its_staircase`).
+    fn adv_ghosts(&self, is_u: bool, i: usize, j: usize, c: f64, mut q: [f64; 8]) -> [f64; 8] {
+        if !self.outline() {
+            return q;
+        }
+        let (ii, jj) = (i as isize, j as isize);
+        let g = |x: f64, t: f64| -x * (1.0 - t.max(0.5)) / t.max(0.5);
+        // (index of the first neighbour, of the second, step)
+        for (k1, di, dj) in [(1usize, -1isize, 0isize), (2, 1, 0), (5, 0, -1), (6, 0, 1)] {
+            if let Some(t) = self.wall_at(is_u, ii, jj, ii + di, jj + dj) {
+                q[k1] = g(c, t);
+            }
+        }
+        q
+    }
+
+    /// The level set at the centre of u (or v) face (i, j).
+    #[inline]
+    fn face_phi(&self, is_u: bool, i: usize, j: usize) -> f64 {
+        let n = self.nx + 1;
+        if is_u {
+            0.5 * (self.phi[j * n + i] + self.phi[(j + 1) * n + i])
+        } else {
+            0.5 * (self.phi[j * n + i] + self.phi[j * n + i + 1])
+        }
     }
 
     /// −∇² for the pressure on fluid cells: Neumann on walls/obstacles/inflow,
@@ -534,12 +734,26 @@ impl Flow {
         let mut row = vec![usize::MAX; n];
         let mut cells = vec![];
         for c in 0..n {
-            if !self.solid[c] {
+            if self.pcell[c] {
                 row[c] = cells.len();
                 cells.push(c);
             }
         }
-        let at = |i: isize, j: isize| self.wrap(i, j).filter(|&(a, b)| !self.solid[b * nx + a]).map(|(a, b)| b * nx + a);
+        // the neighbour of cell (i, j) across an open face, and the face's weight (1 between two
+        // fluid cells of a staircase; its open fraction with smooth outlines)
+        let at = |i: isize, j: isize, di: isize, dj: isize| -> Option<(usize, f64)> {
+            let (a, b) = self.wrap(i + di, j + dj)?;
+            let (kind, w) = if di != 0 {
+                let fi = if di > 0 { i as usize + 1 } else { i as usize };
+                let k = self.ui(if fi == nx && self.px() { 0 } else { fi }, j as usize);
+                (self.uk[k], self.wu[k])
+            } else {
+                let fj = if dj > 0 { j as usize + 1 } else { j as usize };
+                let k = self.vi(i as usize, if fj == ny && self.py() { 0 } else { fj });
+                (self.vk[k], self.wv[k])
+            };
+            (kind == ACTIVE && self.pcell[b * nx + a]).then_some((b * nx + a, w))
+        };
         // connected regions of fluid
         let mut comp = vec![usize::MAX; cells.len()];
         let mut closed = vec![];
@@ -563,7 +777,7 @@ impl Flow {
                     open = true;
                 }
                 for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    if let Some(m) = at(i + di, j + dj) {
+                    if let Some((m, _)) = at(i, j, di, dj) {
                         let rr = row[m];
                         if comp[rr] == usize::MAX {
                             comp[rr] = id;
@@ -582,9 +796,9 @@ impl Flow {
             let mut e = vec![];
             let mut d = 0.0;
             for (di, dj, a) in [(-1, 0, ax), (1, 0, ax), (0, -1, ay), (0, 1, ay)] {
-                if let Some(m) = at(i + di, j + dj) {
-                    d += a;
-                    e.push((row[m], -a));
+                if let Some((m, w)) = at(i, j, di, dj) {
+                    d += a * w;
+                    e.push((row[m], -a * w));
                 } else {
                     let out = match (di, dj) {
                         (-1, _) => i == 0 && self.uk[self.ui(0, j as usize)] == OUT,
@@ -679,6 +893,19 @@ impl Flow {
         }
     }
 
+    /// Neighbour values (east, west, north, south) of active face (i, j) with value c for the
+    /// viscous term: outline mode replaces those buried in an obstacle by the ghost that puts
+    /// u = 0 at the outline, a distance θ away: −c(1 − θ)/θ (linear through c and the wall).
+    #[inline]
+    fn vis_ghosts(&self, is_u: bool, i: usize, j: usize, c: f64, nb: [f64; 4], nu: f64) -> (f64, f64, f64, f64) {
+        if nu == 0.0 || !self.outline() {
+            return (nb[0], nb[1], nb[2], nb[3]);
+        }
+        let (ii, jj) = (i as isize, j as isize);
+        let g = |x: f64, a: isize, b: isize| self.ib_theta(is_u, i, j, a, b).map_or(x, |t| -c * (1.0 - t) / t);
+        (g(nb[0], ii + 1, jj), g(nb[1], ii - 1, jj), g(nb[2], ii, jj + 1), g(nb[3], ii, jj - 1))
+    }
+
     /// Right-hand side −∇·(u u) + ν∇²u on the active faces (zero elsewhere).
     /// `nu`: the viscosity treated explicitly (0 when diffusion is implicit).
     fn rhs(&self, u: &[f64], v: &[f64], fu: &mut [f64], fv: &mut [f64], nu: f64) {
@@ -696,14 +923,14 @@ impl Flow {
                 let im = if i == 0 { nx - 1 } else { i - 1 };
                 let (ii, jj, c) = (i as isize, j as isize, u[k]);
                 let g = |a: isize, b: isize| self.ug(u, a, b, c);
-                let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
-                let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
+                let [w2, w1, e1, e2, s2, s1, n1, n2] = self.adv_ghosts(true, i, j, c, [g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
                 let ue = 0.5 * (c + e1);
                 let uw = 0.5 * (w1 + c);
                 let vn = 0.5 * (v[self.vi(im, j + 1)] + v[self.vi(i, j + 1)]);
                 let vs = 0.5 * (v[self.vi(im, j)] + v[self.vi(i, j)]);
                 let adv = (ue * face(w1, c, e1, e2, ue) - uw * face(w2, w1, c, e1, uw)) / dx
                     + (vn * face(s1, c, n1, n2, vn) - vs * face(s2, s1, c, n1, vs)) / dy;
+                let (e1, w1, n1, s1) = self.vis_ghosts(true, i, j, c, [e1, w1, n1, s1], nu);
                 fu[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay) + self.force[0];
             }
         }
@@ -716,14 +943,14 @@ impl Flow {
                 let jm = if j == 0 { ny - 1 } else { j - 1 };
                 let (ii, jj, c) = (i as isize, j as isize, v[k]);
                 let g = |a: isize, b: isize| self.vg(v, a, b, c);
-                let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
-                let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
+                let [w2, w1, e1, e2, s2, s1, n1, n2] = self.adv_ghosts(false, i, j, c, [g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
                 let vn = 0.5 * (c + n1);
                 let vs = 0.5 * (s1 + c);
                 let ue = 0.5 * (u[self.ui(i + 1, jm)] + u[self.ui(i + 1, j)]);
                 let uw = 0.5 * (u[self.ui(i, jm)] + u[self.ui(i, j)]);
                 let adv = (vn * face(s1, c, n1, n2, vn) - vs * face(s2, s1, c, n1, vs)) / dy
                     + (ue * face(w1, c, e1, e2, ue) - uw * face(w2, w1, c, e1, uw)) / dx;
+                let (e1, w1, n1, s1) = self.vis_ghosts(false, i, j, c, [e1, w1, n1, s1], nu);
                 fv[k] = -adv + nu * ((e1 - 2.0 * c + w1) * ax + (n1 - 2.0 * c + s1) * ay) + self.force[1];
             }
         }
@@ -757,7 +984,7 @@ impl Flow {
         let mut b = vec![0.0; m];
         for (r, &c) in self.cells.iter().enumerate() {
             let (i, j) = (c % nx, c / nx);
-            let div = (u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy;
+            let div = self.div(u, v, i, j);
             b[r] = -div / s;
         }
         // closed regions: the right-hand side must sum to zero
@@ -793,7 +1020,7 @@ impl Flow {
             self.max_div = 0.0;
             for &c in &self.cells {
                 let (i, j) = (c % nx, c / nx);
-                self.max_div = self.max_div.max(((u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy).abs());
+                self.max_div = self.max_div.max(self.div(u, v, i, j).abs());
             }
             self.solves += 1;
             return;
@@ -822,9 +1049,17 @@ impl Flow {
         let mut md = 0.0f64;
         for &c in &self.cells {
             let (i, j) = (c % nx, c / nx);
-            md = md.max(((u[self.ui(i + 1, j)] - u[self.ui(i, j)]) / dx + (v[self.vi(i, j + 1)] - v[self.vi(i, j)]) / dy).abs());
+            md = md.max(self.div(u, v, i, j).abs());
         }
         self.max_div = md;
+    }
+
+    /// Divergence of cell (i, j): the net outflow through its faces (each weighted by its open
+    /// fraction with smooth outlines) per area.
+    #[inline]
+    fn div(&self, u: &[f64], v: &[f64], i: usize, j: usize) -> f64 {
+        let (e, w, n, s) = (self.ui(i + 1, j), self.ui(i, j), self.vi(i, j + 1), self.vi(i, j));
+        (self.wu[e] * u[e] - self.wu[w] * u[w]) / self.dx + (self.wv[n] * v[n] - self.wv[s] * v[s]) / self.dy
     }
 
     /// u −= s ∇p on the active and outflow faces (p = 0 just outside an outflow side).
@@ -1428,6 +1663,209 @@ impl Flow {
         f
     }
 
+    /// Force of the fluid on one obstacle per metre of depth and per unit density (m³/s²): the
+    /// momentum the scheme hands to it each second, read off a ring around it. With a weight ψ that
+    /// is 1 on and near the body and falls smoothly to 0 well before any side or other obstacle,
+    /// summing ψ × (each active face's momentum update) and regrouping by parts gives
+    ///   F = Σ_interfaces F_i (ψ_b − ψ_a) + Σ_cells p (ψ_east − ψ_west) − Σ_faces ψ (∂u/∂t − f) A
+    /// (F_i the scheme's advective + viscous flux between neighbouring faces a → b, f the driving
+    /// force), the discrete form of the volume integral the Schäfer–Turek reference values were
+    /// computed with (John 2004). Only faces where ψ changes enter, away from the wall, so it needs
+    /// nothing from the outline treatment: on a staircase it equals `body_force` (to its 5e-6
+    /// non-conservation), and it works the same for smooth outlines (cut cells). ∂u/∂t (small near a
+    /// no-slip wall) is the last two steps' change extrapolated to the current time.
+    ///
+    /// `phib`: a signed distance to this body at the (nx+1)·(ny+1) cell corners (index
+    /// j·(nx+1)+i, negative inside). ψ = 1 up to distance δ₁, then ½(1 + cos) down to 0 at δ₂ =
+    /// 0.9 × the gap to the nearest side or other obstacle cell, δ₁ = max(0.3 δ₂, 1.5 cells).
+    /// [NaN, NaN] when that leaves the ring fewer than 3 cells wide.
+    pub fn outline_force(&self, phib: &[f64]) -> [f64; 2] {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
+        let n1 = nx + 1;
+        if phib.len() != n1 * (ny + 1) {
+            return [f64::NAN; 2];
+        }
+        let pc = |i: usize, j: usize| 0.25 * (phib[j * n1 + i] + phib[j * n1 + i + 1] + phib[(j + 1) * n1 + i] + phib[(j + 1) * n1 + i + 1]);
+        let h = dx.max(dy);
+        // the gap: to every side (periodic ones too) and to obstacle cells of other bodies
+        let mut gap = f64::INFINITY;
+        for j in 0..=ny {
+            for i in 0..=nx {
+                if i == 0 || j == 0 || i == nx || j == ny {
+                    gap = gap.min(phib[j * n1 + i]);
+                }
+            }
+        }
+        for j in 0..ny {
+            for i in 0..nx {
+                let d = pc(i, j);
+                if self.solid[j * nx + i] && d > 0.75 * dx.hypot(dy) {
+                    gap = gap.min(d - 0.5 * dx.hypot(dy));
+                }
+            }
+        }
+        let d2 = 0.9 * gap;
+        let d1 = (0.3 * d2).max(1.5 * h);
+        if !(d2 - d1 >= 3.0 * h) {
+            return [f64::NAN; 2];
+        }
+        let psi: Vec<f64> = phib
+            .iter()
+            .map(|&d| if d <= d1 { 1.0 } else if d >= d2 { 0.0 } else { 0.5 * (1.0 + (std::f64::consts::PI * (d - d1) / (d2 - d1)).cos()) })
+            .collect();
+        let (u, v, p) = (&self.u, &self.v, &self.p);
+        let mut f = [0.0f64; 2];
+        let area = dx * dy;
+        let (nu, px, py) = (self.nu, self.px(), self.py());
+        let pu = |i: usize, j: usize| 0.5 * (psi[j * n1 + i] + psi[(j + 1) * n1 + i]);
+        let pv = |i: usize, j: usize| 0.5 * (psi[j * n1 + i] + psi[j * n1 + i + 1]);
+        // the neighbour face (wrapping round periodic sides), if active
+        let un = |i: usize, j: usize| -> Option<(usize, usize)> {
+            let i = if px && i == nx { 0 } else { i };
+            let j = if py && j == ny { 0 } else { j };
+            (i <= nx && j < ny && self.uk[self.ui(i, j)] == ACTIVE).then_some((i, j))
+        };
+        let vn_ = |i: usize, j: usize| -> Option<(usize, usize)> {
+            let i = if px && i == nx { 0 } else { i };
+            let j = if py && j == ny { 0 } else { j };
+            (i < nx && j <= ny && self.vk[self.vi(i, j)] == ACTIVE).then_some((i, j))
+        };
+        // x momentum: fluxes between neighbouring active u faces where ψ changes
+        for j in 0..ny {
+            for i in 0..=nx {
+                let k = self.ui(i, j);
+                if self.uk[k] != ACTIVE {
+                    continue;
+                }
+                let sf = pu(i, j);
+                let (ii, jj, c) = (i as isize, j as isize, u[k]);
+                let g = |a: isize, b: isize| self.ug(u, a, b, c);
+                let im = if i == 0 { nx - 1 } else { i - 1 };
+                if let Some((a, b)) = un(i + 1, j) {
+                    let sg = pu(a, b);
+                    if sg != sf {
+                        let [w2, w1, e1, e2, ..] = self.adv_ghosts(true, i, j, c, [g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), 0.0, 0.0, 0.0, 0.0]);
+                        let _ = w2;
+                        let ue = 0.5 * (c + e1);
+                        f[0] += (ue * face(w1, c, e1, e2, ue) - nu * (e1 - c) / dx) * dy * (sg - sf);
+                    }
+                }
+                if let Some((a, b)) = un(i, j + 1) {
+                    let sg = pu(a, b);
+                    if sg != sf {
+                        let [_, _, _, _, s2, s1, n1, n2] = self.adv_ghosts(true, i, j, c, [0.0, 0.0, 0.0, 0.0, g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
+                        let _ = s2;
+                        let vn = 0.5 * (v[self.vi(im, j + 1)] + v[self.vi(i.min(nx - 1), j + 1)]);
+                        f[0] += (vn * face(s1, c, n1, n2, vn) - nu * (n1 - c) / dy) * dx * (sg - sf);
+                    }
+                }
+            }
+        }
+        // y momentum
+        for j in 0..=ny {
+            for i in 0..nx {
+                let k = self.vi(i, j);
+                if self.vk[k] != ACTIVE {
+                    continue;
+                }
+                let sf = pv(i, j);
+                let (ii, jj, c) = (i as isize, j as isize, v[k]);
+                let g = |a: isize, b: isize| self.vg(v, a, b, c);
+                let jm = if j == 0 { ny - 1 } else { j - 1 };
+                if let Some((a, b)) = vn_(i, j + 1) {
+                    let sg = pv(a, b);
+                    if sg != sf {
+                        let [_, _, _, _, _, s1, n1, n2] = self.adv_ghosts(false, i, j, c, [0.0, 0.0, 0.0, 0.0, g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
+                        let vn = 0.5 * (c + n1);
+                        f[1] += (vn * face(s1, c, n1, n2, vn) - nu * (n1 - c) / dy) * dx * (sg - sf);
+                    }
+                }
+                if let Some((a, b)) = vn_(i + 1, j) {
+                    let sg = pv(a, b);
+                    if sg != sf {
+                        let [_, w1, e1, e2, ..] = self.adv_ghosts(false, i, j, c, [0.0, g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), 0.0, 0.0, 0.0, 0.0]);
+                        let ue = 0.5 * (u[self.ui(i + 1, jm)] + u[self.ui(i + 1, j.min(ny - 1))]);
+                        f[1] += (ue * face(w1, c, e1, e2, ue) - nu * (e1 - c) / dx) * dy * (sg - sf);
+                    }
+                }
+            }
+        }
+        // pressure where ψ changes across a cell: p (ψ_east − ψ_west) along the cell's side
+        for j in 0..ny {
+            for i in 0..nx {
+                let c = j * nx + i;
+                if !self.pcell[c] {
+                    continue;
+                }
+                if let (Some(w), Some(e)) = (un(i, j), un(i + 1, j)) {
+                    f[0] += p[c] * dy * (pu(e.0, e.1) - pu(w.0, w.1));
+                }
+                if let (Some(s_), Some(n_)) = (vn_(i, j), vn_(i, j + 1)) {
+                    f[1] += p[c] * dx * (pv(n_.0, n_.1) - pv(s_.0, s_.1));
+                }
+            }
+        }
+        // the driving force on every active face (as the scheme applies it), and along a periodic
+        // direction, where it stands for a mean pressure drop, its push on the body's area
+        if self.force != [0.0; 2] {
+            let mut body = 0.0;
+            for j in 0..ny {
+                for i in 0..nx {
+                    body += (1.0 - frac_pos([phib[j * n1 + i], phib[j * n1 + i + 1], phib[(j + 1) * n1 + i], phib[(j + 1) * n1 + i + 1]])) * area;
+                }
+            }
+            for j in 0..ny {
+                for i in 0..=nx {
+                    if self.uk[self.ui(i, j)] == ACTIVE {
+                        f[0] += self.force[0] * pu(i, j) * area;
+                    }
+                }
+            }
+            for j in 0..=ny {
+                for i in 0..nx {
+                    if self.vk[self.vi(i, j)] == ACTIVE {
+                        f[1] += self.force[1] * pv(i, j) * area;
+                    }
+                }
+            }
+            for (d, per) in [(0, px), (1, py)] {
+                if per {
+                    f[d] += self.force[d] * body;
+                }
+            }
+        }
+        // ψ ∂u/∂t on the open velocity faces
+        let rate = |d: &[f64], d0: &[f64], k: usize| -> f64 {
+            if d.len() <= k {
+                return 0.0;
+            }
+            if d0.len() == d.len() && self.dt0 > 0.0 {
+                d[k] + (d[k] - d0[k]) * self.dt / (self.dt + self.dt0)
+            } else {
+                d[k]
+            }
+        };
+        for j in 0..ny {
+            for i in 0..=nx {
+                let k = self.ui(i, j);
+                if self.uk[k] == ACTIVE {
+                    let s = 0.5 * (psi[j * n1 + i] + psi[(j + 1) * n1 + i]);
+                    f[0] -= s * rate(&self.du, &self.du0, k) * area;
+                }
+            }
+        }
+        for j in 0..=ny {
+            for i in 0..nx {
+                let k = self.vi(i, j);
+                if self.vk[k] == ACTIVE {
+                    let s = 0.5 * (psi[j * n1 + i] + psi[j * n1 + i + 1]);
+                    f[1] -= s * rate(&self.dv, &self.dv0, k) * area;
+                }
+            }
+        }
+        f
+    }
+
     /// Nusselt number Nu = q·dh / (k (T_wall − T_bulk)) on column i of a channel whose
     /// bottom and top walls are at fixed temperatures: mean of the two walls. The wall
     /// gradient uses a second-order one-sided formula; T_bulk is velocity-weighted.
@@ -1491,7 +1929,9 @@ impl Flow {
         // (conducting obstacles: up to 2·k/(ρc) relative to the fluid; the implicit cap below
         // follows the fluid's own diffusion)
         let kd = if implicit || self.kr.is_empty() { 1.5 } else { 1.5f64.max(2.0 * self.diff_ratio()) };
-        let d = if self.heat { self.nu.max(self.alpha * kd) } else { self.nu };
+        // (smooth outlines: a wall closer than a face spacing stiffens the viscous term)
+        let nu = if implicit { self.nu } else { self.nu * self.stiff };
+        let d = if self.heat { nu.max(self.alpha * kd) } else { nu };
         let mut iv = d * (1.0 / (self.dx * self.dx) + 1.0 / (self.dy * self.dy)) / 0.4;
         let mut inv = ic / self.cfl;
         if implicit {
@@ -1558,7 +1998,10 @@ impl Flow {
                     let m = c as usize * ni + a as usize;
                     match kind[m] {
                         ACTIVE => (0.0, 0.0, Some(row[m])),
-                        BURIED => (-1.0, 0.0, None),
+                        BURIED => match self.ib_theta(is_u, i as usize, j as usize, i + di, j + dj) {
+                            Some(t) => (-(1.0 - t) / t, 0.0, None),
+                            None => (-1.0, 0.0, None),
+                        },
                         OUT => (1.0, 0.0, None),
                         _ => (0.0, vals[m], None),
                     }
@@ -1717,11 +2160,21 @@ impl Flow {
             r = f64::NAN; // blown up: let the caller see it (max() skips NaN)
         }
         self.resid = r / dt;
+        self.rates(&u0, &v0, &u2, &v2, dt);
         self.u = u2;
         self.v = v2;
         self.t += dt;
         self.dt = dt;
         self.steps += 1;
+    }
+
+    /// Keep (u − u0)/dt of this step and the last for ∂u/∂t in `outline_force`.
+    fn rates(&mut self, u0: &[f64], v0: &[f64], u: &[f64], v: &[f64], dt: f64) {
+        self.du0 = std::mem::take(&mut self.du);
+        self.dv0 = std::mem::take(&mut self.dv);
+        self.dt0 = self.dt;
+        self.du = u.iter().zip(u0).map(|(a, b)| (a - b) / dt).collect();
+        self.dv = v.iter().zip(v0).map(|(a, b)| (a - b) / dt).collect();
     }
 
     /// One Heun step of size dt.
@@ -1767,6 +2220,7 @@ impl Flow {
             r = f64::NAN; // blown up: let the caller see it (max() skips NaN)
         }
         self.resid = r / dt;
+        self.rates(&u0, &v0, &u2, &v2, dt);
         self.u = u2;
         self.v = v2;
         self.t += dt;
@@ -1889,6 +2343,28 @@ impl Flow {
     }
 }
 
+/// Fraction of a cell where a level set, bilinear between its corner values [(0,0), (1,0), (0,1),
+/// (1,1)], is positive: 8 × 8 midpoint samples (exact when no corner changes sign).
+fn frac_pos(q: [f64; 4]) -> f64 {
+    if q.iter().all(|&x| x > 0.0) {
+        return 1.0;
+    }
+    if q.iter().all(|&x| x <= 0.0) {
+        return 0.0;
+    }
+    let mut n = 0;
+    for a in 0..8 {
+        for b in 0..8 {
+            let (x, y) = ((a as f64 + 0.5) / 8.0, (b as f64 + 0.5) / 8.0);
+            let v = q[0] * (1.0 - x) * (1.0 - y) + q[1] * x * (1.0 - y) + q[2] * (1.0 - x) * y + q[3] * x * y;
+            if v > 0.0 {
+                n += 1;
+            }
+        }
+    }
+    n as f64 / 64.0
+}
+
 /// Ghia, Ghia & Shin (1982), lid-driven cavity at Re = 100: u along the vertical
 /// centreline (y, u/U) and v along the horizontal centreline (x, v/U).
 pub const GHIA_RE100_U: [(f64, f64); 17] = [
@@ -1996,6 +2472,57 @@ mod tests {
     fn rnd(k: usize) -> f64 {
         let x = (k as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+    }
+
+    /// A box whose sides lie on cell faces is the same body as a staircase and as a smooth outline:
+    /// the face kinds, the right-hand side (advection + viscosity) and the projection must agree.
+    #[test]
+    fn an_outline_on_cell_faces_is_its_staircase() {
+        let (nx, ny, d) = (24, 16, 0.05);
+        let (x0, x1, y0, y1) = (8.0 * d, 13.0 * d, 5.0 * d, 9.0 * d);
+        let sd = |x: f64, y: f64| {
+            let (qx, qy) = ((x - 0.5 * (x0 + x1)).abs() - 0.5 * (x1 - x0), (y - 0.5 * (y0 + y1)).abs() - 0.5 * (y1 - y0));
+            qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)
+        };
+        let solid: Vec<bool> = (0..nx * ny).map(|c| sd((c % nx) as f64 * d + 0.5 * d, (c / nx) as f64 * d + 0.5 * d) < 0.0).collect();
+        let phi: Vec<f64> = (0..(nx + 1) * (ny + 1)).map(|q| sd((q % (nx + 1)) as f64 * d, (q / (nx + 1)) as f64 * d)).collect();
+        let sides = [Side::Inflow(0.3), Side::Outflow, Side::Wall, Side::Moving(0.1)];
+        let mut a = Flow::new(nx, ny, d, d);
+        a.configure(solid.clone(), sides, 0.01, false);
+        let mut b = Flow::new(nx, ny, d, d);
+        b.set_outline(phi);
+        b.configure(solid, sides, 0.01, false);
+        let same = |x: u8, y: u8| x == y;
+        assert!(a.uk.iter().zip(&b.uk).all(|(x, y)| same(*x, *y)) && a.vk.iter().zip(&b.vk).all(|(x, y)| same(*x, *y)), "face kinds");
+        assert_eq!(a.pcell, b.pcell);
+        for k in 0..a.u.len() {
+            if a.uk[k] == ACTIVE {
+                a.u[k] = rnd(k);
+            }
+        }
+        for k in 0..a.v.len() {
+            if a.vk[k] == ACTIVE {
+                a.v[k] = rnd(k + 777);
+            }
+        }
+        (b.u, b.v) = (a.u.clone(), a.v.clone());
+        let (u, v) = (a.u.clone(), a.v.clone());
+        let (mut fa, mut ga, mut fb, mut gb) = (vec![0.0; u.len()], vec![0.0; v.len()], vec![0.0; u.len()], vec![0.0; v.len()]);
+        a.rhs(&u, &v, &mut fa, &mut ga, 0.01);
+        b.rhs(&u, &v, &mut fb, &mut gb, 0.01);
+        let eu = (0..u.len()).fold(0.0f64, |m, k| m.max((fa[k] - fb[k]).abs()));
+        let ev = (0..v.len()).fold(0.0f64, |m, k| m.max((ga[k] - gb[k]).abs()));
+        assert!(eu < 1e-12 && ev < 1e-12, "rhs u {eu} v {ev}");
+        // the implicit viscous operators too
+        let (mut la, mut lb) = (vec![0.0; u.len()], vec![0.0; u.len()]);
+        a.uop.as_ref().unwrap().add_lap(&u, 1.0, &mut la);
+        b.uop.as_ref().unwrap().add_lap(&u, 1.0, &mut lb);
+        assert!((0..u.len()).all(|k| (la[k] - lb[k]).abs() < 1e-9), "viscous operator");
+        let (mut ua, mut va, mut ub, mut vb) = (u.clone(), v.clone(), u.clone(), v.clone());
+        a.project(&mut ua, &mut va, 0.1, false);
+        b.project(&mut ub, &mut vb, 0.1, false);
+        let ep = ua.iter().zip(&ub).chain(va.iter().zip(&vb)).fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+        assert!(ep < 1e-7, "projection {ep}");
     }
 
     /// The implicit-diffusion operators must equal the explicit ones (rhs with and without

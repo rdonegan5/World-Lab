@@ -283,6 +283,32 @@ pub unsafe extern "C" fn ws_flow_profile(h: *mut Flow, left: u32, right: u32, bo
     (*h).profile = [left != 0, right != 0, bottom != 0, top != 0];
 }
 
+/// Smooth obstacle outlines (cut-cell immersed boundary) instead of staircases: `phi` holds a
+/// signed distance to the obstacles at the (nx+1)·(ny+1) cell corners (index j·(nx+1)+i,
+/// negative inside); null = staircases. Call before `ws_flow_setup`, which applies it.
+///
+/// # Safety
+/// `h` a live flow handle, `phi` null or (nx+1)·(ny+1) values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_outline(h: *mut Flow, phi: *const f64) {
+    let f = &mut *h;
+    let n = (f.nx + 1) * (f.ny + 1);
+    f.set_outline(if phi.is_null() { vec![] } else { sl(phi, n).to_vec() });
+}
+
+/// Force on one obstacle from the volume integral (`Flow::outline_force`), per metre of depth and
+/// per unit density, into `out[0..2]`: `phib` a signed distance to that body at the cell corners.
+/// NaN when the body is too close to a side or another body for the integral's ring.
+///
+/// # Safety
+/// `h` a live handle, `phib` (nx+1)·(ny+1) values, `out` 2 values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_outline_force(h: *mut Flow, phib: *const f64, out: *mut f64) {
+    let f = &*h;
+    let r = f.outline_force(sl(phib, (f.nx + 1) * (f.ny + 1)));
+    std::slice::from_raw_parts_mut(out, 2).copy_from_slice(&r);
+}
+
 /// Uniform driving force per unit mass (m/s²) in +x and +y: the mean pressure drop along a
 /// periodic direction, Δp/(ρL). 0, 0 = none.
 ///

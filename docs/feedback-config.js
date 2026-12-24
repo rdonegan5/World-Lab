@@ -5,7 +5,7 @@
   var FEEDBACK = {
     app: 'WorldSim',
     version: '0.1.0',
-    endpoint: '', // e.g. 'https://cortex-cloudlink.<you>.workers.dev/api/feedback/<key>'
+    endpoint: 'https://cortex-cloudlink.rdonegan2005.workers.dev/api/feedback/63a319df911593f7962f6989',
   };
   if (!FEEDBACK.endpoint) return;
   var s = document.createElement('script');
