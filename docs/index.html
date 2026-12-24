@@ -123,6 +123,9 @@ body.heat canvas.chart.only-run, body.flow canvas.chart.only-run { display: bloc
 /* examples */
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--ring); border-radius: 12px; padding: 16px; max-width: 920px; width: 92vw; }
 dialog::backdrop { background: rgba(0,0,0,.6); }
+#projList { margin-top: 10px; max-height: 50vh; overflow: auto; }
+#projList .proj { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--ring); border-radius: 8px; margin-bottom: 6px; }
+#projList .proj b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #exGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 10px; }
 .ex { text-align: left; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); display: flex; flex-direction: column; gap: 4px; }
 .ex b { font-size: 14px; }
@@ -142,6 +145,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
   </div>
   <span class="right">
     <button id="exBtn" class="primary">Examples</button>
+    <button id="projBtn" title="Save this setup under a name, open a saved one, or keep it as a file">Projects</button>
     <button id="shareBtn" title="Copy a link that reopens this exact setup">Copy link</button>
   </span>
 </header>
@@ -255,6 +259,10 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <canvas class="chart only-run" id="errChart"></canvas>
       <div id="studyBody"></div>
     </section>
+    <section class="panel" id="readPanel">
+      <h2>Reading the result</h2>
+      <div id="readBody" class="small"></div>
+    </section>
     <section class="panel">
       <h2>Probes</h2>
       <div id="probeList" class="small muted"></div>
@@ -347,6 +355,17 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     </section>
   </aside>
 </main>
+<dialog id="projDlg">
+  <div style="display:flex;align-items:center;gap:10px"><b style="font-size:16px">Projects</b><span class="muted small">Saved in this browser on this computer. A file or a copied link moves a setup to another one.</span><button id="projClose" style="margin-left:auto">Close</button></div>
+  <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+    <input id="projName" type="text" placeholder="Name for this setup" style="flex:1;min-width:200px">
+    <button id="projSave" class="primary">Save</button>
+    <button id="projDown" title="Download this setup as a .worldsim.json file">Download file</button>
+    <button id="projUp" title="Open a .worldsim.json file">Open file…</button>
+    <input type="file" id="projFile" accept=".json,application/json" hidden>
+  </div>
+  <div id="projList"></div>
+</dialog>
 <dialog id="exDlg">
   <div style="display:flex;align-items:center;gap:10px"><b style="font-size:16px">Examples</b><span class="muted small">Pick one to load it. <span class="badge ok">exact</span> = compared with the textbook solution; <span class="badge ref">reference</span> = compared with an engineering formula.</span><button id="exClose" style="margin-left:auto">Close</button></div>
   <div id="exGrid"></div>

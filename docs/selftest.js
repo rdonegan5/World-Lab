@@ -115,7 +115,7 @@
     const so = WS.state().solid;
     check('end load painted and solved', S.shapes[0].edges[1].m.t === 4 && so && so.info.ok === 1, so && JSON.stringify(so.info));
     check('reactions balance the load', so && Math.abs(so.info.ry + so.info.fy) < 1e-6 * Math.abs(so.info.fy) && Math.abs(so.info.fy + 500) < 1e-6, so && `${so.info.ry} vs ${so.info.fy}`);
-    check('status shows equilibrium', /reactions/.test($('status').textContent));
+    WS.renderStatus(); check('status shows equilibrium', /reactions/.test($('status').textContent), $('status').textContent.slice(0, 200));
     // 16. validated deformation examples
     WS.preset('tension'); let s3 = WS.state().solid;
     check('tension: exact patch test', s3.case && s3.case.kind === 'patch' && s3.err.main < 1e-8, s3.err && s3.err.main);
@@ -130,11 +130,70 @@
     check('cantilever within 2% of beam theory', s3.case && s3.case.kind === 'cantilever' && s3.err.main < 0.02, s3.err && s3.err.main);
     WS.preset('bimetal'); s3 = WS.state().solid;
     check('bimetal strip: free body solves and bends', s3.info.ok === 1 && s3.info.freeBody && s3.vmax > 1e6, s3.vmax);
+    check('bimetal strip: curvature equals Timoshenko (exact away from the ends)', s3.case && s3.case.kind === 'bimetal' && s3.err.main < 1e-5, s3.err && s3.err.extra);
+    S.solid.plane = 'strain'; WS.apply(true); s3 = WS.state().solid;
+    check('bimetal strip, plane strain: still exact', s3.case && s3.case.kind === 'bimetal' && s3.err.main < 1e-5, s3.err && s3.err.main);
     WS.preset('bracket'); s3 = WS.state().solid;
     check('L-bracket solves', s3.info.ok === 1 && !s3.case, s3.vmax);
+    // 16b. grid error estimate (Richardson + GCI) on cases whose exact answer is known
+    {
+      WS.preset('plate'); WS.apply(false); S.N = 40; WS.apply(false); const tq = 20; WS.advanceTo(tq);
+      const es = await WS.runEstimate(), cs = WS.state().caseInfo, Fo = x => cs.alpha * tq / x ** 2;
+      const exact = p => cs.Ts + (cs.T0 - cs.Ts) * WS.W.ws_slab_theta(p.x / S.W, Fo(S.W)) * WS.W.ws_slab_theta(p.y / S.H, Fo(S.H));
+      const probeRows = es.rows.filter(r => /at P/.test(r.name));
+      const cover = probeRows.map((r, k) => { const err = Math.abs(r.f[1] - exact(S.probes[k])); return { err, band: r.g.err, p: r.g.p, ok: r.g.kind === 'mono' && err <= r.g.err && r.g.err < 4 * err }; });
+      check('grid error estimate: the ± band covers the true error at every probe (copper plate, 40 cells)', probeRows.length === 3 && cover.every(c => c.ok), JSON.stringify(cover.map(c => [c.err.toExponential(2), c.band.toExponential(2), c.p.toFixed(2)])));
+      const ext = probeRows.map((r, k) => Math.abs(r.g.ext - exact(S.probes[k])) / Math.abs(r.f[1] - exact(S.probes[k])));
+      check('grid error estimate: the zero-cell limit is closer to the exact answer than the grid value', ext.every(x => x < 0.3), ext.map(x => x.toFixed(3)).join(' '));
+      check('grid error estimate: shown in the Check panel', /Grid error estimate/.test($('studyBody').textContent) && /order 2\.0|order 1\.9/.test($('studyBody').textContent));
+      check('grid convergence index: exact, oscillating and diverging values are told apart', WS.gci(1, 1, 1).kind === 'exact' && WS.gci(1, 1.1, 1.05).kind === 'osc' && WS.gci(1, 2, 4).kind === 'div' && Math.abs(WS.gci(1.04, 1.01, 1.0025).p - 2) < 1e-9);
+      WS.preset('bracket'); S.probes = [{ x: 0.06, y: 0.085 }]; const eb = await WS.runEstimate(), pk = eb.rows.find(r => r.peak), mid = eb.rows.find(r => /at P1/.test(r.name)), dm = eb.rows[0];
+      check('L-bracket: peak stress at the inside corner flagged as not converging', pk.g.kind === 'div', JSON.stringify(pk.f.map(v => (v / 1e6).toFixed(2))));
+      // the bracket's inner edge (y = 0.07 m) is not on a grid line on every grid, so the staircase shifts and the displacement wobbles: banded by the spread
+      check('L-bracket: away from the corner the stress converges; displacement band within 10%', ['mono', 'osc'].includes(dm.g.kind) && mid.g.kind === 'mono' && dm.g.err < 0.1 * dm.f[1], `${dm.g.kind} p ${dm.g.p} ${dm.f} · ${mid.g.kind} p ${mid.g.p} ${mid.f}`);
+      check('reading the result: the corner peak is explained once the estimate shows it diverging', /keeps growing/.test($('readBody').textContent), $('readBody').textContent.slice(0, 300));
+      WS.preset('blank'); await tick();
+    }
+    // 16d. reading the result (plain-language interpretation)
+    WS.preset('plate'); WS.advanceTo(5);
+    check('reading the result (heat): extremes and the spread depth √(αt)', /Hottest/.test($('readBody').textContent) && /√\(αt\)/.test($('readBody').textContent), $('readBody').textContent.slice(0, 200));
+    WS.preset('cantilever');
+    check('reading the result (deformation): factor of safety vs the yield strength', /factor of safety ≈ [\d.]+/.test($('readBody').textContent) && /180 MPa/.test($('readBody').textContent), $('readBody').textContent.slice(0, 300));
+    WS.preset('cavity');
+    check('reading the result (air flow): Reynolds number and its regime', /Reynolds number ≈ 100/.test($('readBody').textContent), $('readBody').textContent.slice(0, 300));
+    // 16c. saved projects and project files
+    {
+      WS.preset('cantilever'); S.shapes[0].edges[1].m.b = -1234; WS.apply(false);
+      WS.saveProject('selftest cantilever'); const before = WS.listProjects().length;
+      WS.preset('plate');
+      check('project saved in the browser', WS.listProjects().some(p => p.name === 'selftest cantilever'), before);
+      WS.openProject('selftest cantilever');
+      check('saved project reopens the exact setup', S.physics === 'solid' && S.shapes[0].edges[1].m.b === -1234 && WS.state().solid.case && WS.state().solid.case.kind === 'cantilever');
+      WS.saveProject('selftest cantilever'); check('saving under the same name replaces it', WS.listProjects().length === before);
+      const file = WS.projectFile('selftest file'); WS.preset('cavity');
+      const nm = WS.readProjectFile(file);
+      check('project file round trip', nm === 'selftest file' && S.physics === 'solid' && S.shapes[0].edges[1].m.b === -1234);
+      let bad = false; try { WS.readProjectFile('{"hello": 1}'); } catch { bad = true; }
+      check('a file that is not a WorldSim setup is refused', bad && S.shapes[0].edges[1].m.b === -1234);
+      $('projBtn').click(); await tick();
+      check('Projects dialog lists the saved setup', $('projDlg').open && /selftest cantilever/.test($('projList').textContent));
+      $('projDlg').close(); WS.deleteProject('selftest cantilever');
+      check('project deleted', !WS.listProjects().some(p => p.name === 'selftest cantilever'));
+    }
     // 17. thermal stress from the heat result
     WS.preset('insert'); WS.advanceTo(2000); WS.setPhysics('solid'); s3 = WS.state().solid;
     check('thermal stress from the heat field', S.solid.thermal === 'heat' && s3.info.ok === 1 && s3.vmax > 1e6, s3.vmax);
+    WS.preset('hotstrip'); s3 = WS.state().solid;
+    const ny3 = s3.A.g.ny;
+    check('strip heated on one face: steady Heat result bends it, κ error = 1/ny² (second order)', s3.case && s3.case.kind === 'tstrip' && Math.abs(s3.err.main - 1 / ny3 ** 2) < 1e-5, s3.err && `${s3.err.main} ny ${ny3}`);
+    check('strip heated on one face: in-plane stress below 2% of EαΔT', s3.err && +s3.err.extra.match(/([\d.]+)% of EαΔT/)[1] < 2, s3.err && s3.err.extra);
+    await WS.runStudy();
+    const hr = WS.state().study.rows, ph = Math.log2(hr[1].max / hr[2].max);
+    check('heated strip converges at order 2', ph > 1.9 && ph < 2.1, ph.toFixed(3));
+    S.shapes[0].edges[2].a = 60; WS.apply(true); s3 = WS.state().solid;
+    check('heated strip: an unsettled heat field gives a hint to solve it', s3.case && s3.case.kind === 'hint' && /Solve the heat/.test(s3.case.fixLabel), s3.case && s3.case.kind);
+    s3.case.fix(); s3 = WS.state().solid;
+    check('the hint solves the steady heat and the check returns', s3.case && s3.case.kind === 'tstrip', s3.case && s3.case.kind);
     // 18. share link keeps physics and mechanical conditions
     WS.preset('cantilever'); WS.saveHash(); const link2 = location.hash;
     WS.preset('plate'); history.replaceState(null, '', link2); WS.loadHash(); await tick();
@@ -152,7 +211,7 @@
     check('flow runs around the obstacle', fs.t === 2 && fs.steps > 10, `${fs.t} s, ${fs.steps} steps`);
     check('mass balance: flow in = flow out', fs.qin > 0 && Math.abs(fs.qin - fs.qout) < 1e-8 * fs.qin, `${fs.qin} vs ${fs.qout}`);
     check('divergence-free', fs.div * 0.1 / 0.02 < 1e-6, fs.div);
-    check('status shows the mass balance', /flow in/.test($('status').textContent));
+    WS.renderStatus(); check('status shows the mass balance', /flow in/.test($('status').textContent));
     // 20. validated flows
     WS.preset('cavity'); S.N = 40; WS.apply(false); WS.flowAdvanceTo(150, 30); fs = WS.flowState();
     check('cavity: Re = 100 vs Ghia within 0.03 U on a 40² grid', fs.case.kind === 'cavity' && fs.check && fs.check.main < 0.03, fs.check && fs.check.extra);

@@ -275,7 +275,7 @@ function solveSolid() {
   if (S.physics !== 'solid' || !cur) return;
   solid = runSolid(cur, field);
   solid.case = detectSolidCase();
-  solid.err = solid.case ? solidError(solid.case, solid) : null;
+  solid.err = solid.case && solid.case.kind !== 'hint' ? solidError(solid.case, solid) : null;
   solidRange();
 }
 let srange = [0, 1], dmax = 0;
@@ -798,7 +798,7 @@ function interp(tab, x) {
 const fmtSpeed = v => { const a = Math.abs(v); return a === 0 ? '0 m/s' : a < 0.01 ? (v * 1000).toPrecision(3) + ' mm/s' : a < 1 ? (v * 100).toPrecision(3) + ' cm/s' : v.toPrecision(3) + ' m/s'; };
 
 // ---------------------------------------------------------------- analytic cases: heat
-let caseInfo = null, study = null, studying = false, steadied = false;
+let caseInfo = null, study = null, studying = false, steadied = false, estimate = null;
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
 function fullRect() {
   if (S.shapes.length !== 1) return null;
@@ -901,11 +901,37 @@ function errorsOf(T, ex, A) {
 }
 
 // ---------------------------------------------------------------- analytic cases: deformation
+// a shape that is exactly the box [x0, x1] × [y0, y1] (4 corners, any order)
+function isBox(sh, x0, y0, x1, y1) {
+  const tol = 1e-9 * Math.max(S.W, S.H);
+  return sh.pts.length === 4 && [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].every(c => sh.pts.some(p => near(p[0], c[0], tol) && near(p[1], c[1], tol)));
+}
+const mechFree = sh => sh.edges.every(e => e.m.t === 0);
+// Timoshenko (1925): bimetal strip, layer 1 below (t1, E1, α1), layer 2 above, heated by ΔT
+function timoshenkoBimetal(t1, t2, E1, E2, a1, a2, dT) {
+  const m = t1 / t2, n = E1 / E2, h = t1 + t2;
+  return 6 * (a2 - a1) * dT * (1 + m) ** 2 / (h * (3 * (1 + m) ** 2 + (1 + m * n) * (m * m + 1 / (m * n))));
+}
 function detectSolidCase() {
-  const s = fullRect(); if (!s || S.solid.gravity || S.solid.thermal === 'heat') return null;
+  if (S.solid.gravity) return null;
+  const strain = S.solid.plane === 'strain';
+  // two full-width layers bonded along a horizontal line, free, heated uniformly: the bimetal strip
+  if (S.shapes.length === 2 && S.solid.thermal === 'uniform' && S.solid.dT !== 0 && S.shapes.every(mechFree) && S.shapes.every(sh => !MAT[sh.mat].fluid)) {
+    const ys = S.shapes.map(sh => Math.max(...sh.pts.map(p => p[1]))), lo = ys[0] < ys[1] ? 0 : 1, y1 = ys[lo];
+    const a = S.shapes[lo], b = S.shapes[1 - lo];
+    if (isBox(a, 0, 0, S.W, y1) && isBox(b, 0, y1, S.W, S.H)) {
+      const p = sh => { const m = MAT[sh.mat]; return strain ? { E: m.E / (1 - m.nu ** 2), a: m.at * (1 + m.nu) } : { E: m.E, a: m.at }; };
+      const pa = p(a), pb = p(b);
+      if (pa.a !== pb.a) return { kind: 'bimetal', badge: 'exact', name: `Bimetal strip: ${MAT[a.mat].name} below, ${MAT[b.mat].name} above (Timoshenko 1925)`,
+        formula: `κ = 6(α₂ − α₁)ΔT(1 + m)² / (h[3(1 + m)² + (1 + mn)(m² + 1/(mn))]), m = t₁/t₂, n = E₁/E₂${strain ? ', with E/(1 − ν²) and (1 + ν)α for plane strain' : ''}. Away from the free ends this beam solution is the exact plane-stress answer (σy = τxy = 0, σx linear in each layer)`,
+        kappa: timoshenkoBimetal(y1, S.H - y1, pa.E, pb.E, pa.a, pb.a, S.solid.dT) };
+    }
+  }
+  const s = fullRect(); if (!s) return null;
   const m = MAT[s.mat]; if (m.fluid) return null;
+  if (S.solid.thermal === 'heat') return heatStripCase(s, m, strain);
   const [B, R, T, L] = s.edges.map(e => e.m), dT = S.solid.thermal === 'uniform' ? S.solid.dT : 0;
-  const strain = S.solid.plane === 'strain', E = m.E, nu = m.nu, at = m.at;
+  const E = m.E, nu = m.nu, at = m.at;
   if (L.t === 2 && B.t === 2 && T.t === 0 && (R.t === 0 || R.t === 3 || (R.t === 4 && R.b === 0))) {
     const s0 = R.t === 3 ? -R.a : R.t === 4 ? R.a / S.H : 0;
     if (s0 === 0 && dT === 0) return null;
@@ -925,8 +951,47 @@ function detectSolidCase() {
   }
   return null;
 }
+// Thermal stress from the Heat result: a free strip held at T₁ below and T₂ above, insulated ends.
+// The steady temperature is linear through the depth, its thermal strain is compatible, so the
+// exact answer has no stress at all and bends at κ = α(T₂ − T₁)/H.
+function heatStripCase(s, m, strain) {
+  const [B, R, T, L] = s.edges;
+  if (!mechFree(s) || s.q || kVaries() || B.t !== 1 || T.t !== 1 || R.t !== 0 || L.t !== 0 || B.a === T.a) return null;
+  const dT = T.a - B.a, name = 'Free strip, hot on one face: thermal stress from the Heat result';
+  let off = 0;
+  if (cur && field) for (let c = 0; c < cur.n; c++) if (cur.inside[c]) off = Math.max(off, Math.abs(field[c] - (B.a + dT * (Math.floor(c / cur.g.nx) + 0.5) * cur.g.dy / S.H)));
+  if (!field || off > 1e-6 * Math.abs(dT)) return { kind: 'hint', name, text: `The exact answer needs the settled temperature, which is linear through the depth. The Heat result is not settled yet (up to ${off.toPrecision(2)} K away from it).`,
+    fix: () => { W.ws_sim_steady(sim); field = readField(sim, cur); steadied = true; updateRange(); solveSolid(); renderAll(); }, fixLabel: 'Solve the heat to its steady state' };
+  return { kind: 'tstrip', badge: 'exact', name, sref: m.E * m.at * Math.abs(dT),
+    formula: `T(y) = T₁ + (T₂ − T₁)·y/H gives a compatible thermal strain α·T(y): the exact answer has no stress and bends to κ = ${strain ? '(1 + ν)·' : ''}α·(T₂ − T₁)/H (radius 1/κ). The reference temperature only shifts the uniform expansion`,
+    kappa: m.at * dT / S.H * (strain ? 1 + m.nu : 1) };
+}
+// bending curvature of a horizontal strip: least squares v = a + b·x + c·x² through the mid-height
+// nodes of the middle half (away from the free ends), κ = −v'' = −2c
+function stripCurvature(R) {
+  const { nx, ny, dx, dy } = R.A.g, j = Math.round(S.H / 2 / dy), M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], r = [0, 0, 0];
+  for (let i = 0; i <= nx; i++) {
+    const x = i * dx, v = R.disp[2 * (j * (nx + 1) + i) + 1];
+    if (x < S.W / 4 - 1e-12 || x > 3 * S.W / 4 + 1e-12 || !Number.isFinite(v)) continue;
+    const ph = [1, x - S.W / 2, (x - S.W / 2) ** 2];
+    for (let p = 0; p < 3; p++) { r[p] += ph[p] * v; for (let q = 0; q < 3; q++) M[p][q] += ph[p] * ph[q]; }
+  }
+  const det = a => a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+  const Mc = M.map((row, p) => [row[0], row[1], r[p]]);
+  return -2 * det(Mc) / det(M);
+}
 function solidError(cs, R) {
   const { A, stress, disp } = R, { nx, ny, dx, dy } = A.g;
+  if (cs.kind === 'bimetal' || cs.kind === 'tstrip') {
+    const k = stripCurvature(R), fk = x => `${x.toPrecision(5)} 1/m`;
+    let extra = `simulation κ = ${fk(k)} · exact ${fk(cs.kappa)} (bend radius ${fmtLen(1 / Math.abs(cs.kappa))})`;
+    if (cs.kind === 'tstrip') {
+      let smax = 0; for (let c = 0; c < A.n; c++) if (Number.isFinite(stress[4 * c])) smax = Math.max(smax, Math.abs(stress[4 * c]), Math.abs(stress[4 * c + 1]), Math.abs(stress[4 * c + 2]));
+      extra += ` · largest in-plane stress ${fmtPa(smax)}, ${(100 * smax / cs.sref).toPrecision(2)}% of EαΔT (exact: none; one temperature per cell leaves a small staircase that shrinks with the grid)`;
+      if (S.solid.plane === 'strain') extra += '. Plane strain holds the length along z, so σz = −Eα(T − Tref) is real and shows in von Mises';
+    }
+    return { main: Math.abs(k - cs.kappa) / Math.abs(cs.kappa), label: 'curvature error, relative (middle half)', extra, kappa: k };
+  }
   if (cs.kind === 'patch') {
     let es = 0, eu = 0, umax = 0;
     for (let c = 0; c < A.n; c++) if (Number.isFinite(stress[4 * c])) es = Math.max(es, Math.abs(stress[4 * c] - cs.s0), Math.abs(stress[4 * c + 1]), Math.abs(stress[4 * c + 2]));
@@ -1670,7 +1735,7 @@ function guideState() {
     shape: hasShape, material: hasShape && S.touched.material,
     edges: hasShape && (heat ? S.touched.edges : loaded && (supported || S.touched.edges)),
     run: heat ? get(0) > 0 || steadied : !!(solid && solid.info.ok && loaded),
-    check: heat ? !!caseInfo && get(0) > 0 : !!(solid && solid.case),
+    check: heat ? !!caseInfo && get(0) > 0 : !!(solid && solid.case && solid.case.kind !== 'hint'),
   };
   let next;
   if (!st.shape) next = { step: 'shape', txt: 'Draw a part with Rectangle, Circle or Polygon, or open an example.', act: ['Open examples', openExamples] };
@@ -1806,7 +1871,67 @@ function renderSel() {
     $('s_front').onclick = () => { S.shapes.push(...S.shapes.splice(sel.s, 1)); S.sel = { s: S.shapes.length - 1 }; apply(false); };
   }
 }
-function renderVal() {
+function renderVal() { renderCheck(); try { renderRead(); } catch (e) { console.warn('reading the result:', e); } }
+// ---------------------------------------------------------------- reading the result (learn)
+// typical yield strengths for the metals (MatWeb/ASM handbook values for the stated condition);
+// glass, concrete and wood are brittle: no yield, strengths vary widely
+const YIELD = { copper: [69e6, 'annealed (C11000)'], aluminium: [34e6, 'pure, annealed (1100-O); alloys such as 6061-T6 ≈ 275 MPa'], steel: [180e6, 'AISI 1010, hot rolled'], stainless: [215e6, '304, annealed'] };
+const VIEW_TXT = {
+  vm: 'Colours show the <b>von Mises stress</b>: one number for how hard the material is loaded, combining pulls, squeezes and shear. A metal starts to yield (bend for good) where it reaches the yield strength.',
+  sx: 'Colours show <b>σx</b>, the stress along x: positive = pulled (tension), negative = squeezed (compression).',
+  sy: 'Colours show <b>σy</b>, the stress along y: positive = pulled (tension), negative = squeezed (compression).',
+  txy: 'Colours show the <b>shear stress τxy</b>: how hard neighbouring layers try to slide past each other.',
+  disp: 'Colours show <b>how far each point moved</b>. The outline is drawn magnified so the shape change is visible.',
+  speed: 'Colours show the <b>air speed</b>. It is zero on every wall (the air sticks) and highest where the passage narrows.',
+  vort: 'Colours show the <b>vorticity</b>, how fast the air spins: one sign anticlockwise, the other clockwise. It marks eddies and the thin shear layers next to walls.',
+  p: 'Colours show the <b>pressure</b>, relative to its level at the outlet: high where air is pushed against a body, low where it speeds up or swirls (Bernoulli).',
+  u: 'Colours show <b>u</b>, the velocity along x: negative where the air flows backwards, as in a recirculation bubble.',
+  v: 'Colours show <b>v</b>, the velocity along y.',
+  temp: 'Colours show the <b>air temperature</b>: heat is carried with the flow and conducts across it.',
+};
+function renderRead() {
+  const b = $('readBody'); if (!b) return;
+  const L = [];
+  const at = (A, c) => `(${fmtLen((c % A.g.nx + 0.5) * A.g.dx)}, ${fmtLen((Math.floor(c / A.g.nx) + 0.5) * A.g.dy)})`;
+  if (S.physics === 'heat') {
+    if (!cur || !cur.nb || !field) { b.innerHTML = '<span class="muted">Draw a part (or open an example) to see what its result means.</span>'; return; }
+    let lo = Infinity, hi = -Infinity, cl = 0, ch = 0;
+    for (let c = 0; c < cur.n; c++) if (cur.inside[c]) { if (field[c] < lo) { lo = field[c]; cl = c; } if (field[c] > hi) { hi = field[c]; ch = c; } }
+    L.push(`Colours show the <b>temperature</b>. Hottest <b>${fmtT(hi)}</b> at ${at(cur, ch)}, coolest <b>${fmtT(lo)}</b> at ${at(cur, cl)}. Heat flows from hot to cold, fastest where the colours change quickly${S.hflux ? ' (the arrows)' : ' (tick heat-flux arrows to see it)'}.`);
+    const t = get(0), sh = S.shapes.find(x => !MAT[x.mat].fluid) || S.shapes[0];
+    if (steadied) L.push('This is the <b>steady state</b>: nothing changes any more, so the heat flowing in through the edges equals the heat flowing out (the energy balance in the status bar).');
+    else if (t > 0 && sh) {
+      const xs = sh.pts.map(p => p[0]), ys = sh.pts.map(p => p[1]), Lc = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)), a = alphaOf(sh.mat), Fo = a * t / Lc ** 2, d = Math.sqrt(a * t);
+      L.push(`After ${fmtTime(t)} heat has spread about √(αt) = <b>${fmtLen(d)}</b> into the ${MAT[sh.mat].name.toLowerCase()} (α = ${fmtE(a)} m²/s). Fourier number αt/L² = <b>${Fo.toPrecision(2)}</b> for its ${fmtLen(Lc)} size: ${Fo < 0.05 ? 'only a thin layer by the edges has felt the change yet' : Fo < 1 ? 'the inside is still catching up' : 'close to settled (press Steady state to jump there)'}.`);
+    } else L.push('Press <b>Run</b> to watch the temperatures change, or <b>Steady state</b> to see where they settle.');
+  } else if (S.physics === 'solid') {
+    if (!solid || !solid.info.ok) { b.innerHTML = '<span class="muted">Add supports and loads to see what the result means.</span>'; return; }
+    L.push(VIEW_TXT[S.solid.view] || '');
+    const { A, stress } = solid; let cm = -1, vm = 0;
+    for (let c = 0; c < A.n; c++) if (stress[4 * c + 3] > vm) { vm = stress[4 * c + 3]; cm = c; }
+    if (cm >= 0) {
+      const mk = S.shapes[A.owner[cm]].mat, y = YIELD[mk];
+      L.push(`Peak von Mises <b>${fmtPa(vm)}</b> at ${at(A, cm)}, in ${MAT[mk].name.toLowerCase()}.`);
+      if (y) { const fs = y[0] / vm;
+        L.push(`Typical yield strength ${fmtPa(y[0])} (${y[1]}): factor of safety ≈ <b>${fs >= 100 ? '> 100' : fs.toPrecision(2)}</b>. ${fs < 1 ? '<span class="badge warn">would yield</span> Above the yield strength the metal bends for good, and this linear model no longer applies.' : fs < 2 ? 'A thin margin: real parts are usually designed for 1.5–3.' : 'Comfortable: the part stays elastic and springs back when unloaded.'}`); }
+      else L.push(`${MAT[mk].name} is brittle: it has no yield point and breaks when the largest tensile (positive) σx or σy reaches its tensile strength, which varies widely between samples. Switch the view to σx or σy to see the tension.`);
+      const pk = estimate && estimate.key === estKey() && estimate.rows.find(r => r.peak);
+      if (pk && pk.g.kind === 'div') L.push('The grid error estimate shows this peak <b>keeps growing</b> as the grid refines: it sits at a sharp inside corner or a point load, where the exact stress is infinite. Real corners are slightly rounded; read stresses a little away from it.');
+    }
+    L.push(`Largest displacement <b>${fmtLen(dmax)}</b>${dmax ? `, drawn ×${fmtE(defFactor())} so it is visible` : ''}: small next to the part, as linear elasticity assumes.`);
+  } else {
+    if (!flow) { b.innerHTML = '<span class="muted">Set an inflow or a moving wall to see what the flow means.</span>'; return; }
+    L.push(VIEW_TXT[S.flow.view] || '');
+    const cyl = flowCase && flowCase.kind === 'cylinder', U = forcedSpeed(), Lr = cyl ? flowCase.D : Math.min(S.W, S.H), Re = U * Lr / fluidNow().nu;
+    const bodies = S.shapes.some(x => !MAT[x.mat].fluid);
+    if (U > 1e-9) L.push(`Reynolds number ≈ <b>${Re.toPrecision(3)}</b>, inertia against viscosity: ${Re < 1 ? 'creeping flow, viscosity wins and the flow looks the same run backwards' : !bodies ? (Re < 2000 ? 'laminar: the air moves in smooth layers and eddies, which this solver resolves directly' : 'real flow at this Re is usually turbulent; this laminar 2D solver does not model turbulence, so treat it as qualitative') : Re < 40 ? 'steady flow; eddies can sit behind bodies and steps' : Re < 200 ? 'behind a blunt body the wake starts to shed vortices in turn (a vortex street), which 2D models well' : Re < 2000 ? 'real wakes become three-dimensional here: this 2D result shows the pattern, not the exact numbers' : 'real flow at this Re is usually turbulent; this laminar 2D solver does not model turbulence, so treat it as qualitative'}.`);
+    if (buoyOn()) L.push(`Rayleigh number ≈ <b>${rayleigh().toPrecision(3)}</b>: warm air rises, ${rayleigh() < 1700 ? 'but too weakly to beat viscosity much: heat mostly conducts' : rayleigh() < 1e8 ? 'in smooth laminar plumes and boundary layers' : 'and above about 10⁸–10⁹ real plumes turn turbulent'}.`);
+    L.push(`Fastest air <b>${fmtSpeed(fget(7))}</b>; ${fget(6) * Math.max(S.W, S.H) / driverSpeed() ** 2 < 1e-4 ? 'the flow has settled' : 'still changing: run on (or press Steady state) for the settled flow'}.`);
+  }
+  L.push(S.physics !== 'flow' ? (estimate && estimate.key === estKey() ? 'How far to trust the numbers: see the grid error estimate in Check.' : (S.physics === 'heat' ? caseInfo : solid && solid.case && solid.case.kind !== 'hint') ? 'How far to trust the numbers: the Check panel compares with the exact answer.' : 'How far to trust the numbers: press <b>Estimate the grid error</b> in Check.') : 'How far to trust the numbers: the Check panel compares reference cases; the status bar checks that air in equals air out.');
+  b.innerHTML = L.filter(Boolean).map(x => `<p style="margin:4px 0">${x}</p>`).join('');
+}
+function renderCheck() {
   const b = $('valBody');
   if (S.physics === 'flow') {
     $('studyBody').innerHTML = '';
@@ -1825,20 +1950,21 @@ function renderVal() {
   }
   if (S.physics === 'solid') {
     const cs = solid && solid.case, e = solid && solid.err;
-    if (!cs) { b.innerHTML = `<div class="small muted">No textbook solution matches this setup. Equilibrium (loads vs reactions) is still checked in the status bar. Open an example marked <span class="badge ok">exact</span> or <span class="badge ref">reference</span> to compare.</div>`; $('studyBody').innerHTML = ''; return; }
+    if (!cs) { b.innerHTML = `<div class="small muted">No textbook solution matches this setup. Equilibrium (loads vs reactions) is still checked in the status bar, and the grid error can still be estimated below. Open an example marked <span class="badge ok">exact</span> or <span class="badge ref">reference</span> to compare.</div>`; estimateButton(); return; }
+    if (cs.kind === 'hint') { $('studyBody').innerHTML = ''; b.innerHTML = `<div class="small"><span class="badge warn">almost</span> ${cs.name}</div><div class="small" style="margin-top:4px">${cs.text}</div>` + (cs.fix ? `<div style="margin-top:6px"><button id="hintFix" class="primary">${cs.fixLabel || 'Set it'}</button></div>` : ''); if (cs.fix) $('hintFix').onclick = cs.fix; return; }
     b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference formula'}</span> ${cs.name}</div>
       <div class="small muted" style="margin:4px 0">${cs.formula}</div>
       <div class="big">${e.main < 1e-6 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>`;
     studyButton(); return;
   }
-  if (!caseInfo) { b.innerHTML = `<div class="small muted">No exact solution matches this setup. The energy balance in the status bar is still checked. Open an example marked <span class="badge ok">exact</span> to see the error live.</div>`; $('studyBody').innerHTML = ''; return; }
+  if (!caseInfo) { b.innerHTML = `<div class="small muted">No exact solution matches this setup. The energy balance in the status bar is still checked, and the grid error can still be estimated below. Open an example marked <span class="badge ok">exact</span> to see the error live.</div>`; estimateButton(); return; }
   const e = lastErr;
   const errTxt = !e ? '<span class="muted small">Press Run to compare.</span>' : !e.valid ? `<span class="badge warn">comparison stopped</span> <span class="small">${e.note}</span>` :
     `<div class="big">${e.max.toExponential(2)} K <span class="small muted">max error</span></div>
      <div class="small">${(100 * e.max / (e.dT || 1)).toPrecision(2)}% of ΔT = ${e.dT.toPrecision(4)} K · RMS ${e.rms.toExponential(2)} K · ${e.params}</div>`;
   b.innerHTML = `<div class="small">${caseInfo.model ? '<span class="badge ref">reference model</span>' : '<span class="badge ok">exact solution</span>'} ${caseInfo.name}</div><div class="small muted" style="margin:4px 0">${caseInfo.formula}</div>${errTxt}` +
     (caseInfo.model ? '<div class="small muted" style="margin-top:4px">The lumped model treats the body as one temperature, so what is left is mostly the real temperature spread inside it (about Bi × ΔT), not solver error: a finer grid will not shrink it.</div>' : '');
-  if (caseInfo.model) $('studyBody').innerHTML = ''; else studyButton();
+  if (caseInfo.model) estimateButton(); else studyButton();
 }
 function studyButton() {
   if (!study && !$('studyBtn')) {
@@ -1848,7 +1974,7 @@ function studyButton() {
 }
 async function runStudy() {
   const heat = S.physics === 'heat';
-  if (heat ? !caseInfo || caseInfo.model : !(solid && solid.case)) return;
+  if (heat ? !caseInfo || caseInfo.model : !(solid && solid.case && solid.case.kind !== 'hint')) return;
   S.running = false; setPlay(); studying = true;
   const t = heat ? (get(0) > 0 ? get(0) : 0.02 * Math.min(S.W, S.H) ** 2 / caseInfo.alpha) : 0;
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N].filter(N => { const g = dims(N); return g.nx * g.ny <= 90000; });
@@ -1871,17 +1997,127 @@ async function runStudy() {
       const T = readField(h, A); W.ws_sim_free(h);
       study.rows.push({ N, n: A.nb, ...errorsOf(T, ex.T, A) });
     } else {
-      const R = runSolid(A, null), e = solidError(solid.case, R);
+      let Tf = null;
+      if (solid.case.kind === 'tstrip') { const h = makeSim(A, 0, false); W.ws_sim_steady(h); Tf = readField(h, A); W.ws_sim_free(h); }
+      const R = runSolid(A, Tf), e = solidError(solid.case, R);
       study.rows.push({ N, n: R.info.ndof, max: e.main });
     }
   }
-  if (heat) buffers(cur.n);
+  buffers(cur.n);
   studying = false;
   const k = solid && solid.case && solid.case.kind;
   show(heat ? 'Order ≈ 2: the error drops about 4× each time the cells halve in size (second-order finite volumes).'
     : k === 'patch' ? 'Uniform stress is reproduced exactly on every grid (the "patch test"): what is left is round-off.'
     : k === 'bending' ? 'Order ≈ 2: the elements bend exactly; the small error comes from applying the smooth end moment face by face.'
+    : k === 'bimetal' ? 'Exact on every grid: away from the free ends the bimetal formula is the exact plane-stress solution and the elements bend exactly, so what is left is the solver tolerance.'
+    : k === 'tstrip' ? 'Order 2: with one temperature per cell, n cells through the depth carry (1 − 1/n²) of the true thermal bending moment, and the elements bend that exactly.'
     : 'The simulation settles about 1% from beam theory: the formula does not model how the clamped end is held, the simulation does.');
+}
+// ---------------------------------------------------------------- grid error estimate (any setup)
+// Richardson extrapolation with Roache's grid convergence index (GCI, safety factor 1.25), the
+// procedure of Celik et al. (2008, J. Fluids Eng. 130 078001): solve on N/2, N and 2N cells across,
+// measure the order p from the three values, extrapolate to zero cell size, and report the error
+// band of the user's grid (N). Validated in the self-test on cases whose exact answer is known.
+const estKey = () => JSON.stringify(stateObj()) + '|' + get(0) + '|' + steadied;
+function estimateButton() {
+  if (estimate && estimate.key !== estKey()) estimate = null;
+  if (estimate) { if (!$('estOut')) $('studyBody').innerHTML = estimateHtml(estimate); return; }
+  if (S.physics === 'flow' || $('estBtn')) return;
+  $('studyBody').innerHTML = `<div style="margin-top:6px"><button id="estBtn">Estimate the grid error (N/2, N, 2N)</button> <span class="small muted">re-solves on coarser and finer grids, extrapolates to zero cell size</span></div>`;
+  $('estBtn').onclick = runEstimate;
+}
+// bilinear interpolation between cell centres, over the cells where ok(c) holds
+function interpCells(A, F, x, y, ok) {
+  const { nx, ny, dx, dy } = A.g, fx = x / dx - 0.5, fy = y / dy - 0.5, i0 = Math.floor(fx), j0 = Math.floor(fy), tx = fx - i0, ty = fy - j0;
+  let s = 0, w = 0;
+  for (const [di, dj, wt] of [[0, 0, (1 - tx) * (1 - ty)], [1, 0, tx * (1 - ty)], [0, 1, (1 - tx) * ty], [1, 1, tx * ty]]) {
+    const i = i0 + di, j = j0 + dj; if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+    const c = j * nx + i; if (!ok(c) || !Number.isFinite(F[c])) continue; s += wt * F[c]; w += wt;
+  }
+  return w > 1e-9 ? s / w : NaN;
+}
+function tempSpan() {
+  const T = S.shapes.map(sh => sh.T0);
+  for (const sh of S.shapes) for (const e of sh.edges) { if (e.t === 1) T.push(e.a); if (e.t === 3 || e.t === 4) T.push(e.b); }
+  return Math.max(...T) - Math.min(...T) || 1;
+}
+// the heat result on grid A at the current moment (or the steady state)
+function heatOn(A) {
+  const h = makeSim(A, 0, false);
+  if (steadied) W.ws_sim_steady(h); else if (get(0) > 0) { W.ws_sim_set_tol(h, 1e-7 * tempSpan(), 3); W.ws_sim_advance(h, get(0), 1e9); }
+  const T = readField(h, A); W.ws_sim_free(h); return T;
+}
+function estimateQuantities(A) {
+  const q = [];
+  if (S.physics === 'heat') {
+    const T = heatOn(A), ins = c => !!A.inside[c];
+    S.probes.forEach((p, k) => q.push({ name: `temperature at P${k + 1}`, unit: 'K', v: interpCells(A, T, p.x, p.y, ins) }));
+    let sa = 0, sw = 0, hi = -Infinity; for (let c = 0; c < A.n; c++) if (A.inside[c]) { sa += T[c]; sw++; hi = Math.max(hi, T[c]); }
+    q.push({ name: 'mean temperature of the parts', unit: 'K', v: sa / sw }, { name: 'highest temperature', unit: 'K', v: hi, peak: true });
+  } else {
+    const R = runSolid(A, S.solid.thermal === 'heat' ? heatOn(A) : null), st = R.stress, vm = new Float64Array(A.n);
+    for (let c = 0; c < A.n; c++) vm[c] = st[4 * c + 3];
+    let dm = 0; for (let i = 0; i < R.disp.length; i += 2) if (Number.isFinite(R.disp[i])) dm = Math.max(dm, Math.hypot(R.disp[i], R.disp[i + 1]));
+    q.push({ name: 'largest displacement', unit: 'm', v: dm });
+    S.probes.forEach((p, k) => q.push({ name: `von Mises stress at P${k + 1}`, unit: 'Pa', v: interpCells(A, vm, p.x, p.y, c => Number.isFinite(vm[c])) }));
+    q.push({ name: 'peak von Mises stress', unit: 'Pa', v: R.vmax, peak: true });
+  }
+  return q;
+}
+// f3 coarse (N/2), f2 the user's grid (N), f1 fine (2N); refinement ratio 2
+function gci(f3, f2, f1) {
+  const r = 2, e32 = f3 - f2, e21 = f2 - f1, sc = Math.max(Math.abs(f1), Math.abs(f2), Math.abs(f3)) || 1;
+  if (![f1, f2, f3].every(Number.isFinite)) return { kind: 'none' };
+  if (Math.abs(e21) <= 1e-10 * sc) return { kind: 'exact', p: NaN, ext: f1, err: Math.abs(e21), errFine: 0 };
+  const R = e21 / e32;
+  if (!(R > 0)) return { kind: 'osc', err: 1.25 * Math.max(Math.abs(e21), Math.abs(e32)) }; // differences change sign
+  const p = Math.log(1 / R) / Math.log(r);
+  if (p < 0.3) return { kind: 'div', p }; // not shrinking (or too slowly to extrapolate)
+  const ext = f1 - e21 / (r ** p - 1);
+  return { kind: 'mono', p, ext, err: 1.25 * Math.abs(e21) * r ** p / (r ** p - 1), errFine: 1.25 * Math.abs(e21) / (r ** p - 1) };
+}
+function fmtQ(v, unit, digits = 6) {
+  if (!Number.isFinite(v)) return '–';
+  if (unit === 'K') return v.toPrecision(digits) + ' °C';
+  const a = Math.abs(v);
+  if (unit === 'Pa') { const [d, u] = a >= 1e9 ? [1e9, 'GPa'] : a >= 1e6 ? [1e6, 'MPa'] : a >= 1e3 ? [1e3, 'kPa'] : [1, 'Pa']; return (v / d).toPrecision(digits) + ' ' + u; }
+  const [d, u] = a >= 1 ? [1, 'm'] : a >= 1e-3 ? [1e-3, 'mm'] : a >= 1e-6 ? [1e-6, 'µm'] : [1e-9, 'nm']; return (v / d).toPrecision(digits) + ' ' + u;
+}
+const fmtDq = (e, unit) => unit === 'K' ? e.toPrecision(2) + ' K' : fmtQ(e, unit, 2);
+function estimateHtml(es) {
+  if (!es.rows) return `<div class="small muted" style="margin-top:6px">${es.msg}</div>`;
+  const verdict = (r, g) => {
+    if (g.kind === 'mono') return `<b>${fmtQ(r.f[1], r.unit, 5)} ± ${fmtDq(g.err, r.unit)}</b> <span class="muted">· order ${g.p.toFixed(2)} · zero-cell limit ${fmtQ(g.ext, r.unit, 5)}</span>`;
+    if (g.kind === 'exact') return `<b>${fmtQ(r.f[1], r.unit, 5)}</b> <span class="muted">· the same on every grid</span>`;
+    if (g.kind === 'osc') return `<b>${fmtQ(r.f[1], r.unit, 5)} ± ${fmtDq(g.err, r.unit)}</b> <span class="muted">· wobbles with the grid (an off-grid or slanted edge shifts its staircase): band from the spread</span>`;
+    if (g.kind === 'div') return `<b>${fmtQ(r.f[1], r.unit, 5)}</b> <span class="badge warn">not converging</span>${r.peak && r.unit === 'Pa' ? ' <span class="muted">likely a sharp inside corner, where the exact stress is infinite</span>' : ''}`;
+    return '–';
+  };
+  return `<div id="estOut" class="small" style="margin-top:6px"><b>Grid error estimate</b> <span class="muted">for your grid, N = ${es.Ns[1]} cells across${S.physics === 'heat' ? steadied ? ', steady state' : `, at t = ${fmtTime(get(0))}` : ''}</span>
+    ${es.rows.map(r => `<div style="margin-top:6px;padding-top:4px;border-top:1px solid var(--ring)">${r.name}<br>${verdict(r, r.g)}<br><span class="muted">N = ${es.Ns.map((N, k) => `${N}: ${fmtQ(r.f[k], r.unit)}`).join(' · ')}</span></div>`).join('')}
+    <div class="muted" style="margin-top:6px">What this means: each value is solved again on a grid half and twice as fine. How fast the values settle gives the order p (2 = halving the cells quarters the error);
+    extrapolating to zero cell size estimates the answer the equations would give exactly, and the ± band is Roache's grid convergence index (1.25 × the extrapolated error). It covers the grid only, not whether the model
+    (materials, edge conditions, 2D) is right. A value that does not converge usually sits at a sharp inside corner or a point load: read it a little away from there.</div></div>`;
+}
+async function runEstimate() {
+  if (S.physics === 'flow' || !cur || !cur.nb) return;
+  if (S.physics === 'heat' && !steadied && !(get(0) > 0)) { flash('Run first (or press Steady state): the estimate is for the moment shown.'); return; }
+  const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N];
+  if (Ns.some(N => { const g = dims(N); return g.nx * g.ny > 90000; })) { flash('The finer grid would be too large: pick a coarser grid first.'); return; }
+  const wasRunning = S.running; S.running = false; setPlay(); studying = true;
+  const key = estKey(), vals = [];
+  try {
+    for (const N of Ns) {
+      $('studyBody').innerHTML = `<div class="small muted" style="margin-top:6px">Estimating the grid error: solving N = ${N}…</div>`;
+      await new Promise(r => setTimeout(r, 30));
+      vals.push(estimateQuantities(rasterize(N)));
+    }
+  } finally { buffers(cur.n); studying = false; }
+  const rows = vals[1].map((q, k) => { const f = vals.map(v => v[k].v); return { name: q.name, unit: q.unit, peak: q.peak, f, g: gci(f[0], f[1], f[2]) }; });
+  estimate = { key, Ns, rows };
+  $('studyBody').innerHTML = estimateHtml(estimate); renderRead();
+  if (wasRunning) { S.running = true; setPlay(); }
+  return estimate;
 }
 function renderProbes() {
   const solidMode = S.physics === 'solid';
@@ -2336,9 +2572,11 @@ const EXAMPLES = [
   { id: 'bracket', phys: 'solid', badge: null, title: 'L-bracket', desc: 'Bolted to a wall, loaded at the tip. The inside corner concentrates stress: refine the grid and the peak keeps growing.',
     make: () => { const pts = [[0, 0], [0.03, 0], [0.03, 0.07], [0.12, 0.07], [0.12, 0.1], [0, 0.1]];
       return { W: 0.12, H: 0.1, shapes: [{ pts, mat: 'aluminium', T0: 20, edges: [Mx(0), Mx(0), Mx(0), Mx(4, 0, -20000), Mx(0), Mx(1)] }], probes: [{ x: 0.032, y: 0.072 }] }; } },
-  { id: 'bimetal', phys: 'solid', badge: null, title: 'Bimetal strip heated', desc: 'Copper bonded to steel, 100 K warmer: copper expands more, so the strip curls, as in a thermostat.',
+  { id: 'bimetal', phys: 'solid', badge: 'exact', title: 'Bimetal strip heated', desc: 'Copper bonded to steel, 100 K warmer: copper expands more, so the strip curls, as in a thermostat. Curvature vs Timoshenko\'s bimetal formula.',
     make: () => ({ W: 0.2, H: 0.02, N: 160, solid: { thermal: 'uniform', dT: 100 }, shapes: [{ pts: [[0, 0], [0.2, 0], [0.2, 0.01], [0, 0.01]], mat: 'steel', T0: 20, edges: [Mx(0), Mx(0), Mx(0), Mx(0)] },
       { pts: [[0, 0.01], [0.2, 0.01], [0.2, 0.02], [0, 0.02]], mat: 'copper', T0: 20, edges: [Mx(0), Mx(0), Mx(0), Mx(0)] }], probes: [] }) },
+  { id: 'hotstrip', phys: 'solid', badge: 'exact', title: 'Strip heated on one face', desc: 'A free steel strip, 120 °C on top and 20 °C below: the Heat result is passed to Deformation. The hot side grows, so the strip bends, with no stress at all.',
+    make: () => ({ W: 0.2, H: 0.02, N: 160, steady: true, solid: { thermal: 'heat', Tref: 20, view: 'disp' }, shapes: [{ pts: rect(0.2, 0.02), mat: 'steel', T0: 20, edges: [E(1, 20), E(0), E(1, 120), E(0)] }], probes: [{ x: 0.1, y: 0.01 }] }) },
   { id: 'cavity', phys: 'flow', badge: 'ref', title: 'Lid-driven cavity', desc: 'A box of air whose lid slides at Re = 100: one big eddy. Compared with the Ghia et al. benchmark.',
     make: () => ({ W: 0.1, H: 0.1, shapes: [], probes: [{ x: 0.05, y: 0.05 }, { x: 0.05, y: 0.09 }], flow: { sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }, { t: 3, a: 100 * FLUIDS.air.nu / 0.1 }] } }) },
   { id: 'channel', phys: 'flow', badge: 'exact', title: 'Flow into a channel', desc: 'Uniform inflow between two walls develops the parabolic Poiseuille profile, compared with the exact solution.',
@@ -2399,6 +2637,7 @@ function preset(id) {
   $('res').value = String(S.N); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls();
   cv.classList.remove('brush');
   apply(false);
+  if (p.steady) { W.ws_sim_steady(sim); field = readField(sim, cur); steadied = true; updateRange(); solveSolid(); renderAll(); }
   autoSpeed(id);
 }
 function autoSpeed(name) {
@@ -2448,6 +2687,54 @@ function loadState(st) {
     $('res').value = String(S.N); layout(); syncSolidControls(); syncFlowControls(); apply(false); setSpeed(st.sp || 10);
   }
 }
+// ---------------------------------------------------------------- saved projects
+// named setups in localStorage (this browser), and the same setup as a downloadable file
+const PROJ_KEY = 'worldsim.projects.v1';
+function listProjects() { try { const a = JSON.parse(localStorage.getItem(PROJ_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } }
+function storeProjects(a) { try { localStorage.setItem(PROJ_KEY, JSON.stringify(a)); return true; } catch { flash('Could not save: the browser storage is full or turned off. Download a file instead.'); return false; } }
+const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow' }[ph] || ph);
+function defaultProjName() { const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
+function saveProject(name) {
+  name = (name || '').trim() || defaultProjName();
+  const a = listProjects().filter(p => p.name !== name);
+  a.unshift({ name, date: new Date().toISOString(), st: stateObj() });
+  if (storeProjects(a)) flash(`Saved "${name}" in this browser.`);
+  renderProjects(); return name;
+}
+function openProject(name) {
+  const p = listProjects().find(q => q.name === name); if (!p) return false;
+  S.preset = null; loadState(p.st); saveHash(); flash(`Opened "${name}".`); return true;
+}
+function deleteProject(name) { storeProjects(listProjects().filter(p => p.name !== name)); renderProjects(); }
+function projectFile(name) { return JSON.stringify({ app: 'WorldSim', format: 1, name: name || defaultProjName(), saved: new Date().toISOString(), setup: stateObj() }, null, 1); }
+function readProjectFile(text) {
+  const j = JSON.parse(text), st = j && j.app === 'WorldSim' ? j.setup : j;
+  if (!st || !Array.isArray(st.sh) || !(st.W > 0) || !(st.H > 0)) throw new Error('not a WorldSim setup');
+  S.preset = null; loadState(st); saveHash();
+  return j.name || 'file';
+}
+function renderProjects() {
+  const a = listProjects(), esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  $('projList').innerHTML = a.length ? a.map((p, k) => `<div class="proj"><span class="tag ${p.st.ph || 'heat'}">${physName(p.st.ph || 'heat')}</span><b title="${esc(p.name)}">${esc(p.name)}</b>
+    <span class="small muted">${new Date(p.date).toLocaleString()}</span><button data-open="${k}" class="primary">Open</button><button data-del="${k}">Delete</button></div>`).join('')
+    : '<div class="small muted">Nothing saved yet. Name the current setup above and press Save.</div>';
+  $('projList').querySelectorAll('[data-open]').forEach(b => b.onclick = () => { if (openProject(a[+b.dataset.open].name)) $('projDlg').close(); });
+  $('projList').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { const n = a[+b.dataset.del].name; if (confirm(`Delete "${n}"?`)) deleteProject(n); });
+}
+$('projBtn').onclick = () => { $('projName').value = defaultProjName(); renderProjects(); $('projDlg').showModal(); };
+$('projClose').onclick = () => $('projDlg').close();
+$('projSave').onclick = () => saveProject($('projName').value);
+$('projName').onkeydown = e => { if (e.key === 'Enter') saveProject($('projName').value); };
+$('projDown').onclick = () => {
+  const name = $('projName').value.trim() || defaultProjName();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([projectFile(name)], { type: 'application/json' }));
+  a.download = name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() + '.worldsim.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('projUp').onclick = () => $('projFile').click();
+$('projFile').onchange = async () => {
+  const f = $('projFile').files[0]; if (!f) return; $('projFile').value = '';
+  try { const n = readProjectFile(await f.text()); $('projDlg').close(); flash(`Opened "${n}".`); } catch (e) { flash(`That file is not a WorldSim setup (${e.message}).`); }
+};
 $('shareBtn').onclick = async () => { saveHash(); try { await navigator.clipboard.writeText(location.href); flash('Link copied: it reopens this exact setup.'); } catch { flash('Copy the address bar: it holds this setup.'); } };
 
 // ---------------------------------------------------------------- start
@@ -2474,6 +2761,7 @@ if (['solid', 'flow'].includes(q.get('phys')) && S.physics !== q.get('phys')) se
 if (+q.get('t') > 0 && S.physics === 'flow') flowAdvanceTo(+q.get('t'));
 if (q.get('examples')) openExamples();
 if (q.get('study')) await runStudy();
+if (q.get('estimate')) await runEstimate();
 if (q.get('run')) { S.running = true; setPlay(); }
 if (q.get('iso') === '1') { S.iso = true; $('isoChk').checked = true; }
 if (q.get('flux') === '1') { S.hflux = true; $('fluxChk').checked = true; }
@@ -2483,7 +2771,7 @@ if (q.get('ctx')) { const [x, y] = q.get('ctx').split(',').map(Number), [px, py]
 renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
-  S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, setPhysics, armBrush, openExamples, paintEdge, paintSide, setFlowSide, flowAdvanceTo,
+  S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, runEstimate, gci, saveProject, openProject, deleteProject, listProjects, projectFile, readProjectFile, setPhysics, armBrush, openExamples, paintEdge, paintSide, setFlowSide, flowAdvanceTo,
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
   overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast, advanceFlow,
   flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },
@@ -2493,7 +2781,7 @@ window.WorldSim = {
     return { t: fget(0), case: flowCase, check: flowCheck(), qin: fget(8), qout: fget(9), div: fget(5), resid: fget(6), steps: fget(2), heat: [11, 12, 13, 14].map(fget), tspan, implicit: fget(15),
       vmax: fu ? Math.max(...[fu, fv].map(a => a.reduce((m, x) => Math.max(m, Math.abs(x)), 0))) : NaN };
   },
-  state: () => ({ t: get(0), err: lastErr, caseInfo, field, cells: cur ? cur.nb : 0, study, range, sel: S.sel, solid, guide: guideState() }),
+  state: () => ({ t: get(0), err: lastErr, caseInfo, field, cells: cur ? cur.nb : 0, study, estimate, range, sel: S.sel, solid, guide: guideState() }),
   advanceTo(t) { W.ws_sim_advance(sim, t, 1e7); field = readField(sim, cur); updateRange(); sample(); renderVal(); renderGuide(); },
 };
 if (q.get('selftest')) { const s = document.createElement('script'); s.src = 'selftest.js'; document.body.appendChild(s); }

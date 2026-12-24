@@ -76,6 +76,43 @@ Detected cases: uniform tension / free thermal expansion (exact, patch test),
 pure bending (exact, measured in the middle half), cantilever (Timoshenko beam
 theory, ≈1%), each with a convergence study.
 
+**Thermal stress, validated.** Two cases check heat → deformation:
+- **Bimetal strip** (two full-width layers bonded along a horizontal line, free, uniform ΔT):
+  the curvature fitted through the middle half vs Timoshenko's 1925 bimetal formula. Away
+  from the free ends that beam solution is the exact plane-stress answer (σy = τxy = 0, σx
+  linear in each layer), so the simulation matches to the solver tolerance (3e-8), in plane
+  stress and plane strain (E/(1 − ν²), (1 + ν)α).
+- **Strip heated on one face** (free, fixed temperatures below and above, insulated ends,
+  thermal load = the Heat result): the steady temperature is linear through the depth, its
+  thermal strain is compatible, so the exact answer has *no stress* and bends to κ = α·ΔT/H.
+  With one temperature per cell, n cells through the depth carry (1 − 1/n²) of the thermal
+  moment and the elements bend that exactly: the error is 1/n², order 2.00 in the convergence
+  study; the leftover staircase stress is 0.6% of EαΔT on 16 cells and halves with each
+  refinement. If the Heat result isn't settled yet, the panel offers to solve it.
+
+**Grid error estimate (any setup).** When no textbook answer matches (heat or deformation),
+Check offers "Estimate the grid error": it solves again on N/2 and 2N cells across, measures
+the order p from the three values, extrapolates to zero cell size (Richardson) and gives your
+grid's ± band as Roache's grid convergence index (safety factor 1.25; procedure of Celik et
+al. 2008). Quantities: each probe (bilinear between cell centres), the parts' mean and
+highest temperature, or the largest displacement and the von Mises stress at probes and at
+its peak. Values that change sign between grids get a band from their spread; values whose
+differences don't shrink are flagged **not converging** (a sharp inside corner, where the
+exact stress is infinite: the L-bracket's peak grows 14.7 → 20.5 → 27.1 MPa). Validated on
+the copper plate: at every probe the band covers the true error (and is less than 4× it),
+and the zero-cell limit is 6–1000× closer to the exact answer than the grid value.
+
+**Reading the result** (side panel): a plain-language reading of what is on screen. Heat:
+where the hottest and coolest points are, how far heat has spread (√(αt)) and the Fourier
+number. Deformation: what the coloured quantity means, the peak von Mises stress and, for
+metals, a factor of safety against a typical yield strength (copper C11000 annealed 69 MPa,
+pure aluminium 1100-O 34 MPa, AISI 1010 hot rolled 180 MPa, 304 annealed 215 MPa; brittle
+glass, concrete and wood get a note instead). Air flow: the Reynolds (and Rayleigh) number
+and what that regime means, including where a laminar 2D model stops being quantitative.
+
+**Projects**: save the setup under a name in this browser, reopen or delete it, or download
+it as a `.worldsim.json` file and open it elsewhere (results are recomputed, not stored).
+
 Air flow: the box is fluid (air or water) and shapes are obstacles. Each box side
 is a wall, an inflow, an outflow, a moving wall, a slip plane or periodic (wraps
 round to the opposite side, which follows; a periodic pair can carry a pressure drop Δp that
@@ -177,8 +214,8 @@ double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
 
 `&sway=0` turns the sway off in a link.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|blank`,
-`&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`,
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|hotstrip|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|blank`,
+`&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`, `&estimate=1` (grid error estimate),
 `&view=mat`, `&iso=1`, `&flux=1`, `&examples=1`, `&v3d=1` (3D view). "Copy link" stores the whole setup in the `#s=` hash.
 
 ## Start it on your PC
@@ -197,9 +234,10 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 35 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 38 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
-  cantilever; air flow: Poiseuille second-order convergence, Ghia cavity, mass
+  cantilever, a free strip with a linear temperature (exact curvature, error 1/n², stress-free in the limit,
+  plane stress and strain), the bimetal strip vs Timoshenko to 1e-6; air flow: Poiseuille second-order convergence, Ghia cavity, mass
   conservation around an obstacle, heated-channel Nusselt number, uniform
   temperature preserved, heat balance round a hot body, de Vahl Davis heated box at
   Ra = 10⁴ on two grids, hot vertical plate in open air vs the similarity solution on two grids; implicit diffusion reaching the same steady states (heated box,
@@ -236,7 +274,10 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   keeping ε, T_sur and h; the furnace wall with k(T) vs the Kirchhoff profile, its order-2
   convergence study and a share link keeping k(T); periodic side pairing, the Taylor–Green hint,
   decay check and share link; the pressure-driven channel's start-up, steady parabola and Δp hint); right-click menus,
-  dragging, undo/redo, the 3D view and its depth cues (137 checks).
+  dragging, undo/redo, the 3D view and its depth cues; the bimetal strip vs Timoshenko and the strip heated on
+  one face (exact curvature, order 2, the settle-the-heat hint); the grid error estimate covering the true error
+  on the copper plate and flagging the L-bracket's corner peak; Reading the result in all three physics; saved
+  projects and project files (161 checks).
 
 ## Build and check
 
