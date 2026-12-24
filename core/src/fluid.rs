@@ -1260,6 +1260,174 @@ impl Flow {
         q
     }
 
+    /// Force of the fluid on obstacles, per metre of depth and per unit density (m³/s²;
+    /// × ρ for N/m): [Fx, Fy]. `mask`: count only obstacle cells where it is true (one
+    /// body); None = all obstacles.
+    ///
+    /// It is the momentum the scheme hands to the obstacle each second: the pressure on the
+    /// faces between fluid and obstacle cells plus the advective and viscous fluxes from
+    /// active velocity faces into faces at or inside an obstacle (whose velocity is held at
+    /// zero). So it closes the domain's momentum balance: exactly for viscous flow and at
+    /// rest (wall shear, Archimedes), to ~5e-6 with advection (the MUSCL stencil mirrors
+    /// ghost values per face, so it is not exactly conservative next to a body). Along a
+    /// periodic direction the driving force is a mean pressure drop and pushes the body's
+    /// area too. The geometry is the staircase of cells, so the force converges at first to
+    /// second order in the cell size towards the smooth body's (Schäfer–Turek check).
+    pub fn body_force(&self, mask: Option<&[bool]>) -> [f64; 2] {
+        let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
+        let (px, py) = (self.px(), self.py());
+        let solid_at = |i: isize, j: isize| -> bool {
+            if i < 0 || j < 0 || i >= nx as isize || j >= ny as isize {
+                return false;
+            }
+            let c = j as usize * nx + i as usize;
+            self.solid[c] && mask.map_or(true, |m| m[c])
+        };
+        // is u face (i, j) at or inside an obstacle that counts?
+        let u_body = |i: isize, j: isize| -> bool {
+            let i = if px { i.rem_euclid(nx as isize) } else { i };
+            let j = if py { j.rem_euclid(ny as isize) } else { j };
+            if j < 0 || j >= ny as isize || i < 0 || i > nx as isize {
+                return false;
+            }
+            let k = self.ui(i as usize, j as usize);
+            if self.uk[k] != HALF && self.uk[k] != BURIED {
+                return false;
+            }
+            let il = if px && i == 0 { nx as isize - 1 } else { i - 1 };
+            solid_at(il, j) || solid_at(i, j)
+        };
+        let v_body = |i: isize, j: isize| -> bool {
+            let i = if px { i.rem_euclid(nx as isize) } else { i };
+            let j = if py { j.rem_euclid(ny as isize) } else { j };
+            if i < 0 || i >= nx as isize || j < 0 || j > ny as isize {
+                return false;
+            }
+            let k = self.vi(i as usize, j as usize);
+            if self.vk[k] != HALF && self.vk[k] != BURIED {
+                return false;
+            }
+            let jb = if py && j == 0 { ny as isize - 1 } else { j - 1 };
+            solid_at(i, jb) || solid_at(i, j)
+        };
+        let (u, v, nu) = (&self.u, &self.v, self.nu);
+        let mut f = [0.0f64; 2];
+        // pressure on the faces between fluid and obstacle cells
+        for j in 0..ny {
+            for i in 0..nx {
+                let c = j * nx + i;
+                if self.solid[c] {
+                    continue;
+                }
+                let (ii, jj) = (i as isize, j as isize);
+                // at the face, half a cell from the centre: p plus the driving force over that
+                // half cell (at rest under a uniform force, ∇p = force exactly: Archimedes)
+                // (non-periodic directions). Along a periodic direction the force stands for a mean
+                // pressure drop, p_total = p − force·x, added below.
+                let (p, hx, hy) = (self.p[c], if px { 0.0 } else { 0.5 * dx * self.force[0] }, if py { 0.0 } else { 0.5 * dy * self.force[1] });
+                if solid_at(if px { (ii + 1).rem_euclid(nx as isize) } else { ii + 1 }, jj) {
+                    f[0] += (p + hx) * dy;
+                }
+                if solid_at(if px { (ii - 1).rem_euclid(nx as isize) } else { ii - 1 }, jj) {
+                    f[0] -= (p - hx) * dy;
+                }
+                if solid_at(ii, if py { (jj + 1).rem_euclid(ny as isize) } else { jj + 1 }) {
+                    f[1] += (p + hy) * dx;
+                }
+                if solid_at(ii, if py { (jj - 1).rem_euclid(ny as isize) } else { jj - 1 }) {
+                    f[1] -= (p - hy) * dx;
+                }
+            }
+        }
+        // the mean pressure −force·x along periodic directions: −∮(−force·x) n ds = force × area,
+        // except along rows that are solid all the way round (a wall: no ends to push on)
+        if px && self.force[0] != 0.0 {
+            for j in 0..ny {
+                let n = (0..nx).filter(|&i| solid_at(i as isize, j as isize)).count();
+                if n < nx {
+                    f[0] += self.force[0] * n as f64 * dx * dy;
+                }
+            }
+        }
+        if py && self.force[1] != 0.0 {
+            for i in 0..nx {
+                let n = (0..ny).filter(|&j| solid_at(i as isize, j as isize)).count();
+                if n < ny {
+                    f[1] += self.force[1] * n as f64 * dx * dy;
+                }
+            }
+        }
+        // advective and viscous fluxes from active u faces into obstacle faces
+        let (i0, j0) = (if px { 0 } else { 1 }, if py { 0 } else { 1 });
+        for j in 0..ny {
+            for i in i0..nx {
+                let k = self.ui(i, j);
+                if self.uk[k] != ACTIVE {
+                    continue;
+                }
+                let (ii, jj, c) = (i as isize, j as isize, u[k]);
+                let (e, w, n, s) = (u_body(ii + 1, jj), u_body(ii - 1, jj), u_body(ii, jj + 1), u_body(ii, jj - 1));
+                if !(e || w || n || s) {
+                    continue;
+                }
+                let im = if i == 0 { nx - 1 } else { i - 1 };
+                let g = |a: isize, b: isize| self.ug(u, a, b, c);
+                let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
+                let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
+                if e {
+                    let ue = 0.5 * (c + e1);
+                    f[0] += (ue * face(w1, c, e1, e2, ue) - nu * (e1 - c) / dx) * dy;
+                }
+                if w {
+                    let uw = 0.5 * (w1 + c);
+                    f[0] -= (uw * face(w2, w1, c, e1, uw) + nu * (w1 - c) / dx) * dy;
+                }
+                if n {
+                    let vn = 0.5 * (v[self.vi(im, j + 1)] + v[self.vi(i, j + 1)]);
+                    f[0] += (vn * face(s1, c, n1, n2, vn) - nu * (n1 - c) / dy) * dx;
+                }
+                if s {
+                    let vs = 0.5 * (v[self.vi(im, j)] + v[self.vi(i, j)]);
+                    f[0] -= (vs * face(s2, s1, c, n1, vs) + nu * (s1 - c) / dy) * dx;
+                }
+            }
+        }
+        for j in j0..ny {
+            for i in 0..nx {
+                let k = self.vi(i, j);
+                if self.vk[k] != ACTIVE {
+                    continue;
+                }
+                let (ii, jj, c) = (i as isize, j as isize, v[k]);
+                let (e, w, n, s) = (v_body(ii + 1, jj), v_body(ii - 1, jj), v_body(ii, jj + 1), v_body(ii, jj - 1));
+                if !(e || w || n || s) {
+                    continue;
+                }
+                let jm = if j == 0 { ny - 1 } else { j - 1 };
+                let g = |a: isize, b: isize| self.vg(v, a, b, c);
+                let (w2, w1, e1, e2) = (g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj));
+                let (s2, s1, n1, n2) = (g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2));
+                if n {
+                    let vn = 0.5 * (c + n1);
+                    f[1] += (vn * face(s1, c, n1, n2, vn) - nu * (n1 - c) / dy) * dx;
+                }
+                if s {
+                    let vs = 0.5 * (s1 + c);
+                    f[1] -= (vs * face(s2, s1, c, n1, vs) + nu * (s1 - c) / dy) * dx;
+                }
+                if e {
+                    let ue = 0.5 * (u[self.ui(i + 1, jm)] + u[self.ui(i + 1, j)]);
+                    f[1] += (ue * face(w1, c, e1, e2, ue) - nu * (e1 - c) / dx) * dy;
+                }
+                if w {
+                    let uw = 0.5 * (u[self.ui(i, jm)] + u[self.ui(i, j)]);
+                    f[1] -= (uw * face(w2, w1, c, e1, uw) + nu * (w1 - c) / dx) * dy;
+                }
+            }
+        }
+        f
+    }
+
     /// Nusselt number Nu = q·dh / (k (T_wall − T_bulk)) on column i of a channel whose
     /// bottom and top walls are at fixed temperatures: mean of the two walls. The wall
     /// gradient uses a second-order one-sided formula; T_bulk is velocity-weighted.

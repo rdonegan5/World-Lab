@@ -325,6 +325,33 @@ test('developed inflow profile (ws_flow_profile): parabolic faces, same mean spe
   [[ps, n], [pt, 4], [pa, 4], [pu, (nx + 1) * ny]].forEach(([p, len]) => W.ws_free(p, len)); W.ws_flow_free(h);
 });
 
+test('body force (ws_flow_body_force): Archimedes exact at rest; per-body masks add up; the steady cylinder job reports it', () => {
+  const n = 32, d = 1 / n, h = W.ws_flow_new(n, n, d, d), cells = n * n;
+  const solid = new Float64Array(cells), a = new Float64Array(cells), b = new Float64Array(cells);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const c = j * n + i, x = (i + 0.5) * d, y = (j + 0.5) * d;
+    if (Math.hypot(x - 0.3, y - 0.5) < 0.12) { solid[c] = 1; a[c] = 1; }
+    if (Math.hypot(x - 0.7, y - 0.4) < 0.1) { solid[c] = 1; b[c] = 1; }
+  }
+  const put = arr => { const p = W.ws_alloc(arr.length); f64(p, arr.length).set(arr); return p; };
+  W.ws_flow_setup(h, put(solid), put([0, 0, 0, 0]), put([0, 0, 0, 0]), 1e-3, 0);
+  W.ws_flow_force(h, 0, -9.81);
+  W.ws_flow_advance(h, 0.02, 10000);
+  const out = W.ws_alloc(2), F = m => { W.ws_flow_body_force(h, m, out); return Array.from(f64(out, 2)); };
+  const area = arr => arr.reduce((s, v) => s + v, 0) * d * d;
+  const [fa, fb, all] = [F(put(a)), F(put(b)), F(0)];
+  assert.ok(Math.abs(fa[1] - 9.81 * area(a)) < 1e-9 && Math.abs(fb[1] - 9.81 * area(b)) < 1e-9, `${fa} ${fb}`);
+  assert.ok(Math.abs(all[0] - fa[0] - fb[0]) < 1e-12 && Math.abs(all[1] - fa[1] - fb[1]) < 1e-12);
+  W.ws_flow_free(h);
+  // the background job (as the grid error estimate runs it) hands back the force: Schäfer–Turek 2D-1 on 110 × 21
+  const k = 5, nx = 22 * k, ny = Math.round(4.1 * k), D = 0.1, nu = 1e-3, U = 0.2, dx = 2.2 / nx, dy = 0.41 / ny, sm = new Float64Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) sm[j * nx + i] = Math.hypot((i + 0.5) * dx - 0.2, (j + 0.5) * dy - 0.2) < D / 2 ? 1 : 0;
+  const R = J.flow(W, { g: { nx, ny, dx, dy }, profile: [1, 0, 0, 0], solid: sm, st: Float64Array.from([1, 2, 0, 0]), sa: Float64Array.from([U, 0, 0, 0]), nu, implicit: 2, heat: null, cond: null,
+    buoy: [0, 0, 0], force: [0, 0], tg: 0, run: { kind: 'steady', L: 2.2, U, tspan: 1, directT: false, tMax: 300 } }, () => {});
+  const cd = R.forceEnd[0] / (0.5 * U * U * D);
+  assert.ok(R.steady && Math.abs(cd / 5.8334 - 1) < 1e-3, `c_D ${cd} (native 5.8334 on this grid)`);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));

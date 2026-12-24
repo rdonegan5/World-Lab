@@ -167,6 +167,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <button data-tool="circle" class="tool" title="Drag from the centre (C)">Circle</button>
       <button data-tool="poly" class="tool" title="Click points; click the first point or press Enter to close (P)">Polygon</button>
       <button data-tool="probe" class="tool" title="Click to place a probe (T)">Probe</button>
+      <button data-tool="line" class="tool" title="Drag a line to plot the result along it (L)">Line</button>
       <label class="small"><input type="checkbox" id="snap" checked> snap</label>
       <span class="sep"></span>
       <label class="small">New shape:
@@ -264,10 +265,11 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <div id="readBody" class="small"></div>
     </section>
     <section class="panel">
-      <h2>Probes</h2>
+      <h2>Probes and plots</h2>
       <div id="probeList" class="small muted"></div>
-      <canvas class="chart only-run" id="probeChart"></canvas>
-      <div style="margin-top:6px" class="only-run"><button id="csvBtn" class="small">Download probe data (CSV)</button></div>
+      <div class="bar small" style="margin-top:6px"><label>plot <select id="plotSel"></select></label></div>
+      <canvas class="chart" id="probeChart"></canvas>
+      <div style="margin-top:6px"><button id="csvBtn" class="small" title="The plotted data as a CSV file: every quantity, not only the one on screen">Download the plotted data (CSV)</button></div>
     </section>
     <section class="panel">
       <h2>How it works</h2>
@@ -324,6 +326,9 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <details><summary>Checks</summary>
         <p>The status bar shows the volume flowing in and out (must match) and the largest remaining divergence. The lid-driven cavity at Re = 100 is compared with the benchmark of Ghia, Ghia &amp; Shin (1982); a straight channel with the exact parabolic (Poiseuille) profile; the cylinder's shedding frequency with Williamson's fit of experiments.</p>
       </details>
+      <details><summary>Drag and lift</summary>
+        <p class="small">The fluid pushes on every obstacle: the pressure on its faces, plus the viscous pull of the air sliding past. The force per metre of depth splits into <b>drag</b> (along the flow) and <b>lift</b> (across it); as coefficients, c = 2F/(ρU²D) with U the mean inflow speed and D the body's size across the flow. Obstacles are made of cells, so a round body is a staircase: the drag comes out a few per cent high on 10 cells across and converges as the cells shrink (the "Drag on a cylinder (steady)" example compares with the Schäfer–Turek benchmark), while the lift of a symmetric-looking body is far more sensitive to the outline. Plot them over time in Probes and plots, and download them as CSV.</p>
+      </details>
       <details><summary>Tracer particles</summary>
         <p>The dots are massless particles carried by the computed velocity, like smoke or dye in a wind tunnel. Their streaks show the direction and speed of the flow; they live a few seconds and are then reborn somewhere else.</p>
       </details>
@@ -339,8 +344,8 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <p>Tick <b>isotherms</b> for lines of equal temperature and <b>heat flux</b> for arrows of q = −k∇T: heat flows from hot to cold, across the isotherms, and crowds into materials that conduct well. Where layers are in series, as in double glazing, the arrows keep the same length through every layer while the temperature drops most in the poorest conductor.</p>
       </details>
       </div>
-      <details><summary>Materials</summary>
-        <p class="small">Properties near 300 K (Incropera, Tables A.1–A.6; elastic constants from standard handbooks). Water and air are fluids: still for heat, and not part of the solid for deformation. Wood is anisotropic; an along-grain isotropic approximation is used for stiffness.</p>
+      <details id="matLib"><summary>Material library</summary>
+        <p class="small">Each shape has its own material (select it, or right-click it); the same numbers feed every physics: k, ρ and c the heat solve and conducting bodies in air flow, E, ν and the expansion coefficient the deformation (and ρ its gravity), the yield strength the factor of safety. Thermal data near 300 K, mechanical at room temperature, each with its source (numbers in brackets). Typical values: real grades, tempers and samples vary, so check a datasheet for design work. Water and air are fluids: still for heat, part of the fluid in air flow, and not part of the solid for deformation. Wood is anisotropic; an along-grain isotropic approximation is used for stiffness.</p>
         <div id="matTable"></div>
       </details>
       <details><summary>Using the editor</summary>

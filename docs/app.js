@@ -4,21 +4,51 @@
 const $ = id => document.getElementById(id);
 
 // ---------------------------------------------------------------- data
-// Thermal: near 300 K, Incropera Tables A.1–A.6 (k W/mK, rho kg/m³, c J/kgK).
+// ---- material library. Every number has a source (SRC); the self-test checks the thermal data against the
+// diffusivity the same table lists (alpha = k/(rho c) within 1.5%) and that a shape's material reaches each solver.
+// Thermal near 300 K: k W/mK, rho kg/m³, c J/kgK; atab = the table's own thermal diffusivity, 10⁻⁶ m²/s.
 // bk: conductivity slope 1/K, k(T) = k·(1 + bk·(T − 26.85 °C)), fitted to Incropera's k at 300 and 600 K
 // (water and air: 300–350 / 300–400 K); 0 = no table data, kept constant.
-// Mechanical: E Pa, nu, at = thermal expansion 1/K (handbook values). fluid: not a solid.
-const MAT = {
-  copper:    { name: 'Copper', k: 401, bk: -1.83e-4, rho: 8933, c: 385, E: 117e9, nu: 0.34, at: 16.5e-6, col: '#b87333' },
-  aluminium: { name: 'Aluminium', k: 237, bk: -8.4e-5, rho: 2702, c: 903, E: 70e9, nu: 0.33, at: 23.1e-6, col: '#a8b2bd' },
-  steel:     { name: 'Carbon steel', k: 63.9, bk: -7.9e-4, rho: 7832, c: 434, E: 200e9, nu: 0.29, at: 12e-6, col: '#6d7781' },
-  stainless: { name: 'Stainless steel 304', k: 14.9, bk: 1.1e-3, rho: 7900, c: 477, E: 193e9, nu: 0.29, at: 17.3e-6, col: '#8d99a3' },
-  glass:     { name: 'Glass (plate)', k: 1.4, bk: 0, rho: 2500, c: 750, E: 70e9, nu: 0.22, at: 9e-6, col: '#9fd3d9' },
-  concrete:  { name: 'Concrete', k: 1.4, bk: 0, rho: 2300, c: 880, E: 30e9, nu: 0.2, at: 10e-6, col: '#a9a39a' },
-  wood:      { name: 'Wood (oak)', k: 0.17, bk: 0, rho: 545, c: 2385, E: 11e9, nu: 0.35, at: 5e-6, col: '#a0703c' },
-  water:     { name: 'Water (still)', k: 0.613, bk: 1.8e-3, rho: 997, c: 4179, E: 0, nu: 0, at: 0, fluid: true, col: '#3d7fd1' },
-  air:       { name: 'Air (still)', k: 0.0263, bk: 2.85e-3, rho: 1.161, c: 1007, E: 0, nu: 0, at: 0, fluid: true, col: '#d6e6f2' },
+// Mechanical (room temperature): E Pa, nu Poisson's ratio, at = thermal expansion 1/K, fy = typical yield strength Pa
+// (for the stated condition; brittle = no yield, it fractures). fluid: not a solid. grp: how the picker groups them.
+// Typical values: real grades, tempers and samples vary; check a supplier's datasheet for design work.
+const SRC = {
+  A1: 'Incropera, DeWitt, Bergman & Lavine, Fundamentals of Heat and Mass Transfer, 6th ed. (Wiley 2007), Table A.1: metallic solids at 300 K',
+  A2: 'Incropera et al. (2007), Table A.2: nonmetallic solids at 300 K',
+  A3: 'Incropera et al. (2007), Table A.3: common materials at 300 K',
+  A4: 'Incropera et al. (2007), Table A.4: air at atmospheric pressure, 300 K',
+  A5: 'Incropera et al. (2007), Table A.5: saturated liquids, 300 K',
+  A6: 'Incropera et al. (2007), Table A.6: saturated water, 300 K',
+  CB: 'Callister & Rethwisch, Materials Science and Engineering: An Introduction (Wiley), Appendix B: room-temperature E (B.2), Poisson ratio (B.3), yield strength (B.4), thermal expansion (B.6)',
+  WH: 'Wood Handbook, USDA Forest Products Laboratory, FPL-GTR-190 (2010), ch. 5: along the grain, oak; an isotropic approximation of an anisotropic material',
+  SI: 'Hopcroft, Nix & Kenny, "What is the Young\'s modulus of silicon?", J. MEMS 19 (2010) 229: 130–188 GPa by direction, isotropic average used; expansion: Okada & Tokumaru, J. Appl. Phys. 56 (1984) 314',
 };
+const MAT = {
+  copper:    { name: 'Copper', grp: 'Metals', k: 401, bk: -1.83e-4, rho: 8933, c: 385, atab: 117, E: 115e9, nu: 0.34, at: 17.0e-6, fy: 69e6, fyNote: 'C11000, annealed', th: 'A1', me: 'CB', col: '#b87333' },
+  aluminium: { name: 'Aluminium', grp: 'Metals', k: 237, bk: -8.4e-5, rho: 2702, c: 903, atab: 97.1, E: 69e9, nu: 0.33, at: 23.6e-6, fy: 34e6, fyNote: 'pure, annealed (1100-O)', th: 'A1', me: 'CB', col: '#a8b2bd' },
+  al2024:    { name: 'Aluminium 2024-T6', grp: 'Metals', k: 177, bk: 1.7e-4, rho: 2770, c: 875, atab: 73.0, E: 72.4e9, nu: 0.33, at: 22.9e-6, fy: 345e6, fyNote: '2024-T3/T6, heat treated', th: 'A1', me: 'CB', col: '#c2c9d1' },
+  brass:     { name: 'Brass (70Cu-30Zn)', grp: 'Metals', k: 110, bk: 1.15e-3, rho: 8530, c: 380, atab: 33.9, E: 110e9, nu: 0.35, at: 19.9e-6, fy: 75e6, fyNote: 'cartridge brass C26000, annealed', th: 'A1', me: 'CB', col: '#c9a227' },
+  steel:     { name: 'Carbon steel', grp: 'Metals', k: 63.9, bk: -7.9e-4, rho: 7832, c: 434, atab: 18.8, E: 207e9, nu: 0.30, at: 11.7e-6, fy: 210e6, fyNote: 'plain carbon steel 1020, hot rolled (thermal data: AISI 1010)', th: 'A1', me: 'CB', col: '#6d7781' },
+  stainless: { name: 'Stainless steel 304', grp: 'Metals', k: 14.9, bk: 1.1e-3, rho: 7900, c: 477, atab: 3.95, E: 193e9, nu: 0.30, at: 17.2e-6, fy: 205e6, fyNote: '304, annealed', th: 'A1', me: 'CB', col: '#8d99a3' },
+  ti64:      { name: 'Titanium Ti-6Al-4V', grp: 'Metals', k: 7.1, bk: 0, rho: 4420, c: 610, atab: 2.63, E: 114e9, nu: 0.34, at: 8.6e-6, fy: 830e6, fyNote: 'Ti-6Al-4V, annealed', th: 'A1', me: 'CB', col: '#9a9fb5' },
+  silicon:   { name: 'Silicon', grp: 'Non-metals', k: 148, bk: -1.94e-3, rho: 2330, c: 712, atab: 89.2, E: 160e9, nu: 0.22, at: 2.6e-6, brittle: true, th: 'A1', me: 'SI', col: '#5b6b8c' },
+  alumina:   { name: 'Alumina (Al₂O₃)', grp: 'Non-metals', k: 36.0, bk: 0, rho: 3970, c: 765, atab: 11.9, E: 380e9, nu: 0.22, at: 7.4e-6, brittle: true, th: 'A2', me: 'CB', col: '#e8e2d0' },
+  glass:     { name: 'Glass (plate)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2500, c: 750, atab: 0.75, E: 69e9, nu: 0.23, at: 9.0e-6, brittle: true, th: 'A3', me: 'CB', col: '#9fd3d9' },
+  pyrex:     { name: 'Borosilicate glass (Pyrex)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2225, c: 835, atab: 0.754, E: 70e9, nu: 0.20, at: 3.3e-6, brittle: true, th: 'A3', me: 'CB', col: '#b9e2e0' },
+  concrete:  { name: 'Concrete', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2300, c: 880, atab: 0.69, E: 30e9, nu: 0.2, at: 10e-6, brittle: true, th: 'A3', me: 'CB', col: '#a9a39a' },
+  wood:      { name: 'Wood (oak)', grp: 'Non-metals', k: 0.17, bk: 0, rho: 545, c: 2385, atab: 0.13, E: 11e9, nu: 0.35, at: 5e-6, brittle: true, th: 'A3', me: 'WH', col: '#a0703c' },
+  water:     { name: 'Water (still)', grp: 'Fluids (still: conduction only)', k: 0.613, bk: 1.8e-3, rho: 997, c: 4179, atab: 0.147, E: 0, nu: 0, at: 0, fluid: true, th: 'A6', col: '#3d7fd1' },
+  air:       { name: 'Air (still)', grp: 'Fluids (still: conduction only)', k: 0.0263, bk: 2.85e-3, rho: 1.161, c: 1007, atab: 22.5, E: 0, nu: 0, at: 0, fluid: true, th: 'A4', col: '#d6e6f2' },
+};
+// <select> options grouped as in the library
+const matOptions = sel => [...new Set(Object.values(MAT).map(m => m.grp))].map(g => `<optgroup label="${g}">${Object.entries(MAT).filter(([, m]) => m.grp === g).map(([k, m]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${m.name}</option>`).join('')}</optgroup>`).join('');
+// one line per material: what it is, the numbers each physics uses, and where they come from
+function matCard(k) {
+  const m = MAT[k], a = m.k / (m.rho * m.c);
+  const th = `heat: k ${m.k} W/mK, ρ ${m.rho} kg/m³, c ${m.c} J/kgK (α = ${(a * 1e6).toPrecision(3)}×10⁻⁶ m²/s)${m.bk ? `, k changes ${(m.bk * 100).toPrecision(2)}%/K` : ''}`;
+  const me = m.fluid ? 'not a solid: left out of deformation; in air flow it is part of the fluid' : `deformation: E ${+(m.E / 1e9).toPrecision(4)} GPa, ν ${m.nu}, expansion ${+(m.at * 1e6).toPrecision(3)}×10⁻⁶/K, ${m.fy ? `yield ${m.fy / 1e6} MPa (${m.fyNote})` : 'brittle: no yield point'}`;
+  return `<div class="small"><b>${m.name}</b> · ${th}; ${me}.</div><div class="small muted">Sources: ${SRC[m.th]}${m.me ? '; ' + SRC[m.me] : ''}.</div>`;
+}
 const alphaOf = m => MAT[m].k / (MAT[m].rho * MAT[m].c);
 const T_REF = 26.85; // °C at which k is quoted (300 K)
 const kVaries = () => S.kT && S.shapes.some(s => MAT[s.mat].bk);
@@ -62,11 +92,14 @@ const driveSpeed = () => { const [gx, gy] = driveG(), nu = fluidNow().nu; return
 // a point carried out through a periodic side comes back in on the other
 const wrapXY = (x, y) => [perX() ? ((x % S.W) + S.W) % S.W : x, perY() ? ((y % S.H) + S.H) % S.H : y];
 const tgOn = () => S.flow.init === 'tg' && S.flow.sides.every(sd => sd.t === 5) && !S.shapes.some(isObstacle);
-// properties near 300 K (Incropera A.4, A.6): kinematic viscosity, density, thermal diffusivity, heat capacity, conductivity,
-// thermal expansion coefficient β (1/K; air: ideal gas, β = 1/T)
-const FLUIDS = { air: { name: 'air', nu: 15.89e-6, rho: 1.1614, alpha: 22.5e-6, cp: 1007, k: 0.0263, beta: null },
-  water: { name: 'water', nu: 0.858e-6, rho: 997, alpha: 0.147e-6, cp: 4179, k: 0.613, beta: 2.76e-4 } };
+// box fluids near 300 K: kinematic viscosity, density, thermal diffusivity, heat capacity, conductivity, thermal
+// expansion coefficient β (1/K; air: ideal gas, β = 1/T); mu = dynamic viscosity as the table lists it (nu = mu/rho)
+const FLUIDS = { air: { name: 'air', nu: 15.89e-6, mu: 184.6e-7, rho: 1.1614, alpha: 22.5e-6, cp: 1007, k: 0.0263, beta: null, src: 'A4' },
+  water: { name: 'water', nu: 0.858e-6, mu: 855e-6, rho: 997, alpha: 0.147e-6, cp: 4179, k: 0.613, beta: 2.76e-4, src: 'A6' },
+  glycol: { name: 'ethylene glycol', nu: 14.1e-6, mu: 1.57e-2, rho: 1114.4, alpha: 0.0936e-6, cp: 2415, k: 0.252, beta: 0.65e-3, src: 'A5' },
+  oil: { name: 'engine oil', nu: 550e-6, mu: 0.486, rho: 884.1, alpha: 0.0859e-6, cp: 1909, k: 0.145, beta: 0.70e-3, src: 'A5' } };
 const GRAV = 9.81;
+const fmtNu = v => { const e = Math.floor(Math.log10(v)), m = v / 10 ** e; return `${+m.toPrecision(3)}×10${String(e).replace('-', '⁻').replace(/\d/g, d => '⁰¹²³⁴⁵⁶⁷⁸⁹'[d])}`; };
 const SIGMA = 5.670374419e-8, KELVIN = 273.15; // Stefan–Boltzmann constant (W/m²K⁴), 0 °C in kelvin
 const betaOf = (fl, Tc) => fl.beta ?? 1 / (Tc + 273.15);
 const SIDE_NAMES = ['left', 'right', 'bottom', 'top']; // FFI order: XM, XP, YM, YP
@@ -85,7 +118,7 @@ function withBufs(arrays, fn) { // copy JS arrays into fresh WASM buffers for on
 
 // ---------------------------------------------------------------- state
 const S = {
-  physics: 'heat', W: 0.1, H: 0.1, N: 80, shapes: [], probes: [],
+  physics: 'heat', W: 0.1, H: 0.1, N: 80, shapes: [], probes: [], lines: [], plot: 'time',
   tool: 'select', snap: true, sel: null, draft: null, running: false, brush: null,
   speed: 10, tol: 1e-3, view: 'field', smooth: false, fit: false, iso: false, hflux: false, kT: false, preset: '',
   solid: { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20 },
@@ -274,12 +307,12 @@ function runSolid(A, thermalField) {
 }
 function solveSolid() {
   if (S.physics !== 'solid' || !cur) return;
-  solid = runSolid(cur, field);
+  solid = runSolid(cur, field); solidStamp++;
   solid.case = detectSolidCase();
   solid.err = solid.case && solid.case.kind !== 'hint' ? solidError(solid.case, solid) : null;
   solidRange();
 }
-let srange = [0, 1], dmax = 0;
+let srange = [0, 1], dmax = 0, solidStamp = 0;
 function solidRange() {
   if (!solid) return;
   let amax = 0; for (const x of solidValues()) if (Number.isFinite(x)) amax = Math.max(amax, Math.abs(x));
@@ -305,7 +338,7 @@ const defFactor = () => dmax > 0 ? S.solid.scale * 2 * 0.08 * Math.max(S.W, S.H)
 
 // ---------------------------------------------------------------- air flow
 let flow = 0, fA = null, flowDirty = true, FB = { n: -1 }, ffield = new Float64Array(0), fu = null, fv = null;
-let frange = [0, 1], flowCase = null, fhist = { t: [], probes: [], wake: [] }, flowFF = false;
+let frange = [0, 1], flowCase = null, fhist = { t: [], probes: [], wake: [], fd: [], fl: [] }, flowFF = false;
 const fluidNow = () => FLUIDS[S.flow.fluid] || FLUIDS.air;
 const fget = what => flow ? W.ws_flow_get(flow, what) : 0;
 const isObstacle = s => !MAT[s.mat].fluid;
@@ -364,7 +397,7 @@ function setupFlow(keep) {
   W.ws_flow_force(flow, ...driveG());
   if (!(keep && same) && tgOn()) W.ws_flow_taylor_green(flow, S.flow.tgA);
   flowCase = detectFlowCase();
-  if (!(keep && same)) { fhist = { t: [], probes: S.probes.map(() => []), wake: [] }; initTracers(); flowFF = false; }
+  if (!(keep && same)) { fhist = { t: [], probes: S.probes.map(() => []), wake: [], fd: [], fl: [] }; initTracers(); flowFF = false; }
   readFlow(); sampleFlow(true);
 }
 // per cell: k/k_fluid, ρc/(ρc)_fluid and the heat source q'''/(ρc)_fluid. "Fast warm-up" sets the solids' heat
@@ -492,8 +525,57 @@ function sampleFlow(force) {
     : flowCase && flowCase.kind === 'cylfree' ? fget(11) / (Math.PI * fl.alpha * flowCase.dT)
     : flowCase && flowCase.kind === 'tg' && fu ? fu.reduce((m, x) => Math.max(m, Math.abs(x)), 0) : NaN); }
   if (flowCase && flowCase.kind === 'cylinder') { const [, v] = velAt(Math.min(S.W * 0.999, flowCase.cx + 2 * flowCase.D), flowCase.cy); fhist.wake.push(v); } else fhist.wake.push(NaN);
-  if (fhist.t.length > 6000) { const keep = (_, i) => i % 2 === 0 || i === fhist.t.length - 1; fhist.t = fhist.t.filter(keep); fhist.wake = fhist.wake.filter(keep); fhist.carry = (fhist.carry || []).filter(keep); fhist.probes = fhist.probes.map(a => a.filter(keep)); }
+  // drag and lift on each body (N per metre of depth), and the probes' other quantities for plots and CSV
+  const fs = bodyForces() || [];
+  fs.forEach((b, k) => { const n = fhist.t.length - 1; ((fhist.fd[k] ||= []))[n] = b.drag; ((fhist.fl[k] ||= []))[n] = b.lift; });
+  (fhist.pq ||= []);
+  if (S.probes.length) {
+    const rho = fluidNow().rho, P = flowCells(2), T = S.flow.heat ? flowCells(7) : null, n = fhist.t.length - 1;
+    S.probes.forEach((p, k) => { const ok = fluidAt(p.x, p.y), [u, v] = ok ? velAt(p.x, p.y) : [NaN, NaN], o = (fhist.pq[k] ||= { u: [], v: [], p: [], T: [] });
+      o.u[n] = u; o.v[n] = v; o.p[n] = ok ? interpCells(fA, P, p.x, p.y, c => !fA.solid[c]) * rho : NaN; o.T[n] = T ? interpCells(fA, T, p.x, p.y, c => Number.isFinite(T[c])) : NaN; });
+  }
+  if (fhist.t.length > 6000) { const keep = (_, i) => i % 2 === 0 || i === fhist.t.length - 1; fhist.t = fhist.t.filter(keep); fhist.wake = fhist.wake.filter(keep); fhist.carry = (fhist.carry || []).filter(keep); fhist.probes = fhist.probes.map(a => a.filter(keep));
+    fhist.fd = fhist.fd.map(a => a.filter(keep)); fhist.fl = fhist.fl.map(a => a.filter(keep)); fhist.pq = fhist.pq.map(o => o && { u: o.u.filter(keep), v: o.v.filter(keep), p: o.p.filter(keep), T: o.T.filter(keep) }); }
 }
+// ---------------------------------------------------------------- forces on bodies (drag and lift)
+// The solver hands back the momentum each obstacle takes from the fluid per second (pressure on its faces plus the
+// advective and viscous fluxes into it): the force per metre of depth. Drag is along the flow (from the inflow side,
+// else along a periodic pair's push), lift across it (+90° from the flow). Coefficients c = 2F/(ρU²D) with U the
+// mean inflow speed and D the body's size across the flow (validated: Schäfer–Turek, core/tests/forces.rs).
+let forceMasks = null;
+function obstacleMasks() {
+  if (forceMasks && forceMasks.solid === fA.solid) return forceMasks.list;
+  const list = [];
+  S.shapes.forEach((sh, s) => { if (!isObstacle(sh)) return; const m = new Float64Array(fA.n); let any = 0;
+    for (let c = 0; c < fA.n; c++) if (fA.solid[c] && fA.owner[c] === s) { m[c] = 1; any++; }
+    if (any) list.push({ s, m }); });
+  forceMasks = { solid: fA.solid, list }; return list;
+}
+function flowDir() {
+  const k = S.flow.sides.findIndex(sd => sd.t === 1);
+  if (k >= 0) return [[1, 0], [-1, 0], [0, 1], [0, -1]][k];
+  const [gx, gy] = driveG(), g = Math.hypot(gx, gy); return g > 0 ? [gx / g, gy / g] : [1, 0];
+}
+// reference speed for coefficients: the mean inflow speed, else the flow's driving speed
+const forceU = () => { const k = S.flow.sides.findIndex(sd => sd.t === 1); return k >= 0 ? Math.abs(S.flow.sides[k].a) : forcedSpeed(); };
+// size of a shape across the flow (projected width seen by the oncoming flow)
+function crossSize(sh) { const [dx, dy] = flowDir(), d = sh.pts.map(([x, y]) => -dy * x + dx * y); return Math.max(...d) - Math.min(...d); }
+function bodyForces() {
+  if (!flow || !fA || !fA.solid) return null;
+  const list = obstacleMasks(); if (!list.length) return [];
+  const rho = fluidNow().rho, [ex, ey] = flowDir(), U = forceU(), out = W.ws_alloc(2), res = [];
+  try {
+    for (const { s, m } of list) {
+      withBufs([m], pm => W.ws_flow_body_force(flow, pm, out));
+      const [fx, fy] = f64(out, 2), Fx = fx * rho, Fy = fy * rho, D = crossSize(S.shapes[s]), q = 0.5 * rho * U * U * D;
+      const drag = Fx * ex + Fy * ey, lift = -Fx * ey + Fy * ex;
+      res.push({ s, fx: Fx, fy: Fy, drag, lift, D, U, cd: q > 0 ? drag / q : NaN, cl: q > 0 ? lift / q : NaN });
+    }
+  } finally { W.ws_free(out, 2); }
+  return res;
+}
+// a copy of a cell field of the live flow (2 kinematic pressure, 7 temperature, …)
+function flowCells(what) { flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Float64Array.from(f64(FB.pc, fA.n)); }
 function detectFlowCase() {
   const obst = S.shapes.filter(isObstacle), [L, R, B, T] = S.flow.sides, nu = fluidNow().nu;
   const square = Math.abs(S.W - S.H) < 1e-9 * S.W;
@@ -594,10 +676,13 @@ function detectFlowCase() {
       // Schäfer & Turek (1996) benchmark 2D-2: D at (2D, 2D) in a channel 4.1 D high with no-slip walls, developed inflow, Re = ŪD/ν = 100
       const turek = L.prof && B.t === 0 && T.t === 0 && Math.abs(S.H / D - 4.1) < 0.05 && Math.abs(cx / D - 2) < 0.05 && Math.abs(cy / D - 2) < 0.05 && S.W / D >= 15;
       if (turek) {
-        const Ure = 100 * nu / D;
-        if (Math.abs(Re / 100 - 1) > 0.02) return { kind: 'hint', Re, name: 'Cylinder in a channel (Schäfer–Turek geometry)', text: `The benchmark is at Re = ŪD/ν = 100 (Ū the mean inflow speed). Now Re = ${Re.toPrecision(3)}: set the inflow to ${fmtSpeed(Ure)}.`, fix: () => { S.flow.sides[0].a = Ure; setupFlow(false); renderAll(); saveHash(); }, fixLabel: 'Set Re = 100' };
-        return { kind: 'cylinder', turek: true, badge: 'ref', Re, U: L.a, D, cx, cy, St: 0.3, stLo: 0.295, stHi: 0.305, name: 'Cylinder in a channel vs the Schäfer–Turek benchmark (2D-2)',
-          formula: 'Strouhal number St = fD/Ū (Ū = mean inflow speed, developed inflow, no-slip walls 4.1 D apart, Re = 100) vs the benchmark range 0.2950–0.3050 (Schäfer & Turek 1996: the best solutions of the groups taking part)' };
+        // two benchmarks on this geometry: 2D-1 (Re 20, steady) and 2D-2 (Re 100, periodic); the hint goes to the nearer
+        if (Math.abs(Re / 20 - 1) <= 0.02) return { kind: 'turek1', badge: 'ref', Re, U: L.a, D, cx, cy, cd: [5.57, 5.59], cl: [0.0104, 0.0110], name: 'Cylinder in a channel vs the Schäfer–Turek benchmark (2D-1, steady)',
+          formula: 'drag and lift coefficients of the steady flow, c_D = 2F_D/(ρŪ²D) and c_L = 2F_L/(ρŪ²D) (Ū = mean inflow speed, developed inflow, no-slip walls 4.1 D apart, Re = 20), vs the benchmark ranges c_D 5.57–5.59 and c_L 0.0104–0.0110 (Schäfer & Turek 1996: the best solutions of the groups taking part)' };
+        const near = Math.abs(Math.log(Re / 20)) < Math.abs(Math.log(Re / 100)) ? 20 : 100, Ure = near * nu / D;
+        if (Math.abs(Re / 100 - 1) > 0.02) return { kind: 'hint', Re, name: 'Cylinder in a channel (Schäfer–Turek geometry)', text: `The benchmarks are at Re = ŪD/ν = 20 (steady: drag and lift) and 100 (vortex shedding: Strouhal number, peak drag and lift), Ū the mean inflow speed. Now Re = ${Re.toPrecision(3)}: set the inflow to ${fmtSpeed(Ure)}.`, fix: () => { S.flow.sides[0].a = Ure; setupFlow(false); renderAll(); saveHash(); }, fixLabel: `Set Re = ${near}` };
+        return { kind: 'cylinder', turek: true, badge: 'ref', Re, U: L.a, D, cx, cy, St: 0.3, stLo: 0.295, stHi: 0.305, cdMax: [3.22, 3.24], clMax: [0.99, 1.01], name: 'Cylinder in a channel vs the Schäfer–Turek benchmark (2D-2)',
+          formula: 'Strouhal number St = fD/Ū (Ū = mean inflow speed, developed inflow, no-slip walls 4.1 D apart, Re = 100) vs the benchmark range 0.2950–0.3050; also the peak drag and lift coefficients c_D,max 3.22–3.24 and c_L,max 0.99–1.01, c = 2F/(ρŪ²D) (Schäfer & Turek 1996: the best solutions of the groups taking part)' };
       }
       if (Re >= 47 && Re <= 180) return { kind: 'cylinder', badge: 'ref', Re, U: L.a, D, cx, cy, St: W.ws_strouhal(Re), name: 'Vortex street behind a cylinder', formula: `Strouhal number St = fD/U vs St = 0.2731 − 1.1129/√Re + 0.4821/Re (Williamson & Brown 1998, an unconfined cylinder) = ${W.ws_strouhal(Re).toFixed(3)}. Side walls raise St: in this example (blockage D/H = 0.1, slip walls) the grid study converges to 0.180, 8% above the unconfined fit, so this is information; "Cylinder in a channel" compares with a confined benchmark` };
       return { kind: 'hint', Re, name: 'Cylinder in a stream', text: `Vortex shedding starts near Re = 47; the reference covers 47–180. Now Re = UD/ν = ${Re.toPrecision(3)}.` };
@@ -769,6 +854,20 @@ function flowCheck() {
     return { main: Math.abs(nuM / NU - 1), label: 'Nusselt number difference', extra: `measured Nu = ${nuM.toFixed(3)} vs exact ${NU}; ${notes.join('; ')}.`,
       chart: { xlabel: 'distance along the channel x/H', ylabel: 'local Nusselt number h·2H/k', series: [{ name: 'exact', color: SERIES[1], pts: [[0, NU], [S.W / H, NU]] }, { name: 'sim', color: SERIES[0], pts: nus.filter(([, v]) => v < 3 * NU) }] } };
   }
+  if (cs.kind === 'turek1') {
+    const b = (bodyForces() || [])[0]; if (!b) return null;
+    // steady: the velocity change rate below the page's criterion, or the drag unchanged (1e-6) over the last 2 D/U
+    // (the rate is noisy right after a short final step, the drag is not)
+    const L = Math.max(S.W, S.H), fd0 = fhist.fd[0] || [], nT = fhist.t.length - 1, tBack = fhist.t[nT] - 2 * cs.D / cs.U;
+    let kb = nT; while (kb > 0 && fhist.t[kb] > tBack) kb--;
+    const steady = fget(6) * L / (cs.U * cs.U) < 1e-5 || (kb < nT && fhist.t[kb] <= tBack && Math.abs(fd0[nT] - fd0[kb]) < 1e-6 * Math.abs(fd0[nT]));
+    const q = 0.5 * fluidNow().rho * cs.U * cs.U * cs.D, chart = { time: true, ylabel: 'drag coefficient c_D', series: [{ name: 'c_D', color: SERIES[0], xs: fhist.t, ys: (fhist.fd[0] || []).map(x => x / q) }] };
+    const rel = (v, [lo, hi]) => v < lo ? (v - lo) / lo : v > hi ? (v - hi) / hi : 0, e = rel(b.cd, cs.cd);
+    const cells = Math.round(cs.D / fA.g.dx);
+    if (!steady) return { main: NaN, label: '', cd: b.cd, cl: b.cl, extra: `c_D = ${b.cd.toFixed(4)}, c_L = ${b.cl.toFixed(4)} so far: the benchmark is the steady flow. Press <b>Steady state</b> (or run until it stops changing).`, chart };
+    return { main: Math.abs(e), cd: b.cd, cl: b.cl, big: e === 0 ? `c_D ${b.cd.toFixed(4)}` : '', label: e === 0 ? 'drag inside the benchmark range' : 'drag outside the benchmark range by',
+      extra: `steady drag c_D = ${b.cd.toFixed(4)} vs ${cs.cd[0]}–${cs.cd[1]}; lift c_L = ${b.cl.toFixed(4)} vs ${cs.cl[0]}–${cs.cl[1]} (the lift is 0.2% of the drag, from the cylinder sitting 0.05 D below the middle: very sensitive to the outline). Force on the cylinder ${fmtE(b.drag)} N/m along the flow, ${fmtE(b.lift)} N/m across. ${cells} cells across the cylinder, a staircase outline: natively ${TUREK1.cd.join(' / ')} on 5 / 10 / 20 / 40 cells: within 0.5% of the benchmark from 20 cells on, then levelling off about 0.4% above its centre (the staircase's own bias at these sizes); the lift reaches 0.0116 on 40 cells. The grid error estimate below shows how far this grid is from its own converged value.`, chart };
+  }
   if (cs.kind === 'cylinder') {
     const ts = fhist.t, vs = fhist.wake, n = ts.length;
     const t0 = ts[n - 1] * 0.5, idx = []; for (let k = 0; k < n; k++) if (ts[k] >= t0 && Number.isFinite(vs[k])) idx.push(k);
@@ -779,8 +878,14 @@ function flowCheck() {
     const chart = { time: true, ylabel: 'v behind the cylinder (m/s)', series: [{ name: 'v at 2D downstream', color: SERIES[0], xs: ts, ys: vs }] };
     if (cross.length < 3 || amp < 1e-3 * cs.U) return { main: NaN, label: '', extra: amp < 1e-3 * cs.U ? 'Waiting for the wake to start shedding vortices (it begins symmetric and takes a while to tip over)…' : 'Measuring the shedding period…', chart };
     const f = (cross.length - 1) / (cross[cross.length - 1] - cross[0]), St = f * cs.D / cs.U;
-    if (cs.turek) return { big: St >= cs.stLo && St <= cs.stHi ? `St ${St.toFixed(4)}` : '', main: St < cs.stLo ? (cs.stLo - St) / cs.stLo : St > cs.stHi ? (St - cs.stHi) / cs.stHi : 0, St, label: St >= cs.stLo && St <= cs.stHi ? 'inside the benchmark range' : 'outside the benchmark range by',
-      extra: `measured St = ${St.toFixed(4)} (f = ${f.toPrecision(3)} Hz over ${cross.length - 1} periods) vs the benchmark range ${cs.stLo.toFixed(4)}–${cs.stHi.toFixed(4)}; ${Math.round(cs.D / fA.g.dx)} cells across the cylinder (a stepped outline: use 20 or more for the range; the grid error estimate below shows how far the grid is from converged).`, chart };
+    if (cs.turek) {
+      // peak drag and lift over the same second half of the run
+      const q = 0.5 * fluidNow().rho * cs.U * cs.U * cs.D, fd = fhist.fd[0] || [], fl = fhist.fl[0] || [];
+      let cdMax = -Infinity, clMax = -Infinity; for (const k of idx) { if (Number.isFinite(fd[k])) cdMax = Math.max(cdMax, fd[k] / q); if (Number.isFinite(fl[k])) clMax = Math.max(clMax, fl[k] / q); }
+      const rel = (v, [lo, hi]) => v < lo ? (v - lo) / lo : v > hi ? (v - hi) / hi : 0, pct = x => x === 0 ? 'inside the range' : `${x > 0 ? '+' : ''}${(100 * x).toPrecision(2)}% from the range`;
+      return { big: St >= cs.stLo && St <= cs.stHi ? `St ${St.toFixed(4)}` : '', main: St < cs.stLo ? (cs.stLo - St) / cs.stLo : St > cs.stHi ? (St - cs.stHi) / cs.stHi : 0, St, cdMax, clMax, label: St >= cs.stLo && St <= cs.stHi ? 'inside the benchmark range' : 'outside the benchmark range by',
+      extra: `measured St = ${St.toFixed(4)} (f = ${f.toPrecision(3)} Hz over ${cross.length - 1} periods) vs the benchmark range ${cs.stLo.toFixed(4)}–${cs.stHi.toFixed(4)}. Peak drag c_D,max = ${cdMax.toFixed(3)} (benchmark ${cs.cdMax[0]}–${cs.cdMax[1]}: ${pct(rel(cdMax, cs.cdMax))}), peak lift c_L,max = ${clMax.toFixed(3)} (${cs.clMax[0]}–${cs.clMax[1]}: ${pct(rel(clMax, cs.clMax))}). ${Math.round(cs.D / fA.g.dx)} cells across the cylinder: its outline is a staircase of cells, which makes the drag a little high and the lift low; natively c_D,max is 3.856 / 3.404 / ${TUREK2.cd20} on 5 / 10 / 20 cells (0.5% below the range on 20), while c_L,max (0.649 / 0.744 / ${TUREK2.cl20}) is still 12% low on 20 cells and rising: the lift needs a finer, smoother outline than a staircase gives at an affordable size (core/tests/forces.rs). The grid error estimate below shows how far this grid is from converged.`, chart };
+    }
     return { main: Math.abs(St - cs.St) / cs.St, St, label: 'Strouhal number difference', extra: `measured St = ${St.toFixed(3)} (f = ${f.toPrecision(3)} Hz over ${cross.length - 1} periods) vs reference ${cs.St.toFixed(3)}. Walls ${fmtLen(S.H)} apart (blockage D/H = ${(cs.D / S.H).toFixed(2)}) raise St a little; ${Math.round(cs.D / fA.g.dx)} cells across the cylinder.${cylHeat(cs)}`, chart };
   }
   return null;
@@ -793,6 +898,8 @@ function cylHeat(cs) {
   const Nu = fget(11) / (Math.PI * fl.alpha * dT), ref = churchillBernstein(cs.Re, fl.nu / fl.alpha);
   return ` Heat: mean Nu = hD/k = ${Nu.toFixed(2)} (${fmtE(fget(11) * fl.rho * fl.cp)} W per metre of cylinder); the Churchill–Bernstein correlation gives ${ref.toFixed(2)} for an unconfined cylinder (correlations scatter ±20%, and the stepped surface on this grid adds error: information, not a validation).`;
 }
+// native grid studies of the Schäfer–Turek cylinder (core/tests/forces.rs, examples/forcebench.rs): quoted in the check text
+const TUREK1 = { cd: [5.833, 5.665, 5.608, 5.603] }, TUREK2 = { cd20: 3.204, cl20: 0.879 };
 // de Vahl Davis (1983) benchmark, square cavity heated from the side, Pr = 0.71: mean Nusselt number, peak u on the vertical
 // centreline (units α/H) and where, peak v on the horizontal centreline and where; n = cells across for about 1% in Nu here
 const DVD = { 3: { nu: 1.118, u: 3.649, yu: 0.813, v: 3.697, xv: 0.178, n: 24 }, 4: { nu: 2.243, u: 16.178, yu: 0.823, v: 19.617, xv: 0.119, n: 40 },
@@ -1165,10 +1272,17 @@ function draw() {
     const pts = S.draft.preview || S.draft.pts;
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
     ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = toPx(...p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-    if (S.draft.kind !== 'poly') ctx.closePath();
+    if (S.draft.kind !== 'poly' && S.draft.kind !== 'line') ctx.closePath();
     ctx.stroke(); ctx.setLineDash([]);
     for (const p of S.draft.pts) { const [x, y] = toPx(...p); ctx.fillStyle = '#fff'; ctx.fillRect(x - 3, y - 3, 6, 6); }
   }
+  (S.lines || []).forEach((l, k) => {
+    const [x0, y0] = toPx(...l.a), [x1, y1] = toPx(...l.b), hot = S.hover && S.hover.line === k;
+    ctx.strokeStyle = CHROME.surface; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ctx.strokeStyle = LINE_COL[k]; ctx.lineWidth = hot ? 3.5 : 2.5; ctx.setLineDash([8, 4]); ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.setLineDash([]);
+    for (const [x, y] of [[x0, y0], [x1, y1]]) { ctx.fillStyle = LINE_COL[k]; ctx.fillRect(x - 3.5, y - 3.5, 7, 7); }
+    ctx.fillStyle = CHROME.ink; ctx.font = '600 11px system-ui'; ctx.textAlign = 'left'; ctx.fillText(`L${k + 1}`, x1 + 7, y1 - 6);
+  });
   S.probes.forEach((p, k) => {
     const [x, y] = toPx(p.x, p.y);
     ctx.fillStyle = SERIES[k]; ctx.strokeStyle = CHROME.surface; ctx.lineWidth = 2;
@@ -1615,16 +1729,43 @@ function drawXY(canvas, { series, xlabel, ylabel }) {
   });
 }
 let lastFlowCheck = null;
-function drawCharts() {
+// the Probes and plots chart: probes over time, the result along a line, or the forces on bodies over time
+function drawPlot() {
+  const pl = plotNow(), el = $('probeChart');
+  if (pl.startsWith('line:')) {
+    const k = +pl.slice(5), d = lineData(k), key = viewKey();
+    if (!d || !d.f[key]) { drawXY(el, { series: [], xlabel: '', ylabel: '' }); return; }
+    drawXY(el, { series: [{ name: `L${k + 1}`, color: SERIES[k], pts: d.s.map((s, i) => [s, d.f[key][i]]).filter(([, y]) => Number.isFinite(y)) }], xlabel: `distance along L${k + 1} (m)`, ylabel: KEY_LABEL[key] || key });
+    return;
+  }
+  if (pl === 'force') {
+    const fs = bodyForces() || [], series = [];
+    fs.slice(0, 3).forEach((b, k) => { const q = 0.5 * fluidNow().rho * b.U * b.U * b.D, nm = fs.length > 1 ? ` B${b.s + 1}` : '';
+      series.push({ name: `c_D${nm}`, color: SERIES[2 * k], xs: fhist.t, ys: (fhist.fd[k] || []).map(x => x / q) }, { name: `c_L${nm}`, color: SERIES[2 * k + 1], xs: fhist.t, ys: (fhist.fl[k] || []).map(x => x / q) }); });
+    drawChart(el, { series, ylabel: 'drag c_D, lift c_L', hover: chartHover.probeChart, empty: 'Run to see the forces' });
+    return;
+  }
+  if (S.physics === 'solid') {
+    const f = S.probes.length ? fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)) : null, key = viewKey();
+    drawXY(el, { series: f ? [{ name: 'probes', color: SERIES[0], dots: true, pts: S.probes.map((p, k) => [k + 1, f[key][k]]).filter(([, y]) => Number.isFinite(y)) }] : [], xlabel: 'probe number', ylabel: KEY_LABEL[key] });
+    return;
+  }
   if (S.physics === 'flow') {
-    drawChart($('probeChart'), { series: S.probes.map((p, k) => ({ name: `P${k + 1}`, color: SERIES[k], xs: fhist.t, ys: fhist.probes[k] || [] })), ylabel: 'speed (m/s)', hover: chartHover.probeChart, empty: 'Place a probe, then run' });
+    const key = viewKey(), pick = { u_m_s: 'u', v_m_s: 'v', p_Pa: 'p', T_C: 'T' }[key];
+    drawChart(el, { series: S.probes.map((p, k) => ({ name: `P${k + 1}`, color: SERIES[k], xs: fhist.t, ys: pick ? ((fhist.pq || [])[k] || {})[pick] || [] : fhist.probes[k] || [] })), ylabel: pick ? KEY_LABEL[key] : 'speed (m/s)', hover: chartHover.probeChart, empty: 'Place a probe or draw a line, then run' });
+    return;
+  }
+  drawChart(el, { series: S.probes.map((p, k) => ({ name: `P${k + 1}`, color: SERIES[k], xs: hist.t, ys: hist.probes[k] || [] })), ylabel: 'T (°C)', hover: chartHover.probeChart, empty: 'Place a probe or draw a line, then run' });
+}
+function drawCharts() {
+  drawPlot();
+  if (S.physics === 'flow') {
     const ch = lastFlowCheck && lastFlowCheck.chart;
     if (ch && !ch.time) drawXY($('errChart'), ch);
     else drawChart($('errChart'), { series: ch ? ch.series : [], ylabel: ch ? ch.ylabel : '', hover: chartHover.errChart, empty: flowCase && flowCase.kind !== 'hint' ? 'Run to compare' : 'No reference solution for this setup' });
     return;
   }
   if (S.physics !== 'heat') return;
-  drawChart($('probeChart'), { series: S.probes.map((p, k) => ({ name: `P${k + 1}`, color: SERIES[k], xs: hist.t, ys: hist.probes[k] || [] })), ylabel: 'T (°C)', hover: chartHover.probeChart, empty: 'Place a probe, then run' });
   drawChart($('errChart'), { series: [{ name: 'max error', color: SERIES[0], xs: hist.t, ys: hist.err }], ylabel: 'max error (K)', logY: true, hover: chartHover.errChart, empty: caseInfo ? 'Run to see the error over time' : 'No exact solution for this setup' });
 }
 
@@ -1719,7 +1860,8 @@ function setHint() {
   $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
     select: `Click to select · drag a shape to move it · right-click anything for options · Ctrl+Z undoes.`, rect: 'Drag to draw a rectangle. Right-click or Esc cancels.',
     circle: 'Drag from the centre to draw a circle. Right-click or Esc cancels.', poly: 'Click corners; click the first corner, press Enter or right-click to close. Esc cancels.',
-    probe: 'Click to place a probe (up to 6). Click a probe to remove it.' }[S.tool];
+    probe: 'Click to place a probe (up to 6). Click a probe to remove it.',
+    line: 'Drag a line to plot the result along it (up to 3 lines). Click a line to remove it.' }[S.tool];
 }
 
 // ---------------------------------------------------------------- guide (steps + next)
@@ -1865,7 +2007,7 @@ function renderSel() {
     const props = S.physics === 'flow' ? (m.fluid ? 'Fluid: flows like the rest of the box.' : 'Obstacle: the fluid flows around it and sticks to its surface (no-slip).') : S.physics === 'solid' ? (m.fluid ? 'A fluid: it is left out of the deformation solve.' : `E = ${fmtPa(m.E)}, ν = ${m.nu}, thermal expansion ${(m.at * 1e6).toFixed(1)}×10⁻⁶/K, ρ = ${m.rho} kg/m³`)
       : `k = ${m.k} W/mK at 300 K${m.bk ? ` (${m.bk > 0 ? 'rises' : 'falls'} ${(100 * Math.abs(m.bk)).toPrecision(2)}% per K${S.kT ? ', used' : ': tick “k varies with T” to use it'})` : ' (no data on how it changes with T: kept constant)'}, ρ = ${m.rho} kg/m³, c = ${m.c} J/kgK, α = ${alphaOf(sh.mat).toExponential(2)} m²/s`;
     b.innerHTML = `<div class="muted">Shape ${sel.s + 1}: ${sh.pts.length} edges</div>
-      <label class="row">Material <select id="s_mat">${Object.entries(MAT).map(([k, mm]) => `<option value="${k}" ${k === sh.mat ? 'selected' : ''}>${mm.name}</option>`).join('')}</select></label>
+      <label class="row">Material <select id="s_mat">${matOptions(sh.mat)}</select></label><div id="s_matCard" style="margin:2px 0 6px">${matCard(sh.mat)}</div>
       <div class="muted">${props}</div>
       <div class="only-heat"><label class="row">Initial temperature <span><input type="number" step="any" id="s_T0" value="${sh.T0}"> °C</span></label>
       <label class="row">Heat source <span><input type="number" step="any" id="s_q" value="${sh.q || 0}"> W/m³</span></label></div>
@@ -1890,9 +2032,6 @@ function renderSel() {
 }
 function renderVal() { renderCheck(); try { renderRead(); } catch (e) { console.warn('reading the result:', e); } }
 // ---------------------------------------------------------------- reading the result (learn)
-// typical yield strengths for the metals (MatWeb/ASM handbook values for the stated condition);
-// glass, concrete and wood are brittle: no yield, strengths vary widely
-const YIELD = { copper: [69e6, 'annealed (C11000)'], aluminium: [34e6, 'pure, annealed (1100-O); alloys such as 6061-T6 ≈ 275 MPa'], steel: [180e6, 'AISI 1010, hot rolled'], stainless: [215e6, '304, annealed'] };
 const VIEW_TXT = {
   vm: 'Colours show the <b>von Mises stress</b>: one number for how hard the material is loaded, combining pulls, squeezes and shear. A metal starts to yield (bend for good) where it reaches the yield strength.',
   sx: 'Colours show <b>σx</b>, the stress along x: positive = pulled (tension), negative = squeezed (compression).',
@@ -1927,10 +2066,10 @@ function renderRead() {
     const { A, stress } = solid; let cm = -1, vm = 0;
     for (let c = 0; c < A.n; c++) if (stress[4 * c + 3] > vm) { vm = stress[4 * c + 3]; cm = c; }
     if (cm >= 0) {
-      const mk = S.shapes[A.owner[cm]].mat, y = YIELD[mk];
+      const mk = S.shapes[A.owner[cm]].mat, y = MAT[mk].fy ? [MAT[mk].fy, MAT[mk].fyNote] : null;
       L.push(`Peak von Mises <b>${fmtPa(vm)}</b> at ${at(A, cm)}, in ${MAT[mk].name.toLowerCase()}.`);
       if (y) { const fs = y[0] / vm;
-        L.push(`Typical yield strength ${fmtPa(y[0])} (${y[1]}): factor of safety ≈ <b>${fs >= 100 ? '> 100' : fs.toPrecision(2)}</b>. ${fs < 1 ? '<span class="badge warn">would yield</span> Above the yield strength the metal bends for good, and this linear model no longer applies.' : fs < 2 ? 'A thin margin: real parts are usually designed for 1.5–3.' : 'Comfortable: the part stays elastic and springs back when unloaded.'}`); }
+        L.push(`Typical yield strength ${fmtPa(y[0])} (${y[1]}; ${MAT[mk].me === 'CB' ? 'Callister, Appendix B' : 'see the material library'}): factor of safety ≈ <b>${fs >= 100 ? '> 100' : fs.toPrecision(2)}</b>. ${fs < 1 ? '<span class="badge warn">would yield</span> Above the yield strength the metal bends for good, and this linear model no longer applies.' : fs < 2 ? 'A thin margin: real parts are usually designed for 1.5–3.' : 'Comfortable: the part stays elastic and springs back when unloaded.'}`); }
       else L.push(`${MAT[mk].name} is brittle: it has no yield point and breaks when the largest tensile (positive) σx or σy reaches its tensile strength, which varies widely between samples. Switch the view to σx or σy to see the tension.`);
       const pk = estimate && estimate.key === estKey() && estimate.rows.find(r => r.peak);
       if (pk && pk.g.kind === 'div') L.push('The grid error estimate shows this peak <b>keeps growing</b> as the grid refines: it sits at a sharp inside corner or a point load, where the exact stress is infinite. Real corners are slightly rounded; read stresses a little away from it.');
@@ -1939,10 +2078,13 @@ function renderRead() {
   } else {
     if (!flow) { b.innerHTML = '<span class="muted">Set an inflow or a moving wall to see what the flow means.</span>'; return; }
     L.push(VIEW_TXT[S.flow.view] || '');
-    const cyl = flowCase && flowCase.kind === 'cylinder', U = forcedSpeed(), Lr = cyl ? flowCase.D : Math.min(S.W, S.H), Re = U * Lr / fluidNow().nu;
+    const cyl = flowCase && (flowCase.kind === 'cylinder' || flowCase.kind === 'turek1'), U = forcedSpeed(), Lr = cyl ? flowCase.D : Math.min(S.W, S.H), Re = U * Lr / fluidNow().nu;
     const bodies = S.shapes.some(x => !MAT[x.mat].fluid);
     if (U > 1e-9) L.push(`Reynolds number ≈ <b>${Re.toPrecision(3)}</b>, inertia against viscosity: ${Re < 1 ? 'creeping flow, viscosity wins and the flow looks the same run backwards' : !bodies ? (Re < 2000 ? 'laminar: the air moves in smooth layers and eddies, which this solver resolves directly' : 'real flow at this Re is usually turbulent; this laminar 2D solver does not model turbulence, so treat it as qualitative') : Re < 40 ? 'steady flow; eddies can sit behind bodies and steps' : Re < 200 ? 'behind a blunt body the wake starts to shed vortices in turn (a vortex street), which 2D models well' : Re < 2000 ? 'real wakes become three-dimensional here: this 2D result shows the pattern, not the exact numbers' : 'real flow at this Re is usually turbulent; this laminar 2D solver does not model turbulence, so treat it as qualitative'}.`);
     if (buoyOn()) L.push(`Rayleigh number ≈ <b>${rayleigh().toPrecision(3)}</b>: warm air rises, ${rayleigh() < 1700 ? 'but too weakly to beat viscosity much: heat mostly conducts' : rayleigh() < 1e8 ? 'in smooth laminar plumes and boundary layers' : 'and above about 10⁸–10⁹ real plumes turn turbulent'}.`);
+    const bf = fget(0) > 0 ? bodyForces() || [] : [];
+    bf.slice(0, 4).forEach(f => { const nm = bf.length > 1 ? `Body ${f.s + 1}` : 'The body';
+      L.push(`${nm} feels <b>${fmtE(f.drag)} N/m</b> of drag (along the flow) and <b>${fmtE(f.lift)} N/m</b> of lift (across it), per metre of depth: pressure on its faces plus the viscous pull. As coefficients, c_D = 2F/(ρU²D) = <b>${f.cd.toPrecision(3)}</b> and c_L = <b>${f.cl.toPrecision(3)}</b>, with U = ${fmtSpeed(f.U)} and D = ${fmtLen(f.D)} across the flow. Its outline is a staircase of cells: forces converge at first to second order as the cells shrink.`); });
     L.push(`Fastest air <b>${fmtSpeed(fget(7))}</b>; ${fget(6) * Math.max(S.W, S.H) / driverSpeed() ** 2 < 1e-4 ? 'the flow has settled' : 'still changing: run on (or press Steady state) for the settled flow'}.`);
   }
   L.push(estimate && estimate.key === estKey() ? 'How far to trust the numbers: see the grid error estimate in Check.'
@@ -1963,7 +2105,7 @@ function renderCheck() {
     const val = !e ? '<span class="muted small">Press Run to compare.</span>' : !Number.isFinite(e.main) ? `<div class="small">${e.extra}</div>` :
       `<div class="big">${e.big || (e.main < 1e-3 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%')} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>` +
       // open-air plate: the far field keeps drifting slowly (entrainment), so its own settling note applies instead
-      (!['cylinder', 'plate', 'cylfree', 'tg', 'pchannel'].includes(cs.kind) && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
+      (!['cylinder', 'turek1', 'plate', 'cylfree', 'tg', 'pchannel'].includes(cs.kind) && steady > 1e-4 ? `<div class="small"><span class="badge warn">not steady yet</span> change rate ${fmtE(steady)}: the comparison is for the settled flow</div>` : '');
     b.innerHTML = `<div class="small"><span class="badge ${cs.badge === 'exact' ? 'ok' : 'ref'}">${cs.badge === 'exact' ? 'exact solution' : 'reference data'}</span> ${cs.name} ${cs.Re != null ? `(Re = ${cs.Re.toPrecision(3)})` : cs.Ra || cs.GrH ? `(Ra = ${(cs.Ra ?? cs.GrH * cs.Pr).toPrecision(3)})` : ''}</div>
       <div class="small muted" style="margin:4px 0">${cs.formula}</div>${val}`;
     return;
@@ -2202,6 +2344,11 @@ function flowQuantities(A, R, cs) {
   if (cs && cs.kind === 'cylinder') {
     const sh = WSJobs.shedding(R.wake.t, R.wake.v), ok = sh.amp > 1e-3 * cs.U && sh.periods >= 3;
     q.push({ name: 'Strouhal number St = fD/U (vortex shedding)', unit: '', v: ok ? sh.f * cs.D / cs.U : NaN, why: ok ? '' : 'no regular shedding on this grid' });
+    if (cs.turek && R.force) { // peak drag and lift coefficients over the second half of the run
+      const qd = 0.5 * cs.U * cs.U * cs.D, t0 = R.wake.t[R.wake.t.length - 1] * 0.5; let cd = -Infinity, cl = -Infinity;
+      R.wake.t.forEach((t, k) => { if (t >= t0) { cd = Math.max(cd, R.force.x[k] / qd); cl = Math.max(cl, R.force.y[k] / qd); } });
+      q.push({ name: 'peak drag coefficient c_D,max', unit: '', v: ok ? cd : NaN, peak: true }, { name: 'peak lift coefficient c_L,max', unit: '', v: ok ? cl : NaN, peak: true });
+    }
     if (S.flow.heat) q.push({ name: 'heat from the cylinder (at the end of the run)', unit: 'W/m', v: R.gets[11] * fl.rho * fl.cp });
     return q;
   }
@@ -2213,6 +2360,13 @@ function flowQuantities(A, R, cs) {
   });
   let vm = 0; for (const s of R.speed) if (Number.isFinite(s)) vm = Math.max(vm, s);
   q.push({ name: 'highest speed (cell centres)', unit: 'm/s', v: vm, peak: true });
+  const obs = S.shapes.filter(isObstacle);
+  if (obs.length && R.forceEnd) { // drag and lift on the bodies (all of them together)
+    const [ex, ey] = flowDir(), [fx, fy] = R.forceEnd, drag = (fx * ex + fy * ey) * fl.rho, lift = (-fx * ey + fy * ex) * fl.rho;
+    if (obs.length === 1) { const qd = 0.5 * fl.rho * forceU() ** 2 * crossSize(obs[0]);
+      q.push({ name: 'drag coefficient c_D', unit: '', v: drag / qd }, { name: 'lift coefficient c_L', unit: '', v: lift / qd }); }
+    else q.push({ name: 'drag on the bodies (along the flow)', unit: 'N/m', v: drag }, { name: 'lift on the bodies (across the flow)', unit: 'N/m', v: lift });
+  }
   if (cs && cs.kind === 'cavity') { // the minimum of u on the vertical centreline (parabola through the lowest samples)
     const col = j => nx % 2 === 0 ? R.u[j * (nx + 1) + nx / 2] : 0.5 * (R.u[j * (nx + 1) + (nx - 1) / 2] + R.u[j * (nx + 1) + (nx + 1) / 2]);
     let m = 1; for (let j = 1; j < ny - 1; j++) if (col(j) < col(m)) m = j;
@@ -2305,11 +2459,123 @@ function renderProbes() {
     if (S.physics === 'flow' && fu) { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; val = Number.isFinite(u) ? `: speed ${fmtSpeed(Math.hypot(u, v))} (u ${fmtSpeed(u)}, v ${fmtSpeed(v)})` : ': inside an obstacle'; }
     return `<div class="probe-row"><span class="dot" style="background:${SERIES[k]}"></span><span>P${k + 1} at (${fmtLen(p.x)}, ${fmtLen(p.y)})${val}</span><button data-rm="${k}" style="margin-left:auto">remove</button></div>`;
   }).join('') : 'Use the Probe tool to place up to 6 probes.';
+  $('probeList').innerHTML += (S.lines || []).map((l, k) => { const len = Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1]);
+    return `<div class="probe-row"><span class="dot" style="background:${LINE_COL[k]};border-radius:1px"></span><span>L${k + 1} from (${fmtLen(l.a[0])}, ${fmtLen(l.a[1])}) to (${fmtLen(l.b[0])}, ${fmtLen(l.b[1])}), ${fmtLen(len)} long</span><button data-rml="${k}" style="margin-left:auto">remove</button></div>`; }).join('')
+    + (S.lines && S.lines.length ? '' : '<div class="small muted">Use the Line tool to plot the result along a line (up to 3).</div>');
   $('probeList').querySelectorAll('[data-rm]').forEach(bt => bt.onclick = () => removeProbe(+bt.dataset.rm));
+  $('probeList').querySelectorAll('[data-rml]').forEach(bt => bt.onclick = () => removeLine(+bt.dataset.rml));
+  // rebuilt only when the choices change (this runs every frame while the flow runs, and would close an open menu)
+  const ch = plotChoices(), pl = plotNow(), sig = JSON.stringify([ch, pl]);
+  if ($('plotSel').dataset.sig !== sig) {
+    $('plotSel').innerHTML = ch.length ? ch.map(([v, t]) => `<option value="${v}" ${v === pl ? 'selected' : ''}>${t}</option>`).join('') : '<option value="time">nothing to plot yet</option>';
+    $('plotSel').disabled = !ch.length; $('plotSel').dataset.sig = sig;
+  }
 }
-function removeProbe(k) { S.probes.splice(k, 1); hist.probes.splice(k, 1); fhist.probes.splice(k, 1); renderProbes(); saveHash(); }
-$('matTable').innerHTML = `<table><tr><th>material</th><th>k</th><th>ρ</th><th>c</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k]; return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : m.E / 1e9}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : (m.at * 1e6).toFixed(1)}</td></tr>`; }).join('')}</table>`;
-$('newMat').innerHTML = Object.entries(MAT).map(([k, m]) => `<option value="${k}">${m.name}</option>`).join('');
+// ---------------------------------------------------------------- line probes, plots and CSV
+const LINE_COL = ['#f0f0f0', '#ffd34d', '#7fe0ff'];
+const lineAt = (px, py) => (S.lines || []).findIndex(l => segDist(px, py, toPx(...l.a), toPx(...l.b)) < 7);
+function addLine(a, b) {
+  const [x0, y0] = toPx(...a), [x1, y1] = toPx(...b);
+  if (Math.hypot(x1 - x0, y1 - y0) < 6) { flash('Drag to draw a line: the result is plotted along it.'); return; }
+  S.lines.push({ a, b }); S.plot = `line:${S.lines.length - 1}`; renderProbes(); saveHash();
+}
+function removeLine(k) { S.lines.splice(k, 1); if (/^line:/.test(S.plot)) S.plot = S.lines.length ? 'line:0' : 'time'; renderProbes(); saveHash(); }
+// the current result's quantities at a point list: { key: values } with units in the keys (CSV headers)
+function fieldsAt(xs, ys) {
+  const n = xs.length, out = {}, col = key => (out[key] = new Array(n).fill(NaN));
+  if (S.physics === 'heat') {
+    if (!cur || !field) return null;
+    const T = col('T_C'); for (let i = 0; i < n; i++) T[i] = interpCells(cur, field, xs[i], ys[i], c => !!cur.inside[c]);
+  } else if (S.physics === 'solid') {
+    if (!solid) return null;
+    const A = solid.A, st = solid.stress, { nx } = A.g, comp = k => Float64Array.from({ length: A.n }, (_, c) => st[4 * c + k]);
+    const disp = Float64Array.from({ length: A.n }, (_, c) => { const i = c % nx, j = Math.floor(c / nx), d = solid.disp, nd = (a, b) => 2 * (b * (nx + 1) + a);
+      let ux = 0, uy = 0; for (const [a, b] of [[i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]]) { ux += d[nd(a, b)] / 4; uy += d[nd(a, b) + 1] / 4; } return Math.hypot(ux, uy); });
+    const F = { sigma_x_Pa: comp(0), sigma_y_Pa: comp(1), tau_xy_Pa: comp(2), von_Mises_Pa: comp(3), displacement_m: disp };
+    for (const [key, a] of Object.entries(F)) { const o = col(key); for (let i = 0; i < n; i++) o[i] = interpCells(A, a, xs[i], ys[i], c => Number.isFinite(st[4 * c])); }
+  } else {
+    if (!flow || !fu) return null;
+    const rho = fluidNow().rho, P = flowCells(2), Wz = flowCells(3), T = S.flow.heat ? flowCells(7) : null, fluid = c => !fA.solid[c];
+    const [sp, u, v, p, w] = ['speed_m_s', 'u_m_s', 'v_m_s', 'p_Pa', 'vorticity_1_s'].map(col), t = T ? col('T_C') : null;
+    for (let i = 0; i < n; i++) {
+      if (!fluidAt(xs[i], ys[i])) continue;
+      const [a, b] = velAt(xs[i], ys[i]); u[i] = a; v[i] = b; sp[i] = Math.hypot(a, b);
+      p[i] = interpCells(fA, P, xs[i], ys[i], fluid) * rho; w[i] = interpCells(fA, Wz, xs[i], ys[i], fluid);
+      if (t) t[i] = interpCells(fA, T, xs[i], ys[i], c => Number.isFinite(T[c]));
+    }
+  }
+  return out;
+}
+// samples along line k: distance s from its start, the point, and every quantity
+let lineMemo = null;
+// changes whenever the result on screen does
+const resultStamp = () => S.physics === 'heat' ? `h${get(0)}|${steadied}|${field && field.length}` : S.physics === 'flow' ? `f${fget(0)}|${fget(2)}|${flow}` : `s${solidStamp}`;
+function lineData(k, n = 101) {
+  const l = S.lines[k]; if (!l) return null;
+  const key = JSON.stringify([k, l, n, S.physics, resultStamp(), S.flow.heat]);
+  if (lineMemo && lineMemo.key === key) return lineMemo.d;
+  const d = lineSample(l, n); lineMemo = { key, d }; return d;
+}
+function lineSample(l, n) {
+  const len = Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1]), s = [], xs = [], ys = [];
+  for (let i = 0; i < n; i++) { const t = i / (n - 1); s.push(t * len); xs.push(l.a[0] + t * (l.b[0] - l.a[0])); ys.push(l.a[1] + t * (l.b[1] - l.a[1])); }
+  const f = fieldsAt(xs, ys); return f && { s, xs, ys, f, len };
+}
+// the key of the quantity on screen (what a line plot shows)
+function viewKey() {
+  if (S.physics === 'heat') return 'T_C';
+  if (S.physics === 'solid') return { vm: 'von_Mises_Pa', sx: 'sigma_x_Pa', sy: 'sigma_y_Pa', txy: 'tau_xy_Pa', disp: 'displacement_m' }[S.solid.view] || 'von_Mises_Pa';
+  return { speed: 'speed_m_s', u: 'u_m_s', v: 'v_m_s', p: 'p_Pa', vort: 'vorticity_1_s', temp: 'T_C' }[S.flow.view] || 'speed_m_s';
+}
+const KEY_LABEL = { T_C: 'T (°C)', von_Mises_Pa: 'von Mises (Pa)', sigma_x_Pa: 'σx (Pa)', sigma_y_Pa: 'σy (Pa)', tau_xy_Pa: 'τxy (Pa)', displacement_m: 'displacement (m)',
+  speed_m_s: 'speed (m/s)', u_m_s: 'u (m/s)', v_m_s: 'v (m/s)', p_Pa: 'pressure (Pa)', vorticity_1_s: 'vorticity (1/s)' };
+// what the plot menu offers in this physics
+function plotChoices() {
+  const c = [];
+  if (S.physics !== 'solid' && S.probes.length) c.push(['time', 'probes over time']);
+  if (S.physics === 'solid' && S.probes.length) c.push(['time', 'probe values']);
+  (S.lines || []).forEach((_, k) => c.push([`line:${k}`, `along line L${k + 1}`]));
+  if (S.physics === 'flow' && S.shapes.some(isObstacle)) c.push(['force', 'drag and lift over time']);
+  return c;
+}
+function plotNow() { const c = plotChoices(); return c.some(([v]) => v === S.plot) ? S.plot : c.length ? c[0][0] : 'time'; }
+// rows of the plotted data, first row the header
+function csvRows() {
+  const pl = plotNow(), rows = [];
+  if (pl.startsWith('line:')) {
+    const d = lineData(+pl.slice(5)); if (!d) return null;
+    const keys = Object.keys(d.f); rows.push(['s_m', 'x_m', 'y_m', ...keys]);
+    d.s.forEach((s, i) => rows.push([s, d.xs[i], d.ys[i], ...keys.map(k => d.f[k][i])]));
+  } else if (pl === 'force') {
+    const fs = bodyForces() || []; if (!fs.length) return null;
+    rows.push(['t_s', ...fs.flatMap(b => [`body${b.s + 1}_drag_N_m`, `body${b.s + 1}_lift_N_m`, `body${b.s + 1}_cD`, `body${b.s + 1}_cL`])]);
+    const qs = fs.map(b => 0.5 * fluidNow().rho * b.U * b.U * b.D);
+    fhist.t.forEach((t, i) => rows.push([t, ...fs.flatMap((b, k) => { const d = (fhist.fd[k] || [])[i], l = (fhist.fl[k] || [])[i]; return [d, l, d / qs[k], l / qs[k]]; })]));
+  } else if (S.physics === 'solid') {
+    const f = fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)); if (!f) return null;
+    const keys = Object.keys(f); rows.push(['probe', 'x_m', 'y_m', ...keys]);
+    S.probes.forEach((p, k) => rows.push([`P${k + 1}`, p.x, p.y, ...keys.map(key => f[key][k])]));
+  } else if (S.physics === 'flow') {
+    rows.push(['t_s', ...S.probes.flatMap((_, k) => [`P${k + 1}_speed_m_s`, `P${k + 1}_u_m_s`, `P${k + 1}_v_m_s`, `P${k + 1}_p_Pa`, ...(S.flow.heat ? [`P${k + 1}_T_C`] : [])]), 'wake_v_m_s']);
+    fhist.t.forEach((t, i) => rows.push([t, ...S.probes.flatMap((_, k) => { const o = (fhist.pq || [])[k] || { u: [], v: [], p: [], T: [] };
+      return [fhist.probes[k][i], o.u[i], o.v[i], o.p[i], ...(S.flow.heat ? [o.T[i]] : [])]; }), fhist.wake[i]]));
+  } else {
+    rows.push(['t_s', ...S.probes.map((_, k) => `P${k + 1}_C`), 'max_error_K']);
+    hist.t.forEach((t, i) => rows.push([t, ...S.probes.map((_, k) => hist.probes[k][i]), hist.err[i]]));
+  }
+  return rows;
+}
+const csvText = () => { const r = csvRows(); return r && r.map(row => row.map(v => typeof v === 'number' ? (Number.isFinite(v) ? v : '') : v ?? '').join(',')).join('\n'); };
+function removeProbe(k) { S.probes.splice(k, 1); hist.probes.splice(k, 1); fhist.probes.splice(k, 1); if (fhist.pq) fhist.pq.splice(k, 1); renderProbes(); saveHash(); }
+{ // the material library: every number with its source
+  const refs = Object.keys(SRC), n = k => refs.indexOf(k) + 1;
+  $('matTable').innerHTML = `<table><tr><th>material</th><th>k W/mK</th><th>ρ kg/m³</th><th>c J/kgK</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th><th>yield MPa</th><th>src</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k];
+    return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : +(m.E / 1e9).toPrecision(4)}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : +(m.at * 1e6).toPrecision(3)}</td><td>${m.fy ? m.fy / 1e6 : m.fluid ? '–' : 'brittle'}</td><td>[${n(m.th)}]${m.me ? `[${n(m.me)}]` : ''}</td></tr>`; }).join('')}</table>
+    <p class="small" style="margin-top:6px">Box fluids for air flow (300 K):</p><table><tr><th>fluid</th><th>ν m²/s</th><th>ρ kg/m³</th><th>k W/mK</th><th>c_p J/kgK</th><th>α m²/s</th><th>β 1/K</th><th>src</th></tr>${Object.values(FLUIDS).map(f => `<tr><td>${f.name}</td><td>${f.nu.toExponential(3)}</td><td>${f.rho}</td><td>${f.k}</td><td>${f.cp}</td><td>${f.alpha.toExponential(3)}</td><td>${f.beta ? f.beta.toExponential(2) : '1/T'}</td><td>[${n(f.src)}]</td></tr>`).join('')}</table>
+    <ol class="small muted" style="padding-left:18px;margin-top:6px">${refs.map(k => `<li>${SRC[k]}</li>`).join('')}</ol>`;
+  $('fluid').innerHTML = Object.entries(FLUIDS).map(([k, f]) => `<option value="${k}">${f.name} (ν = ${fmtNu(f.nu)} m²/s)</option>`).join('');
+}
+$('newMat').innerHTML = matOptions('steel');
 $('newMat').value = 'steel';
 $('newMat').onchange = () => { S.touched.material = true; renderGuide(); };
 
@@ -2373,6 +2639,13 @@ cv.addEventListener('pointerdown', e => {
     S.probes.push({ x, y }); hist.probes.push(hist.t.map(() => NaN)); fhist.probes.push(fhist.t.map(() => NaN)); if (hist.t.length) hist.probes[S.probes.length - 1][hist.t.length - 1] = probeValue({ x, y });
     renderProbes(); saveHash(); return;
   }
+  if (S.tool === 'line') {
+    const k = lineAt(px, py);
+    if (k >= 0) { removeLine(k); return; }
+    if (S.lines.length >= 3) { flash('Up to 3 lines.'); return; }
+    try { cv.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    const a = clampPt(p); S.draft = { kind: 'line', pts: [a, a], start: a }; return;
+  }
   if (S.tool === 'poly') {
     if (!S.draft) S.draft = { kind: 'poly', pts: [p] };
     else { const [fx, fy] = toPx(...S.draft.pts[0]); if (S.draft.pts.length >= 3 && Math.hypot(px - fx, py - fy) < 10) finishPoly(); else S.draft.pts.push(p); }
@@ -2411,6 +2684,7 @@ cv.addEventListener('pointermove', e => {
   }
   if (!S.draft) return;
   if (S.draft.kind === 'poly') { S.draft.preview = [...S.draft.pts, p]; return; }
+  if (S.draft.kind === 'line') { S.draft.pts = [S.draft.start, clampPt(p)]; return; }
   if (S.draft.kind === 'rect') {
     const [x0, y0] = S.draft.start, [x1, y1] = p, [a, b, c2, d2] = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
     S.draft.pts = [[a, b], [c2, b], [c2, d2], [a, d2]];
@@ -2423,7 +2697,9 @@ cv.addEventListener('pointerleave', () => { $('hover').style.display = 'none'; i
 cv.addEventListener('pointerup', e => {
   if (e.button !== 0) return;
   if (drag) { const d = drag; drag = null; if (d.moved) { apply(false); flash('Moved. Ctrl+Z undoes it.'); } return; }
-  if (!S.draft || S.draft.kind === 'poly') return; const pts = S.draft.pts; S.draft = null; if (pts.length >= 3) addShape(pts);
+  if (!S.draft || S.draft.kind === 'poly') return; const pts = S.draft.pts, kind = S.draft.kind; S.draft = null;
+  if (kind === 'line') { addLine(pts[0], pts[1]); return; }
+  if (pts.length >= 3) addShape(pts);
 });
 cv.addEventListener('dblclick', () => finishPoly());
 // move the dragged shape by the pointer offset (snapped), kept inside the domain
@@ -2464,7 +2740,7 @@ window.addEventListener('keydown', e => {
   }
   else if (e.key === ' ') { e.preventDefault(); toggleRun(); }
   else if (e.key.toLowerCase() === 'v') set3D(!is3D);
-  else { const t ={ s: 'select', r: 'rect', c: 'circle', p: 'poly', t: 'probe' }[e.key.toLowerCase()]; if (t) setTool(t); }
+  else { const t ={ s: 'select', r: 'rect', c: 'circle', p: 'poly', t: 'probe', l: 'line' }[e.key.toLowerCase()]; if (t) setTool(t); }
 });
 
 // ---------------------------------------------------------------- right-click menu
@@ -2634,7 +2910,7 @@ $('tol').onchange = () => { S.tol = +$('tol').value; W.ws_sim_set_tol(sim, S.tol
 function syncFlowControls() {
   $('fluid').value = S.flow.fluid; $('flowView').value = S.flow.view; $('tracers').checked = S.flow.tracers; $('flowHeat').checked = !!S.flow.heat;
   $('flowBuoy').checked = buoyOn(); $('flowBuoy').disabled = !S.flow.heat;
-  const cyl = flowCase && flowCase.kind === 'cylinder', U = forcedSpeed(), L = cyl ? flowCase.D : Math.min(S.W, S.H), nu = fluidNow().nu;
+  const cyl = flowCase && (flowCase.kind === 'cylinder' || flowCase.kind === 'turek1'), U = forcedSpeed(), L = cyl ? flowCase.D : Math.min(S.W, S.H), nu = fluidNow().nu;
   const re = U > 1e-9 ? `Re = U·${cyl ? 'D' : 'L'}/ν ≈ <b>${(U * L / nu).toPrecision(3)}</b> <span class="muted">(U = ${fmtSpeed(U)}, ${cyl ? 'D = cylinder diameter' : 'L'} = ${fmtLen(L)})</span>` : '';
   const ra = buoyOn() ? `Ra = gβΔT·H³/(να) ≈ <b>${rayleigh().toPrecision(3)}</b> <span class="muted">(ΔT = spread of the set temperatures, H = ${fmtLen(S.H)})</span>` : '';
   $('reTxt').innerHTML = [re, ra].filter(Boolean).join('<br>') || '<span class="muted">nothing drives the flow yet</span>';
@@ -2652,19 +2928,14 @@ $('flowView').onchange = () => { if ($('flowView').value === 'temp' && !S.flow.h
 $('flowHeat').onchange = () => setFlowHeat($('flowHeat').checked);
 $('tracers').onchange = () => { S.flow.tracers = $('tracers').checked; };
 $('csvBtn').onclick = () => {
-  if (S.physics === 'flow') {
-    const rows = [['t_s', ...S.probes.map((_, k) => `P${k + 1}_speed_m_s`), 'wake_v_m_s'].join(',')];
-    fhist.t.forEach((t, i) => rows.push([t, ...S.probes.map((_, k) => fhist.probes[k][i]), fhist.wake[i]].join(',')));
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' })); a.download = 'worldsim-flow-probes.csv'; a.click();
-    return;
-  }
-  const rows = [['t_s', ...S.probes.map((_, k) => `P${k + 1}_C`), 'max_error_K'].join(',')];
-  hist.t.forEach((t, i) => rows.push([t, ...S.probes.map((_, k) => hist.probes[k][i]), hist.err[i]].join(',')));
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' })); a.download = 'worldsim-probes.csv'; a.click();
+  const txt = csvText(); if (!txt) { flash('Nothing to export yet: place a probe or a line and run.'); return; }
+  const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : 'worldsim-probes';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/csv' })); a.download = name + '.csv'; a.click();
 };
 // deformation controls
 const solidChanged = () => { solveSolid(); renderAll(); saveHash(); };
 $('solidView').onchange = () => { S.solid.view = $('solidView').value; solidRange(); saveHash(); };
+$('plotSel').onchange = () => { S.plot = $('plotSel').value; renderProbes(); };
 $('defScale').oninput = () => { S.solid.scale = +$('defScale').value; $('defScaleTxt').textContent = dmax ? fmtE(defFactor()) : ''; };
 $('plane').onchange = () => { S.solid.plane = $('plane').value; solidChanged(); };
 $('gravity').onchange = () => { S.solid.gravity = $('gravity').checked; solidChanged(); };
@@ -2766,6 +3037,9 @@ const EXAMPLES = [
   { id: 'turek', phys: 'flow', badge: 'ref', title: 'Cylinder in a channel', desc: 'The Schäfer–Turek benchmark (2D-2): a cylinder slightly below the middle of a channel, developed inflow at Re = 100. Its vortex shedding frequency vs the benchmark range, St = 0.295–0.305.',
     make: () => { const D = 0.1, cx = 0.2, cy = 0.2, pts = Array.from({ length: 64 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 64), cy + D / 2 * Math.sin(2 * Math.PI * k / 64)]);
       return { W: 2.2, H: 0.41, N: 220, shapes: [{ pts, mat: 'aluminium', T0: 20, edges: pts.map(() => E(0)) }], probes: [{ x: 0.4, y: 0.2 }], flow: { view: 'vort', sides: [{ t: 1, a: 100 * FLUIDS.air.nu / D, T: 20, prof: true }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }; } },
+  { id: 'turek1', phys: 'flow', badge: 'ref', title: 'Drag on a cylinder (steady)', desc: 'The Schäfer–Turek benchmark 2D-1: the same channel and cylinder at Re = 20, where the flow settles. Its drag and lift coefficients vs the benchmark, c_D = 5.57–5.59.',
+    make: () => { const D = 0.1, cx = 0.2, cy = 0.2, pts = Array.from({ length: 64 }, (_, k) => [cx + D / 2 * Math.cos(2 * Math.PI * k / 64), cy + D / 2 * Math.sin(2 * Math.PI * k / 64)]);
+      return { W: 2.2, H: 0.41, N: 220, shapes: [{ pts, mat: 'aluminium', T0: 20, edges: pts.map(() => E(0)) }], probes: [{ x: 0.15, y: 0.2 }, { x: 0.25, y: 0.2 }], flow: { view: 'p', sides: [{ t: 1, a: 20 * FLUIDS.air.nu / D, T: 20, prof: true }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }; } },
   { id: 'heatchannel', phys: 'flow', badge: 'exact', title: 'Heated channel', desc: 'Cool air enters between two hot walls and warms up. Once developed, the heat transfer matches the exact Nusselt number 7.54.',
     make: () => { const H = 0.02, U = 50 * FLUIDS.air.nu / H;
       return { W: 0.3, H, N: 240, shapes: [], probes: [{ x: 0.2, y: 0.01 }, { x: 0.05, y: 0.01 }], flow: { view: 'temp', heat: true, sides: [{ t: 1, a: U, T: 20 }, { t: 2, a: 0 }, { t: 0, a: 0, T: 60 }, { t: 0, a: 0, T: 60 }] } }; } },
@@ -2809,14 +3083,14 @@ function preset(id) {
   if (!ex) return;
   const p = ex.make();
   p.shapes.forEach(s => { s.q = s.q || 0; });
-  Object.assign(S, { W: p.W, H: p.H, N: p.N || 80, shapes: p.shapes, probes: p.probes, sel: null, draft: null, running: false, preset: id, brush: null, physics: ex.phys });
+  Object.assign(S, { W: p.W, H: p.H, N: p.N || 80, shapes: p.shapes, probes: p.probes, lines: p.lines || [], plot: p.plot || 'time', sel: null, draft: null, running: false, preset: id, brush: null, physics: ex.phys });
   S.solid = { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20, ...(p.solid || {}) };
   S.flow = { ...defaultFlow(), ...(p.flow || {}) };
   S.touched = { material: id !== 'blank', edges: id !== 'blank', fluid: id !== 'blank' };
   S.fit = !!p.fit; $('fitRange').checked = S.fit;
   S.kT = !!p.kT; $('ktChk').checked = S.kT;
   flowFF = false;
-  $('res').value = String(S.N); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls();
+  syncRes(); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls();
   cv.classList.remove('brush');
   apply(false);
   if (p.steady) { W.ws_sim_steady(sim); field = readField(sim, cur); steadied = true; updateRange(); solveSolid(); renderAll(); }
@@ -2844,9 +3118,15 @@ $('exClose').onclick = () => $('exDlg').close();
 
 // ---------------------------------------------------------------- share link
 // the whole setup as plain data (share links and undo)
+// the grid menu: add the current size when an example or a link uses one that isn't listed (e.g. 220 or 110)
+function syncRes() {
+  const r = $('res');
+  if (![...r.options].some(o => o.value === String(S.N))) { const o = new Option(String(S.N), String(S.N)), after = [...r.options].find(x => +x.value > S.N); r.add(o, after || null); }
+  r.value = String(S.N);
+}
 function stateObj() {
   return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]) }));
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
 }
 function saveHash() {
   const st = stateObj();
@@ -2861,12 +3141,12 @@ function loadState(st) {
   {
     S.kT = !!st.kT; $('ktChk').checked = S.kT;
     if (st.ov) { S.iso = !!st.ov[0]; S.hflux = !!st.ov[1]; $('isoChk').checked = S.iso; $('fluxChk').checked = S.hflux; }
-    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })) });
+    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
     S.touched = { material: true, edges: true, fluid: true };
     S.physics = ['solid', 'flow'].includes(st.ph) ? st.ph : 'heat'; setTabs();
-    $('res').value = String(S.N); layout(); syncSolidControls(); syncFlowControls(); apply(false); setSpeed(st.sp || 10);
+    syncRes(); layout(); syncSolidControls(); syncFlowControls(); apply(false); setSpeed(st.sp || 10);
   }
 }
 // ---------------------------------------------------------------- saved projects
@@ -2940,7 +3220,10 @@ if (+q.get('t') > 0 && cur && cur.nb && S.physics === 'heat') {
   updateRange(); renderVal(); renderGuide();
 }
 if (['solid', 'flow'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
+if (q.get('line')) { const v = q.get('line').split(',').map(Number); if (v.length === 4 && v.every(Number.isFinite)) S.lines = [{ a: [v[0], v[1]], b: [v[2], v[3]] }]; }
+if (q.get('plot')) S.plot = q.get('plot');
 if (+q.get('t') > 0 && S.physics === 'flow') flowAdvanceTo(+q.get('t'));
+renderProbes();
 if (q.get('examples')) openExamples();
 if (q.get('study')) await runStudy();
 if (q.get('estimate')) await runEstimate();
@@ -2954,6 +3237,7 @@ renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
   S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, runEstimate, gci, cancelJob, jobBusy, jobStat: () => ({ ...jobStat }), saveProject, openProject, deleteProject, listProjects, projectFile, readProjectFile, setPhysics, armBrush, openExamples, paintEdge, paintSide, setFlowSide, flowAdvanceTo,
+  lineData, csvText, csvRows, bodyForces, plotChoices, plotNow, addLine, removeLine, MAT, FLUIDS, SRC, flowCheck: () => flowCheck(),
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
   overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast, advanceFlow,
   flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },

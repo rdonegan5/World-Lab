@@ -61,7 +61,9 @@
       W.ws_flow_force(h, ...J.force);
       if (J.tg) W.ws_flow_taylor_green(h, J.tg);
       M.release();
-      const out = { steady: false, note: '', wake: { t: [], v: [] } };
+      const out = { steady: false, note: '', wake: { t: [], v: [] }, force: { x: [], y: [] } };
+      // force of the fluid on all obstacles, per metre of depth and per unit density (×ρ for N/m)
+      const fp = W.ws_alloc(2), force = () => { W.ws_flow_body_force(h, 0, fp); const f = new Float64Array(W.memory.buffer, fp, 2); return [f[0], f[1]]; };
       if (R.kind === 'time') {
         const [px, py] = R.probe, i = Math.min(nx - 1, Math.max(0, Math.floor(px / dx))), j = Math.min(ny, Math.max(0, Math.round(py / dy)));
         const nv = nx * (ny + 1), vp = W.ws_alloc(nv), vv = () => new Float64Array(W.memory.buffer, vp, nv);
@@ -69,6 +71,7 @@
           for (let t = R.dtSample, k = 0; t <= R.tEnd + 1e-12; t += R.dtSample, k++) {
             if (W.ws_flow_advance(h, t, 1e8) === 0) { out.note = 'blew up'; break; }
             W.ws_flow_field(h, 6, vp); out.wake.t.push(get(0)); out.wake.v.push(vv()[j * nx + i]);
+            const F = force(); out.force.x.push(F[0]); out.force.y.push(F[1]);
             if (k % 20 === 0) progress(get(0) / R.tEnd);
           }
         } finally { W.ws_free(vp, nv); }
@@ -93,6 +96,7 @@
       out.speed = M.take(n, p => W.ws_flow_field(h, 4, p));
       out.T = H && H.on ? M.take(n, p => W.ws_flow_field(h, 7, p)) : null;
       out.gets = Array.from({ length: 16 }, (_, k) => get(k));
+      out.forceEnd = force(); W.ws_free(fp, 2);
       out.sideHeat = [0, 1, 2, 3].map(s => W.ws_flow_side_heat(h, s));
       out.nusselt = J.nusseltCol && H && H.on ? W.ws_flow_nusselt(h, J.nusseltCol[0], J.nusseltCol[1]) : NaN;
       return out;

@@ -1,0 +1,221 @@
+//! Forces of the fluid on obstacles (`Flow::body_force`): drag and lift.
+//! Exact checks first (the force is the momentum the scheme hands to the obstacle, so these
+//! hold to the solver tolerance), then the Schäfer & Turek (1996) cylinder benchmarks
+//! "Benchmark computations of laminar flow around a cylinder": 2D-1 (Re 20, steady) and
+//! 2D-2 (Re 100, periodic shedding), whose reference ranges are the spread of the best
+//! solutions submitted to the benchmark:
+//!   2D-1: c_D 5.57 … 5.59, c_L 0.0104 … 0.0110;
+//!   2D-2: c_D,max 3.22 … 3.24, c_L,max 0.99 … 1.01, St 0.295 … 0.305,
+//! with c = 2F/(ρ Ū² D), Ū the mean inflow speed (2/3 of the peak).
+//! Obstacles are staircases of cells, so forces converge at first order or a little better;
+//! the checks are grid studies converging towards the benchmark (drag within 0.5% on 20–40 cells
+//! per diameter; the lift is far more sensitive to the outline).
+use worldsim_core::fluid::{Flow, Side, XM, XP, YM, YP};
+
+fn sides(l: Side, r: Side, b: Side, t: Side) -> [Side; 4] {
+    let mut s = [Side::Wall; 4];
+    s[XM] = l;
+    s[XP] = r;
+    s[YM] = b;
+    s[YP] = t;
+    s
+}
+
+/// Plane Poiseuille flow driven by a force G per unit mass along a channel periodic in x,
+/// whose lower wall is a strip of obstacle cells: once steady, the strip carries exactly half
+/// the driving force, the wall shear stress τ = G·h/2 (per unit density) over the length.
+#[test]
+fn wall_shear_on_an_obstacle_strip_is_exact() {
+    let (nx, ny, m) = (6, 24, 4); // 4 solid rows at the bottom, 20 fluid rows
+    let (d, nu, g) = (1.0 / 20.0, 1.0, 8.0);
+    let mut solid = vec![false; nx * ny];
+    solid[..m * nx].iter_mut().for_each(|s| *s = true);
+    let mut f = Flow::new(nx, ny, d, d);
+    f.configure(solid, sides(Side::Periodic, Side::Periodic, Side::Wall, Side::Wall), nu, false);
+    f.force = [g, 0.0];
+    f.run_to_steady(1e-12, 50.0);
+    let h = (ny - m) as f64 * d;
+    let fx = f.body_force(None);
+    let exact = g * h / 2.0 * nx as f64 * d;
+    println!("strip: Fx {:.12} vs exact {exact:.12}, Fy {:.2e}", fx[0], fx[1]);
+    assert!((fx[0] - exact).abs() < 1e-9 * exact, "{fx:?} vs {exact}");
+    assert!(fx[1].abs() < 1e-9 * exact, "{fx:?}");
+}
+
+/// Fluid at rest in a closed box under a uniform force: the pressure is hydrostatic and a
+/// body feels Archimedes' force, −force × its area (the staircase's area), exactly; with the
+/// force along a periodic direction (a mean pressure drop) it is +force × area instead.
+#[test]
+fn a_body_at_rest_feels_archimedes_force() {
+    let (n, d) = (40, 1.0 / 40.0);
+    let mut solid = vec![false; n * n];
+    let mut cells = 0;
+    for j in 0..n {
+        for i in 0..n {
+            let (x, y) = ((i as f64 + 0.5) * d, (j as f64 + 0.5) * d);
+            if (x - 0.45).hypot(y - 0.55) < 0.2 {
+                solid[j * n + i] = true;
+                cells += 1;
+            }
+        }
+    }
+    let a = cells as f64 * d * d;
+    for (gx, gy) in [(0.0, -9.81), (3.0, 0.0), (1.5, -2.0)] {
+        let mut f = Flow::new(n, n, d, d);
+        f.configure(solid.clone(), [Side::Wall; 4], 1e-3, false);
+        f.force = [gx, gy];
+        f.advance_to(0.05, 100_000);
+        let fc = f.body_force(None);
+        println!("closed box, force ({gx}, {gy}): F = ({:.10}, {:.10}), −force·A = ({:.10}, {:.10}), |u| {:.1e}", fc[0], fc[1], -gx * a, -gy * a, f.max_speed());
+        assert!((fc[0] + gx * a).abs() < 1e-8 && (fc[1] + gy * a).abs() < 1e-8, "{fc:?}");
+    }
+}
+
+/// The force along a periodic channel stands for a mean pressure drop. Steady, the momentum
+/// balance closes: the body, the strip under it and the top wall together take up the force
+/// on every velocity face of the fluid (the scheme applies it there) plus the mean pressure's
+/// push on the body's area (G × area, downstream, as Archimedes' force for gravity), to 5e-6.
+#[test]
+fn periodic_channel_with_a_block_balances_its_momentum() {
+    let (nx, ny, d, nu, g) = (40, 20, 1.0 / 20.0, 0.5, 2.0);
+    let mut solid = vec![false; nx * ny];
+    // a block in the middle and a strip at the bottom acting as the lower wall
+    let mut blk = vec![false; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            if j < 2 {
+                solid[j * nx + i] = true;
+            }
+            if (16..24).contains(&i) && (8..13).contains(&j) {
+                solid[j * nx + i] = true;
+                blk[j * nx + i] = true;
+            }
+        }
+    }
+    let mut f = Flow::new(nx, ny, d, d);
+    f.configure(solid.clone(), sides(Side::Periodic, Side::Periodic, Side::Wall, Side::Wall), nu, false);
+    f.force = [g, 0.0];
+    f.run_to_steady(1e-11, 100.0);
+    let strip: Vec<bool> = solid.iter().zip(&blk).map(|(s, b)| *s && !b).collect();
+    let (fb, fs) = (f.body_force(Some(&blk)), f.body_force(Some(&strip)));
+    let all = f.body_force(None);
+    // the top wall's shear, from the mirrored ghost: ν (u − (−u)) / d per face
+    let top: f64 = (0..nx).map(|i| 2.0 * nu * f.u_face(i, ny - 1) / d * d).sum();
+    // u faces between two fluid cells (periodic: face 0 joins cell nx − 1 and cell 0)
+    let faces = (0..ny).map(|j| (0..nx).filter(|&i| !solid[j * nx + i] && !solid[j * nx + (i + nx - 1) % nx]).count()).sum::<usize>();
+    let blk_area = blk.iter().filter(|s| **s).count() as f64 * d * d;
+    let drive = g * (faces as f64 * d * d + blk_area);
+    println!("block {:?}, strip {:?}, top wall {top:.10}, sum {:.10} vs G·(fluid faces + block area) {drive:.10}", fb, fs, fb[0] + fs[0] + top);
+    assert!((all[0] - fb[0] - fs[0]).abs() < 1e-12 && (all[1] - fb[1] - fs[1]).abs() < 1e-12);
+    // 4.7e-6: the MUSCL stencil reads ghost values mirrored from each face's own value inside
+    // the obstacle, so two neighbouring faces see slightly different ghosts and advection
+    // is not exactly conservative within two cells of a body (without advection it is: above)
+    assert!((fb[0] + fs[0] + top - drive).abs() < 2e-5 * drive, "momentum balance");
+    assert!(fb[0] > 0.0);
+}
+
+/// Schäfer–Turek channel: 2.2 × 0.41, cylinder D = 0.1 at (0.2, 0.2), developed inflow of mean
+/// speed `um`, ν = 1e-3, `k` cells per diameter.
+pub fn turek(k: usize, um: f64) -> Flow {
+    let (w, hh, d, cx, cy, nu) = (2.2, 0.41, 0.1, 0.2, 0.2, 1e-3);
+    let (nx, ny) = (22 * k, (4.1 * k as f64).round() as usize);
+    let (dx, dy) = (w / nx as f64, hh / ny as f64);
+    let mut solid = vec![false; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, y) = ((i as f64 + 0.5) * dx, (j as f64 + 0.5) * dy);
+            solid[j * nx + i] = (x - cx).hypot(y - cy) < d / 2.0;
+        }
+    }
+    let mut f = Flow::new(nx, ny, dx, dy);
+    f.auto = true;
+    f.profile[XM] = true;
+    f.configure(solid, sides(Side::Inflow(um), Side::Outflow, Side::Wall, Side::Wall), nu, false);
+    f
+}
+
+/// 2D-1 (Re 20): (c_D, c_L) once steady.
+pub fn turek_steady(k: usize) -> (f64, f64) {
+    let mut f = turek(k, 0.2);
+    let q = 2.0 / (0.2 * 0.2 * 0.1);
+    let (mut last, mut t) = (f64::NAN, 0.0);
+    loop {
+        t += 1.0;
+        assert_eq!(f.advance_to(t, 10_000_000), 1);
+        let c = f.body_force(None);
+        if (c[0] * q - last).abs() < 1e-7 * last.abs() || t >= 60.0 {
+            println!("Schäfer–Turek 2D-1, {k} cells/D: c_D {:.5}, c_L {:.5} (t = {t} s, {} steps)", c[0] * q, c[1] * q, f.steps);
+            return (c[0] * q, c[1] * q);
+        }
+        last = c[0] * q;
+    }
+}
+
+/// Values on N/2, N, 2N: (order, zero-cell limit, GCI band on N), as in grid_estimate.rs.
+fn gci(f3: f64, f2: f64, f1: f64) -> Option<(f64, f64, f64)> {
+    let (e32, e21) = (f3 - f2, f2 - f1);
+    let r = e21 / e32;
+    if !(r > 0.0) {
+        return None;
+    }
+    let p = (1.0 / r).ln() / 2f64.ln();
+    let ext = f1 - e21 / (2f64.powf(p) - 1.0);
+    Some((p, ext, 1.25 * e21.abs() * 2f64.powf(p) / (2f64.powf(p) - 1.0)))
+}
+
+/// 2D-1 on 5, 10 and 20 cells per diameter (~2.5 min): 5.833 / 5.665 / 5.608. The GCI band of
+/// the 10-cell grid (±0.108) covers its error, and 20 cells are within 0.6% of the benchmark.
+/// On 40 cells (`examples/forcebench.rs`, 30 min) c_D = 5.6033 and c_L = 0.0116: the drag levels
+/// off 0.4% above the benchmark's centre (0.24% above the range), a staircase outline's bias at
+/// these sizes, so the 5/10/20 extrapolation (5.579, inside the range) is partly luck.
+#[test]
+fn turek_2d1_drag_converges_to_the_benchmark() {
+    let c: Vec<(f64, f64)> = [5, 10, 20].iter().map(|&k| turek_steady(k)).collect();
+    let (p, ext, band) = gci(c[0].0, c[1].0, c[2].0).expect("monotone");
+    println!("2D-1 c_D: order {p:.2}, limit {ext:.4}, band ±{band:.3} on 10 cells/D");
+    assert!(p > 1.0 && (ext - 5.58).abs() < 0.01 * 5.58, "order {p}, limit {ext}");
+    assert!(band >= (c[1].0 - 5.58).abs(), "band {band} does not cover the error of the 10-cell grid");
+    assert!((c[2].0 - 5.58).abs() < 0.006 * 5.58, "c_D {} on 20 cells", c[2].0);
+    // the lift is tiny here (0.0106, 0.2% of the drag) and set by the cylinder sitting 0.01 below
+    // the middle: on 20 cells per diameter it has the benchmark's sign and size
+    assert!((0.008..0.016).contains(&c[2].1), "c_L {}", c[2].1);
+}
+
+/// 2D-2 (Re 100): peak drag and lift over t = 6 … 10 s (≈ 12 shedding periods after start-up).
+pub fn turek_periodic(k: usize) -> (f64, f64, f64) {
+    let mut f = turek(k, 1.0);
+    let q = 2.0 / (1.0 * 1.0 * 0.1);
+    let (mut cd, mut cl, mut t) = (f64::MIN, f64::MIN, 0.0);
+    let (mut ups, mut prev) = (vec![], 0.0);
+    while t < 10.0 - 1e-9 {
+        t += 0.002;
+        assert_eq!(f.advance_to(t, 10_000_000), 1);
+        let c = f.body_force(None);
+        let (d, l) = (c[0] * q, c[1] * q);
+        if t > 6.0 {
+            cd = cd.max(d);
+            cl = cl.max(l);
+            if prev < 0.0 && l >= 0.0 {
+                ups.push(t - 0.002 * l / (l - prev));
+            }
+        }
+        prev = l;
+    }
+    let st = (ups.len() - 1) as f64 / (ups[ups.len() - 1] - ups[0]) * 0.1;
+    println!("Schäfer–Turek 2D-2, {k} cells/D: c_D,max {cd:.4}, c_L,max {cl:.4}, St (lift) {st:.4}");
+    (cd, cl, st)
+}
+
+/// 2D-2 grid study on 10 and 20 cells per diameter (~25 min):
+/// `cargo test --release --test forces -- --ignored --nocapture`.
+/// Result 2026-12-24 (with 5 cells: 3.856 / 0.649 / 0.2741): c_D,max 3.404 / 3.204 (0.5% below
+/// 3.22 … 3.24 on 20 cells), c_L,max 0.744 / 0.879 (still 12% low and rising), St 0.2992 / 0.3036.
+/// The drag converges onto the benchmark; the lift needs a smoother outline than a staircase.
+#[test]
+#[ignore]
+fn turek_2d2_peak_drag_and_lift() {
+    let (a, b) = (turek_periodic(10), turek_periodic(20));
+    assert!((b.0 - 3.23).abs() < 0.01 * 3.23 + 0.01, "c_D,max {}", b.0);
+    assert!(b.1 > a.1 && b.1 > 0.85 && b.1 < 1.01, "c_L,max {} → {}", a.1, b.1);
+    assert!((0.295..=0.305).contains(&b.2), "St {}", b.2);
+}

@@ -457,6 +457,20 @@ pub unsafe extern "C" fn ws_flow_get(h: *mut Flow, what: u32) -> f64 {
     }
 }
 
+/// Force of the fluid on obstacles per metre of depth and per unit density (m³/s², × ρ for
+/// N/m) into `out[0..2]` (x, y). `mask`: nx·ny values, > 0.5 = this cell counts (one body);
+/// a null pointer counts every obstacle. Drag and lift: c = 2F/(U² D).
+///
+/// # Safety
+/// `h` a live handle, `out` 2 values, `mask` null or nx·ny values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_flow_body_force(h: *mut Flow, mask: *const f64, out: *mut f64) {
+    let f = &*h;
+    let m: Option<Vec<bool>> = (!mask.is_null()).then(|| sl(mask, f.nx * f.ny).iter().map(|&x| x > 0.5).collect());
+    let r = f.body_force(m.as_deref());
+    std::slice::from_raw_parts_mut(out, 2).copy_from_slice(&r);
+}
+
 /// Fields into `out`: 0 u, 1 v (cell centres), 2 kinematic pressure, 3 vorticity,
 /// 4 speed (nx·ny values, NaN in obstacles); 5 u faces ((nx+1)·ny); 6 v faces (nx·(ny+1));
 /// 7 temperature (nx·ny, obstacles hold their surface temperature; NaN when heat is off).

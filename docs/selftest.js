@@ -194,13 +194,15 @@
       WS.flowAdvanceTo(70 * D / U, 1400); fs = WS.flowState();
       check('Schäfer–Turek cylinder: the wake sheds; on 5 cells across St matches the native solver on that grid (0.274 ± 0.01, below the range as expected)', fs.check && Number.isFinite(fs.check.St) && Math.abs(fs.check.St - 0.274) < 0.01 && fs.check.main > 0 && /benchmark range/.test(fs.check.label + fs.check.extra), fs.check && `${fs.check.St} ${fs.check.label}`);
       check('Schäfer–Turek cylinder: the grid error estimate is offered', !!$('estBtn'));
+      // 110 × 20 cells here: the WASM solver run directly on that grid, 1400 samples over 70 D/U, gives 4.1308 / 0.2688
+      check('Schäfer–Turek 2D-2: peak drag and lift on the page equal the solver run directly on its grid (c_D,max 4.131 ± 0.5%, c_L,max 0.269 ± 2%)', fs.check && Math.abs(fs.check.cdMax / 4.1308 - 1) < 5e-3 && Math.abs(fs.check.clMax / 0.2688 - 1) < 0.02 && /c_D,max/.test(fs.check.extra), fs.check && `${fs.check.cdMax} ${fs.check.clMax}`);
       WS.preset('blank'); await tick();
     }
     // 16d. reading the result (plain-language interpretation)
     WS.preset('plate'); WS.advanceTo(5);
     check('reading the result (heat): extremes and the spread depth √(αt)', /Hottest/.test($('readBody').textContent) && /√\(αt\)/.test($('readBody').textContent), $('readBody').textContent.slice(0, 200));
     WS.preset('cantilever');
-    check('reading the result (deformation): factor of safety vs the yield strength', /factor of safety ≈ [\d.]+/.test($('readBody').textContent) && /180 MPa/.test($('readBody').textContent), $('readBody').textContent.slice(0, 300));
+    check('reading the result (deformation): factor of safety vs the yield strength', /factor of safety ≈ [\d.]+/.test($('readBody').textContent) && /210 MPa/.test($('readBody').textContent), $('readBody').textContent.slice(0, 300));
     WS.preset('cavity');
     check('reading the result (air flow): Reynolds number and its regime', /Reynolds number ≈ 100/.test($('readBody').textContent), $('readBody').textContent.slice(0, 300));
     // 16c. saved projects and project files
@@ -365,7 +367,7 @@
     check('Steady state runs a buoyancy-only flow (heated box)', S.running === true, S.running);
     S.running = false;
     // without buoyancy: velocity to steady, then the temperature solved directly (real heat capacities don't slow it)
-    const ffRun = () => { let k = 0; while (S.running && k++ < 400) WS.advanceFlow(0.1); return k; };
+    const ffRun = () => { let k = 0; while (S.running && k++ < 1500) WS.advanceFlow(0.1); return k; }; // frames get a wall-clock step budget: allow for a busy machine
     WS.preset('glazing'); S.flow.fast = false; WS.apply(false); $('steadyBtn').click();
     check('Steady state without buoyancy needs no fast warm-up', S.running === true && WS.ffFast() === false, WS.ffFast());
     let nf = ffRun(); fs = WS.flowState();
@@ -432,6 +434,77 @@
       $('swayBtn').click(); check('sway button turns it back on', WS.view3D().sway && $('swayBtn').classList.contains('on'));
       S.flow.tracers = false; WS.stepP3(0.05); check('no particles when tracers are off', WS.view3D().particles === 0); S.flow.tracers = true;
       WS.set3D(false);
+    }
+    // 24. material library: every number traceable, and each shape's material reaching every solver
+    {
+      const bad = Object.entries(WS.MAT).filter(([, m]) => !(Math.abs(m.k / (m.rho * m.c) * 1e6 / m.atab - 1) < 0.015));
+      check('material library: k/(ρc) matches the diffusivity listed in the same table (1.5%) for every material', !bad.length && Object.keys(WS.MAT).length >= 15, bad.map(([k, m]) => `${k} ${(m.k / (m.rho * m.c) * 1e6).toPrecision(4)} vs ${m.atab}`).join('; '));
+      check('material library: every material names its sources (thermal, and mechanical for solids)', Object.values(WS.MAT).every(m => WS.SRC[m.th] && (m.fluid || (WS.SRC[m.me] && m.E > 0 && m.nu > 0 && m.nu < 0.5 && m.at > 0 && (m.fy > 0 || m.brittle)))));
+      const badF = Object.entries(WS.FLUIDS).filter(([, f]) => !(Math.abs(f.mu / f.rho / f.nu - 1) < 0.01 && WS.SRC[f.src]));
+      check('box fluids: ν = μ/ρ as the table lists them (1%), with sources', !badF.length && Object.keys(WS.FLUIDS).length >= 4, badF.map(([k]) => k).join(', '));
+      WS.setPhysics('heat'); WS.preset('plate'); WS.setTool('select'); click(0.05, 0.05); await tick();
+      check('inspector: the material picker is grouped and shows the numbers with their source', $('s_mat') && $('s_mat').querySelectorAll('optgroup').length >= 3 && /Incropera/.test($('s_matCard').textContent) && /Callister/.test($('s_matCard').textContent), $('s_matCard') && $('s_matCard').textContent.slice(0, 120));
+      check('help: the library table lists every material with numbered sources', $('matTable').querySelectorAll('tr').length >= Object.keys(WS.MAT).length + 1 + Object.keys(WS.FLUIDS).length && $('matTable').querySelectorAll('li').length === Object.keys(WS.SRC).length);
+      // heat: the copper plate's exact check still holds with another material (α = k/ρc reaches the solver and the exact answer)
+      WS.preset('plate'); S.shapes[0].mat = 'brass'; WS.apply(false); WS.advanceTo(20); const hb = WS.state().err;
+      check('material reaches heat: the plate in brass still matches the exact series (< 0.5% of ΔT)', hb && hb.valid && hb.max / hb.dT < 5e-3, hb && hb.max / hb.dT);
+      // deformation: uniform tension, the end displacement is σL/E with each material's E
+      const endUx = () => { const d = WS.state().solid.disp; let m = 0; for (let i = 0; i < d.length; i += 2) if (Number.isFinite(d[i])) m = Math.max(m, d[i]); return m; };
+      WS.preset('tension'); const ux1 = endUx(), E1 = WS.MAT[S.shapes[0].mat].E;
+      S.shapes[0].mat = 'ti64'; WS.apply(false); const ux2 = endUx(), E2 = WS.MAT.ti64.E;
+      check('material reaches deformation: uniform tension stretches σL/E for steel and for Ti-6Al-4V (exact)', Math.abs(ux1 / (50e6 * 0.2 / E1) - 1) < 1e-6 && Math.abs(ux2 / (50e6 * 0.2 / E2) - 1) < 1e-6, `${ux1} ${ux2}`);
+      // flow: the box fluid sets the viscosity (Reynolds number of the developed channel)
+      WS.preset('channel'); const re1 = WS.flowState().case.Re; S.flow.fluid = 'glycol'; WS.apply(true); const re2 = WS.flowState().case.Re;
+      check('box fluid reaches the flow: ethylene glycol scales Re by ν_air/ν_glycol', Math.abs(re2 / re1 - WS.FLUIDS.air.nu / WS.FLUIDS.glycol.nu) < 1e-9, `${re1} ${re2}`);
+      S.flow.fluid = 'air'; WS.apply(true);
+    }
+    // 25. line probes, plots and CSV: exact where the answer is linear or uniform
+    {
+      WS.setPhysics('heat'); WS.preset('blank'); const ins = () => ({ t: 0, a: 0, b: 0, c: 0, m: { t: 0, a: 0, b: 0 } }), fix = T => ({ t: 1, a: T, b: 0, c: 0, m: { t: 0, a: 0, b: 0 } });
+      S.shapes = [{ pts: [[0, 0], [0.1, 0], [0.1, 0.1], [0, 0.1]], mat: 'copper', T0: 20, q: 0, edges: [ins(), fix(0), ins(), fix(100)] }]; S.N = 40; WS.apply(false);
+      $('steadyBtn').click(); WS.setTool('line'); drag(0.0, 0.05, 0.1, 0.05); await tick();
+      const d = WS.lineData(0), dx = 0.1 / 40;
+      let e = 0, nIn = 0; d && d.s.forEach((x, i) => { if (x > dx && x < 0.1 - dx) { e = Math.max(e, Math.abs(d.f.T_C[i] - 100 * (1 - x / 0.1))); nIn++; } });
+      check('line tool: drawn, and the plot menu switches to it', S.lines.length === 1 && WS.plotNow() === 'line:0' && $('plotSel').value === 'line:0', JSON.stringify(S.lines));
+      check('line probe (heat): the steady wall between 100 and 0 °C is linear along the line, exactly', d && nIn > 80 && e < 1e-6, e);
+      const csv = WS.csvText().split('\n');
+      check('line CSV: distance, point and temperature for 101 samples', csv[0] === 's_m,x_m,y_m,T_C' && csv.length === 102, csv[0]);
+      WS.saveHash(); const linkL = location.hash; WS.preset('plate'); history.replaceState(null, '', linkL); WS.loadHash(); await tick();
+      check('share link keeps the lines', S.lines.length === 1 && Math.abs(S.lines[0].b[0] - 0.1) < 1e-9);
+      WS.setTool('line'); click(0.05, 0.05); await tick();
+      check('clicking a line with the line tool removes it', S.lines.length === 0);
+      // deformation: uniform tension is the patch test, σx = the applied pull all along the line
+      WS.preset('tension'); WS.addLine([0.01, 0.02], [0.19, 0.02]); const ds = WS.lineData(0);
+      const sx = ds ? Math.max(...ds.f.sigma_x_Pa.map(v => Math.abs(v / 50e6 - 1))) : NaN;
+      check('line probe (deformation): σx = 50 MPa all along the bar, exactly (patch test)', sx < 1e-6, sx);
+      const cs2 = WS.csvText().split('\n')[0];
+      check('line CSV (deformation): every stress component and the displacement', /sigma_x_Pa,sigma_y_Pa,tau_xy_Pa,von_Mises_Pa,displacement_m/.test(cs2), cs2);
+      S.plot = 'time'; const pv = WS.csvRows();
+      check('probe values (deformation) as CSV', pv && pv.length === S.probes.length + 1 && /von_Mises_Pa/.test(pv[0].join(',')), pv && pv[0]);
+      // air flow: the developed channel profile along a line across it, and the probes' time history
+      WS.preset('channel'); WS.flowAdvanceTo(80, 20);
+      const xl = 0.9 * S.W; WS.addLine([xl, 0], [xl, S.H]); const dfl = WS.lineData(0), U = S.flow.sides[0].a;
+      let ef = 0; dfl.s.forEach((y, i) => { const v = dfl.f.u_m_s[i], ex = 6 * U * (y / S.H) * (1 - y / S.H); if (Number.isFinite(v) && y > 0.05 * S.H && y < 0.95 * S.H) ef = Math.max(ef, Math.abs(v - ex) / (1.5 * U)); });
+      check('line probe (air flow): u across the channel follows the Poiseuille parabola (1.5% of the peak)', ef < 0.015, ef);
+      S.plot = 'time'; const tr = WS.csvRows();
+      check('probe time history (air flow): speed, u, v and pressure per probe in the CSV', tr && /P1_speed_m_s,P1_u_m_s,P1_v_m_s,P1_p_Pa/.test(tr[0].join(',')) && tr.length > 10 && tr.slice(-3).every(r => Number.isFinite(r[4])), tr && tr[0].join(','));
+    }
+    // 26. drag and lift: the Schäfer–Turek cylinder at Re 20 (2D-1, steady) on 5 cells per diameter matches the native solver
+    {
+      WS.setPhysics('flow'); WS.preset('turek1'); let fs = WS.flowState();
+      check('steady cylinder (2D-1): detected at Re = 20', fs.case && fs.case.kind === 'turek1' && Math.abs(fs.case.Re - 20) < 0.5, fs.case && fs.case.name);
+      S.N = 110; WS.apply(false); const D = 0.1, U = S.flow.sides[0].a;
+      WS.flowAdvanceTo(40 * D / U, 400); fs = WS.flowState();
+      // the page's 5-cell grid is 110 × 20 (natively 110 × 21: 5.833): the WASM solver run directly on 110 × 20 gives 6.1781
+      check('2D-1: steady c_D on the 110 × 20 grid equals the solver run directly on it (6.1781 ± 0.1%)', fs.check && Math.abs(fs.check.cd / 6.1781 - 1) < 1e-3 && /benchmark range/.test(fs.check.label), fs.check && `${fs.check.cd} ${fs.check.cl} ${fs.check.label}`);
+      const bf = WS.bodyForces()[0];
+      check('2D-1: drag along the flow, coefficient = 2F/(ρU²D)', bf && bf.drag > 0 && Math.abs(bf.cd - 2 * bf.drag / (WS.FLUIDS.air.rho * U * U * D)) < 1e-9 * bf.cd && Math.abs(bf.D - D) < 1e-3 * D, bf && JSON.stringify(bf));
+      check('forces plot offered, CSV with drag, lift and coefficients', WS.plotChoices().some(([v]) => v === 'force') && (() => { S.plot = 'force'; const r = WS.csvRows(); return r && r[0].join(',') === 't_s,body1_drag_N_m,body1_lift_N_m,body1_cD,body1_cL' && r.length > 10; })());
+      check('reading the result names the drag and lift', /drag/.test($('readBody').textContent) && /c_D/.test($('readBody').textContent));
+      check('2D-1: the grid error estimate is offered', !!$('estBtn'));
+      WS.setFlowSide(0, { ...S.flow.sides[0], a: 1.3 * U }); fs = WS.flowState();
+      check('Schäfer–Turek geometry off-benchmark: the hint goes to the nearer Re (20)', fs.case && fs.case.kind === 'hint' && /Re = 20/.test(fs.case.fixLabel), fs.case && fs.case.fixLabel);
+      S.plot = 'time'; WS.preset('blank'); await tick();
     }
     void dE; void qin;
   } catch (e) {

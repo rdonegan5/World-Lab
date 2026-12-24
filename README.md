@@ -52,11 +52,11 @@ simulation can show its error against a known analytic or reference solution.
 No framework: `docs/index.html`, `docs/app.js` and `docs/worldsim_core.wasm`, plus
 `docs/jobs.js` and `docs/worker.js` for long solves in the background.
 Draw rectangles, circles and polygons (or import an SVG), give each shape a
-material (copper, aluminium, steels, glass, concrete, wood, water, air) and each
+material from the library (below) and each
 edge a boundary condition (fixed T, heat flux, convection, radiation εσ(T⁴ − T_sur⁴)
 with optional convection, insulated), then run. "k varies with T" uses handbook
 slopes of k(T) per material (stainless conducts better hot, carbon steel worse).
-Live colour field, probes with a plot and CSV export, step-size/CG/energy-balance
+Live colour field, point and line probes with plots and CSV export (below), step-size/CG/energy-balance
 status, steady-state jump. When the setup matches a textbook case (2D plate,
 1D slab, plane wall with convection, semi-infinite solid) the Validation panel
 shows the error against the exact solution live, and a convergence study
@@ -135,12 +135,65 @@ ticks during the run: about 100 per second). The jobs themselves (`docs/jobs.js`
 flow, the GCI and the shedding frequency) are plain data in and out, so the same code also runs
 on the page when workers are not available (`&worker=0` forces that) and in the Node tests.
 
+**Material library.** Each shape has its own material, picked in the Inspector (grouped:
+metals, non-metals, still fluids) or from the right-click menu, with its numbers and sources shown
+under the picker; the help's "Material library" table lists them all with numbered references.
+The same entry feeds every physics: k, ρ, c (and the k(T) slope) the heat solve and conducting
+bodies in air flow, E, ν and the expansion coefficient the deformation (ρ its gravity), the yield
+strength the factor of safety. Materials: copper, aluminium, aluminium 2024-T6, brass 70/30, carbon
+steel, stainless 304, Ti-6Al-4V, silicon, alumina, plate glass, borosilicate glass, concrete, oak,
+still water and air. Box fluids for air flow: air, water, ethylene glycol, engine oil. Sources:
+thermal data near 300 K from Incropera et al., *Fundamentals of Heat and Mass Transfer* (6th ed.),
+Tables A.1–A.6; mechanical from Callister & Rethwisch, *Materials Science and Engineering*,
+Appendix B (oak: USDA Wood Handbook; silicon: Hopcroft et al. 2010, Okada & Tokumaru 1984). The
+self-test checks every entry against its own table (k/ρc against the diffusivity the table lists,
+within 1.5%; ν = μ/ρ for the fluids, 1%) and that a material reaches each solver: the copper-plate
+check stays exact in brass, uniform tension stretches exactly σL/E for steel and Ti-6Al-4V, and the
+box fluid sets the channel's Reynolds number. Typical values: real grades and tempers vary.
+
+**Probes and plots.** Point probes (up to 6) record a time history: temperature in heat; speed,
+u, v, pressure and (with heat) temperature in air flow; the plot shows the quantity on screen. The
+**Line** tool (L) draws up to 3 lines; "along line L1" plots the quantity on screen against the
+distance along it (101 samples, bilinear between cell centres, inside the material or the fluid
+only). In air flow with obstacles, "drag and lift over time" plots c_D and c_L of each body.
+"Download the plotted data (CSV)" exports what the plot shows, with every quantity: a line gives
+s, x, y and all fields (deformation: σx, σy, τxy, von Mises, displacement); probes give their time
+histories (deformation: their values); forces give drag, lift (N/m) and both coefficients over time.
+Lines are kept in share links and project files. Validated in the self-test: along a steady wall
+between 100 and 0 °C the line reads the exact linear profile (to 1e-6 K), along the tension bar
+σx = 50 MPa exactly (patch test), across the developed channel u follows the Poiseuille parabola
+(1.5% of the peak).
+
+**Drag and lift.** The force of the fluid on each obstacle (`Flow::body_force`, `ws_flow_body_force`)
+is the momentum the scheme hands to it each second: the pressure on its faces plus the advective
+and viscous fluxes into it. "Reading the result" gives the drag (along the flow) and lift (across
+it) per metre of depth and the coefficients c = 2F/(ρU²D), U the mean inflow speed and D the body's
+size across the flow; the grid error estimate includes them. Exact checks (`core/tests/forces.rs`):
+a strip of obstacle cells as the lower wall of a force-driven periodic channel carries exactly the
+wall shear G·h/2 (1e-9); a body in fluid at rest under a uniform force feels exactly Archimedes'
+force on its staircase area; a block in a periodic channel closes the momentum balance (to 5e-6:
+next to a body the MUSCL stencil mirrors ghost values per face, so advection is not exactly
+conservative there). Benchmarks (Schäfer & Turek 1996, the same channel and cylinder as below):
+- **2D-1, Re = 20, steady** (new example **Drag on a cylinder (steady)**, `?preset=turek1`): c_D on
+  5 / 10 / 20 / 40 cells per diameter 5.833 / 5.665 / 5.608 / **5.603**: within 0.5% of the benchmark
+  from 20 cells on (the GCI band ±0.11 of the 10-cell grid covers its 1.5% error), but levelling off
+  about 0.4% above the centre of the range 5.57–5.59, i.e. 0.24% above it: the staircase outline's
+  own bias at these sizes. (The 5/10/20 extrapolation, 5.579, lands inside the range, but the 40-cell
+  run shows that was partly luck.) The lift (0.0106, 0.2% of the drag) is very sensitive to the
+  outline: −0.28 / 0.0179 / 0.0122 / 0.0116 on 5 / 10 / 20 / 40 cells, approaching 0.0104–0.0110.
+- **2D-2, Re = 100, periodic:** the peak drag c_D,max 3.856 / 3.404 / **3.204** on 5 / 10 / 20 cells
+  per diameter, 0.5% below the range 3.22–3.24 on 20 cells; the peak lift c_L,max 0.649 / 0.744 /
+  0.879 is still 12% low on 20 cells and rising: the lift needs a smoother outline than a staircase
+  of cells gives at an affordable grid (an immersed or cut-cell boundary would be the fix). St 0.3036
+  on 20 cells, inside its range. The page's check shows St, c_D,max and c_L,max with their ranges.
+The page's coarse runs equal the WASM solver run directly on the same grid (self-test).
+
 **Reading the result** (side panel): a plain-language reading of what is on screen. Heat:
 where the hottest and coolest points are, how far heat has spread (√(αt)) and the Fourier
 number. Deformation: what the coloured quantity means, the peak von Mises stress and, for
-metals, a factor of safety against a typical yield strength (copper C11000 annealed 69 MPa,
-pure aluminium 1100-O 34 MPa, AISI 1010 hot rolled 180 MPa, 304 annealed 215 MPa; brittle
-glass, concrete and wood get a note instead). Air flow: the Reynolds (and Rayleigh) number
+metals, a factor of safety against the library's typical yield strength (e.g. copper C11000
+annealed 69 MPa, aluminium 1100-O 34 MPa, carbon steel 1020 hot rolled 210 MPa, 304 annealed
+205 MPa, Ti-6Al-4V 830 MPa; brittle glass, ceramics, concrete and wood get a note instead). Air flow: the Reynolds (and Rayleigh) number
 and what that regime means, including where a laminar 2D model stops being quantitative.
 
 **Projects**: save the setup under a name in this browser, reopen or delete it, or download
@@ -259,9 +312,9 @@ double-click resets it (`docs/view3d.js`, plain WebGL). Depth cues:
 
 `&sway=0` turns the sway off in a link.
 
-URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|hotstrip|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|turek|blank`,
+URL options: `?preset=plate|slab|wall|semi|sink|insert|tension|bending|cantilever|bracket|bimetal|hotstrip|cavity|channel|cylinder|heatchannel|heatbox|hotplate|freepipe|glazing|chip|hotpipe|wing|step|turek|turek1|blank`,
 `&t=<seconds>` (heat and air flow: open already advanced), `&phys=solid|flow`, `&run=1`, `&study=1`, `&estimate=1` (grid error estimate),
-`&view=mat`, `&iso=1`, `&flux=1`, `&examples=1`, `&v3d=1` (3D view), `&worker=0` (long solves on the page, not in a worker). "Copy link" stores the whole setup in the `#s=` hash.
+`&view=mat`, `&iso=1`, `&flux=1`, `&examples=1`, `&v3d=1` (3D view), `&worker=0` (long solves on the page, not in a worker). `&line=x0,y0,x1,y1` draws a line probe, `&plot=time|force|line:0` picks the plot. "Copy link" stores the whole setup in the `#s=` hash.
 
 ## Start it on your PC
 
@@ -279,7 +332,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 41 tests (multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 45 tests (forces on obstacles: wall shear on an obstacle strip, Archimedes at rest, the momentum balance of a block in a periodic channel, the Schäfer–Turek 2D-1 drag grid study on 5/10/20 cells: band covering the error, 20 cells within 0.6% of the benchmark; multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever, a free strip with a linear temperature (exact curvature, error 1/n², stress-free in the limit,
   plane stress and strain), the bimetal strip vs Timoshenko to 1e-6; air flow: Poiseuille second-order convergence, Ghia cavity, mass
@@ -296,8 +349,8 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   time stepping (Nu to 1e-4), a heated conducting block with 2000× the heat capacity equal to a time-stepped
   run and in energy balance to 1e-8, the layered wall exact at rest in two iterations; grid error estimate: the GCI band covers the true error of the heated box's Nu vs de Vahl Davis and of the heated channel's developed Nu, and the zero-cell limit is closer; the Schäfer–Turek cylinder's Strouhal number inside the benchmark range on 10 cells per diameter).
   `cargo test --release -- --ignored` adds the slower checks: Ra = 10⁵, the cavity estimate against a 128² solution
-  (~3 min), the Strouhal grid studies of the vortex street (~45 min) and of the Schäfer–Turek cylinder (~15 min).
-- `node --test tests/wasm.test.mjs`: 19 tests of the WASM build (the developed inflow profile: parabolic faces, mean speed and flux kept; background jobs: the heated-box estimate on 12/24/48 covering the error vs de Vahl Davis, heat and deformation jobs equal to the direct API, the shedding frequency helper; air flow: direct steady temperature vs long time stepping, mass
+  (~3 min), the Strouhal grid studies of the vortex street (~45 min) and of the Schäfer–Turek cylinder (~15 min), and its peak drag and lift on 10 and 20 cells (`--test forces`, ~25 min).
+- `node --test tests/wasm.test.mjs`: 20 tests of the WASM build (the body force: Archimedes per body and the background job's steady cylinder drag; the developed inflow profile: parabolic faces, mean speed and flux kept; background jobs: the heated-box estimate on 12/24/48 covering the error vs de Vahl Davis, heat and deformation jobs equal to the direct API, the shedding frequency helper; air flow: direct steady temperature vs long time stepping, mass
   balance and divergence round an obstacle, heat from a hot body, heated box at
   Ra = 10³, Taylor–Green on periodic sides, a force-driven periodic channel, reference helpers, exact layered wall through the conduction API; solid API: exact
   tension, cantilever vs beam theory; validation cases
@@ -322,7 +375,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
   dragging, undo/redo, the 3D view and its depth cues; the bimetal strip vs Timoshenko and the strip heated on
   one face (exact curvature, order 2, the settle-the-heat hint); the grid error estimate covering the true error
   on the copper plate and flagging the L-bracket's corner peak; Reading the result in all three physics; saved
-  projects and project files; the air-flow estimate in the Web Worker (Cancel, progress, the page answering timers meanwhile, the heated box's Nu band covering the error vs de Vahl Davis); the Schäfer–Turek cylinder (detection, the profile choice, the Re hint, a coarse run matching the native solver) (175 checks).
+  projects and project files; the air-flow estimate in the Web Worker (Cancel, progress, the page answering timers meanwhile, the heated box's Nu band covering the error vs de Vahl Davis); the Schäfer–Turek cylinder (detection, the profile choice, the Re hint, a coarse run matching the native solver, its peak drag and lift); the material library (each entry against its own table, a material reaching heat, deformation and flow); line probes (exact linear wall, patch-test stress, Poiseuille across the channel), their CSV and share links, the flow probes' time history; drag and lift on the steady cylinder (2D-1), the forces plot and CSV (201 checks).
 
 ## Build and check
 
