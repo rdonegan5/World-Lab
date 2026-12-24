@@ -188,6 +188,30 @@ conservative there). Benchmarks (Schäfer & Turek 1996, the same channel and cyl
   on 20 cells, inside its range. The page's check shows St, c_D,max and c_L,max with their ranges.
 The page's coarse runs equal the WASM solver run directly on the same grid (self-test).
 
+**Smooth outlines (cut cells), on by default.** Air-flow obstacles keep their true polygon outline
+instead of a staircase of whole cells (tick box **smooth outlines**; untick for the staircase, which
+is also used while a fluid-material shape is drawn). The page passes a signed distance to the
+obstacles at the cell corners (`Flow::set_outline`, `ws_flow_outline`). A velocity face is open
+when its centre is in the fluid; the pressure projection weights each face by its open fraction (a
+variational cut-cell pressure: Batty, Bertails & Bridson 2007; Ng, Min & Gibou 2009); the viscous
+and advective terms put u = 0 where the outline crosses the line between two faces (the symmetric
+ghost of Gibou et al. 2002: −c(1 − θ)/θ, θ ≥ 0.1 for viscosity, ≥ ½ for advection). A box whose
+sides lie on cell faces is then exactly its staircase (unit test). Forces with smooth outlines come
+from a ring round each body (`Flow::outline_force`, `ws_flow_outline_force`): ψ is 1 on and near the
+body and falls smoothly to 0 before any side or other body, and the force is the scheme's own
+momentum fluxes and pressure where ψ changes, less ψ ∂u/∂t: the momentum the fluid loses to the
+body, the discrete form of the volume integral the benchmark's reference values were computed with.
+On a staircase it equals `body_force` to 0.11% (the ring also counts the momentum the MUSCL stencil
+gains or loses next to the wall); at rest it is Archimedes' force on the outline's true area (0.1%).
+Native grid study (`cargo run --release --example forcebench -- 1 o 5 10 20 40`):
+- **2D-1:** c_D 5.593 / 5.505 / 5.552 / **5.573** on 5 / 10 / 20 / 40 cells per diameter: from 10
+  cells on it rises steadily (order ≈ 1.1) into the range 5.57–5.59 (the staircase levels off at
+  5.603, above it); c_L 0.229 / 0.0114 / **0.0106 / 0.0105**, inside 0.0104–0.0110 from 20 cells on
+  (the staircase's is 0.0122 / 0.0116). `turek_2d1_with_a_smooth_outline` checks 20 cells.
+- **2D-2:** c_D,max 3.289 / 3.068, c_L,max 0.867 / 0.857, St 0.3026 / 0.3078 on 10 / 20 cells: St
+  within 1% of its range, but the peaks are low (5% and 14% on 20 cells) and the lift is not
+  converging towards 1.0, so the oscillating force stays information, not a validation.
+
 **Reading the result** (side panel): a plain-language reading of what is on screen. Heat:
 where the hottest and coolest points are, how far heat has spread (√(αt)) and the Fourier
 number. Deformation: what the coloured quantity means, the peak von Mises stress and, for
@@ -332,7 +356,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 45 tests (forces on obstacles: wall shear on an obstacle strip, Archimedes at rest, the momentum balance of a block in a periodic channel, the Schäfer–Turek 2D-1 drag grid study on 5/10/20 cells: band covering the error, 20 cells within 0.6% of the benchmark; multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 49 tests (smooth outlines: a box on cell faces is exactly its staircase, the ring force closes the momentum balance and gives Archimedes on the true area, Schäfer–Turek 2D-1 on 20 cells with a smooth outline: drag within 0.6%, lift inside its range; forces on obstacles: wall shear on an obstacle strip, Archimedes at rest, the momentum balance of a block in a periodic channel, the Schäfer–Turek 2D-1 drag grid study on 5/10/20 cells: band covering the error, 20 cells within 0.6% of the benchmark; multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever, a free strip with a linear temperature (exact curvature, error 1/n², stress-free in the limit,
   plane stress and strain), the bimetal strip vs Timoshenko to 1e-6; air flow: Poiseuille second-order convergence, Ghia cavity, mass

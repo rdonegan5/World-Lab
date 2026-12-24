@@ -28,10 +28,6 @@ fn turek(k: usize, um: f64, smooth: bool) -> (Flow, Vec<f64>) {
     if smooth {
         f.set_outline(phi.clone());
     }
-    if let Ok(m) = std::env::var("IMPL") {
-        f.auto = false;
-        f.implicit = m == "1";
-    }
     let mut s = [Side::Wall; 4];
     s[XM] = Side::Inflow(um);
     s[XP] = Side::Outflow;
@@ -67,6 +63,7 @@ fn main() {
             let (mut f, phi) = turek(k, 1.0, smooth);
             let q = 2.0 / (1.0 * 1.0 * 0.1);
             let (mut cdm, mut clm, mut clmin) = (f64::MIN, f64::MIN, f64::MAX);
+            let (mut bdm, mut blm) = (f64::MIN, f64::MIN);
             let mut t = 0.0;
             let (mut ups, mut prev) = (vec![], 0.0);
             while t < 10.0 - 1e-9 {
@@ -74,11 +71,10 @@ fn main() {
                 f.advance_to(t, 10_000_000);
                 let fc = f.outline_force(&phi);
                 let (cd, cl) = (fc[0] * q, fc[1] * q);
-                if std::env::var("TRACE").is_ok() && t > 6.0 && t < 6.4 {
-                    let fb = f.body_force(None);
-                    println!("t {t:.3} volume {cd:.4} {cl:.4} cells {:.4} {:.4}", fb[0] * q, fb[1] * q);
-                }
                 if t > 6.0 {
+                    let fb = f.body_force(None);
+                    bdm = bdm.max(fb[0] * q);
+                    blm = blm.max(fb[1] * q);
                     cdm = cdm.max(cd);
                     clm = clm.max(cl);
                     clmin = clmin.min(cl);
@@ -89,8 +85,7 @@ fn main() {
                 prev = cl;
             }
             let st = if ups.len() < 2 { f64::NAN } else { (ups.len() - 1) as f64 / (ups[ups.len() - 1] - ups[0]) * 0.1 };
-            println!("implicit {} dt {:.2e}", f.implicit, f.stable_dt());
-            println!("2D-2 k={k} {}: cDmax {cdm:.4} cLmax {clm:.4} cLmin {clmin:.4} St(cL) {st:.4} ({} steps, {:.1} s)", a[1], f.steps, t0.elapsed().as_secs_f64());
+            println!("2D-2 k={k} {}: cDmax {cdm:.4} cLmax {clm:.4} cLmin {clmin:.4} St(cL) {st:.4} (staircase cells: cDmax {bdm:.4} cLmax {blm:.4}) ({} steps, {:.1} s)", a[1], f.steps, t0.elapsed().as_secs_f64());
         }
     }
 }

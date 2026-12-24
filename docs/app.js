@@ -374,6 +374,25 @@ const churchillChuCyl = (Ra, Pr) => (0.6 + 0.387 * Ra ** (1 / 6) / (1 + (0.559 /
 const churchillBernstein = (Re, Pr) => 0.3 + 0.62 * Re ** 0.5 * Pr ** (1 / 3) / (1 + (0.4 / Pr) ** (2 / 3)) ** 0.25 * (1 + (Re / 282000) ** (5 / 8)) ** 0.8;
 function forcedSpeed() { return Math.max(1e-9, tgOn() ? Math.abs(S.flow.tgA || 0) : 0, driveSpeed(), ...S.flow.sides.map(s => s.t === 1 || s.t === 3 ? Math.abs(s.a) : 0)); }
 function driverSpeed() { return Math.max(forcedSpeed(), buoySpeed()); }
+// Smooth outlines (cut cells): obstacles keep their true polygon outline instead of a staircase of cells. The solver gets
+// a signed distance to the obstacles at the cell corners (negative inside), and forces come from the momentum the fluid
+// loses on a ring round each body (core/src/fluid.rs: set_outline, outline_force). Off (staircase) when unticked, and
+// when a fluid-material shape is drawn (it would carve the obstacles' cells but not their outline).
+const smoothOn = () => S.flow.smooth !== false && !S.shapes.some(sh => !isObstacle(sh));
+function outlineSDF(g) {
+  const n1 = g.nx + 1, nn = n1 * (g.ny + 1), phi = new Float64Array(nn).fill(Infinity), per = [];
+  S.shapes.forEach((sh, s) => {
+    if (!isObstacle(sh)) return;
+    const p = new Float64Array(nn), P = sh.pts, m = P.length;
+    for (let j = 0; j <= g.ny; j++) for (let i = 0; i <= g.nx; i++) {
+      const x = i * g.dx, y = j * g.dy, k = j * n1 + i; let d = Infinity;
+      for (let e = 0; e < m; e++) d = Math.min(d, segDist(x, y, P[e], P[(e + 1) % m]));
+      p[k] = pip(x, y, P) ? -d : d; if (p[k] < phi[k]) phi[k] = p[k];
+    }
+    per.push({ s, phi: p });
+  });
+  return per.length ? { phi, per } : null;
+}
 function setupFlow(keep) {
   const A = cur;
   const same = flow && fA && fA.g.nx === A.g.nx && fA.g.ny === A.g.ny;
@@ -384,8 +403,10 @@ function setupFlow(keep) {
   for (let c = 0; c < A.n; c++) if (A.inside[c] && isObstacle(S.shapes[A.owner[c]])) solid[c] = 1;
   const st = Float64Array.from(S.flow.sides.map(s => s.t)), sa = Float64Array.from(S.flow.sides.map(s => s.a));
   W.ws_flow_profile(flow, ...profileOf());
+  const out = smoothOn() ? outlineSDF(A.g) : null;
+  if (out) withBufs([out.phi], pp => W.ws_flow_outline(flow, pp)); else W.ws_flow_outline(flow, 0);
   withBufs([solid, st, sa], (ps, pt, pa) => W.ws_flow_setup(flow, ps, pt, pa, fluidNow().nu, keep && same ? 1 : 0));
-  fA = A; fA.solid = solid; flowDirty = false;
+  fA = A; fA.solid = solid; fA.out = out; flowDirty = false;
   // conjugate heat: obstacles marked "conducts" carry heat through their material (before the heat setup, which
   // keeps a conducting body's evolving temperature on a live edit)
   setConduction(A, solid);
@@ -539,7 +560,8 @@ function sampleFlow(force) {
 }
 // ---------------------------------------------------------------- forces on bodies (drag and lift)
 // The solver hands back the momentum each obstacle takes from the fluid per second (pressure on its faces plus the
-// advective and viscous fluxes into it): the force per metre of depth. Drag is along the flow (from the inflow side,
+// advective and viscous fluxes into it): the force per metre of depth. With smooth outlines it is read off a ring round
+// the body (the momentum the fluid loses there; NaN when the body is too close to a side or another body for the ring). Drag is along the flow (from the inflow side,
 // else along a periodic pair's push), lift across it (+90° from the flow). Coefficients c = 2F/(ρU²D) with U the
 // mean inflow speed and D the body's size across the flow (validated: Schäfer–Turek, core/tests/forces.rs).
 let forceMasks = null;
@@ -566,7 +588,8 @@ function bodyForces() {
   const rho = fluidNow().rho, [ex, ey] = flowDir(), U = forceU(), out = W.ws_alloc(2), res = [];
   try {
     for (const { s, m } of list) {
-      withBufs([m], pm => W.ws_flow_body_force(flow, pm, out));
+      const pb = fA.out && fA.out.per.find(o => o.s === s);
+      if (pb) withBufs([pb.phi], pp => W.ws_flow_outline_force(flow, pp, out)); else withBufs([m], pm => W.ws_flow_body_force(flow, pm, out));
       const [fx, fy] = f64(out, 2), Fx = fx * rho, Fy = fy * rho, D = crossSize(S.shapes[s]), q = 0.5 * rho * U * U * D;
       const drag = Fx * ex + Fy * ey, lift = -Fx * ey + Fy * ex;
       res.push({ s, fx: Fx, fy: Fy, drag, lift, D, U, cd: q > 0 ? drag / q : NaN, cl: q > 0 ? lift / q : NaN });
@@ -866,7 +889,7 @@ function flowCheck() {
     const cells = Math.round(cs.D / fA.g.dx);
     if (!steady) return { main: NaN, label: '', cd: b.cd, cl: b.cl, extra: `c_D = ${b.cd.toFixed(4)}, c_L = ${b.cl.toFixed(4)} so far: the benchmark is the steady flow. Press <b>Steady state</b> (or run until it stops changing).`, chart };
     return { main: Math.abs(e), cd: b.cd, cl: b.cl, big: e === 0 ? `c_D ${b.cd.toFixed(4)}` : '', label: e === 0 ? 'drag inside the benchmark range' : 'drag outside the benchmark range by',
-      extra: `steady drag c_D = ${b.cd.toFixed(4)} vs ${cs.cd[0]}–${cs.cd[1]}; lift c_L = ${b.cl.toFixed(4)} vs ${cs.cl[0]}–${cs.cl[1]} (the lift is 0.2% of the drag, from the cylinder sitting 0.05 D below the middle: very sensitive to the outline). Force on the cylinder ${fmtE(b.drag)} N/m along the flow, ${fmtE(b.lift)} N/m across. ${cells} cells across the cylinder, a staircase outline: natively ${TUREK1.cd.join(' / ')} on 5 / 10 / 20 / 40 cells: within 0.5% of the benchmark from 20 cells on, then levelling off about 0.4% above its centre (the staircase's own bias at these sizes); the lift reaches 0.0116 on 40 cells. The grid error estimate below shows how far this grid is from its own converged value.`, chart };
+      extra: `steady drag c_D = ${b.cd.toFixed(4)} vs ${cs.cd[0]}–${cs.cd[1]}; lift c_L = ${b.cl.toFixed(4)} vs ${cs.cl[0]}–${cs.cl[1]} (the lift is 0.2% of the drag, from the cylinder sitting 0.05 D below the middle: very sensitive to the outline). Force on the cylinder ${fmtE(b.drag)} N/m along the flow, ${fmtE(b.lift)} N/m across. ${cells} cells across the cylinder, ${fA.out ? `a smooth outline (cut cells; the force is the momentum the fluid loses on a ring round the body): natively c_D ${TUREK1.smooth.cd.join(' / ')} and c_L ${TUREK1.smooth.cl.join(' / ')} on ${TUREK1.smooth.k.join(' / ')} cells. ${TUREK1.smooth.note}` : `a staircase outline (smooth outlines off): natively ${TUREK1.cd.join(' / ')} on 5 / 10 / 20 / 40 cells: within 0.5% of the benchmark from 20 cells on, then levelling off about 0.4% above its centre (the staircase's own bias at these sizes); the lift reaches 0.0116 on 40 cells.`} The grid error estimate below shows how far this grid is from its own converged value.`, chart };
   }
   if (cs.kind === 'cylinder') {
     const ts = fhist.t, vs = fhist.wake, n = ts.length;
@@ -884,7 +907,7 @@ function flowCheck() {
       let cdMax = -Infinity, clMax = -Infinity; for (const k of idx) { if (Number.isFinite(fd[k])) cdMax = Math.max(cdMax, fd[k] / q); if (Number.isFinite(fl[k])) clMax = Math.max(clMax, fl[k] / q); }
       const rel = (v, [lo, hi]) => v < lo ? (v - lo) / lo : v > hi ? (v - hi) / hi : 0, pct = x => x === 0 ? 'inside the range' : `${x > 0 ? '+' : ''}${(100 * x).toPrecision(2)}% from the range`;
       return { big: St >= cs.stLo && St <= cs.stHi ? `St ${St.toFixed(4)}` : '', main: St < cs.stLo ? (cs.stLo - St) / cs.stLo : St > cs.stHi ? (St - cs.stHi) / cs.stHi : 0, St, cdMax, clMax, label: St >= cs.stLo && St <= cs.stHi ? 'inside the benchmark range' : 'outside the benchmark range by',
-      extra: `measured St = ${St.toFixed(4)} (f = ${f.toPrecision(3)} Hz over ${cross.length - 1} periods) vs the benchmark range ${cs.stLo.toFixed(4)}–${cs.stHi.toFixed(4)}. Peak drag c_D,max = ${cdMax.toFixed(3)} (benchmark ${cs.cdMax[0]}–${cs.cdMax[1]}: ${pct(rel(cdMax, cs.cdMax))}), peak lift c_L,max = ${clMax.toFixed(3)} (${cs.clMax[0]}–${cs.clMax[1]}: ${pct(rel(clMax, cs.clMax))}). ${Math.round(cs.D / fA.g.dx)} cells across the cylinder: its outline is a staircase of cells, which makes the drag a little high and the lift low; natively c_D,max is 3.856 / 3.404 / ${TUREK2.cd20} on 5 / 10 / 20 cells (0.5% below the range on 20), while c_L,max (0.649 / 0.744 / ${TUREK2.cl20}) is still 12% low on 20 cells and rising: the lift needs a finer, smoother outline than a staircase gives at an affordable size (core/tests/forces.rs). The grid error estimate below shows how far this grid is from converged.`, chart };
+      extra: `measured St = ${St.toFixed(4)} (f = ${f.toPrecision(3)} Hz over ${cross.length - 1} periods) vs the benchmark range ${cs.stLo.toFixed(4)}–${cs.stHi.toFixed(4)}. Peak drag c_D,max = ${cdMax.toFixed(3)} (benchmark ${cs.cdMax[0]}–${cs.cdMax[1]}: ${pct(rel(cdMax, cs.cdMax))}), peak lift c_L,max = ${clMax.toFixed(3)} (${cs.clMax[0]}–${cs.clMax[1]}: ${pct(rel(clMax, cs.clMax))}). ${Math.round(cs.D / fA.g.dx)} cells across the cylinder${fA.out ? `, a smooth outline (cut cells): natively c_D,max ${TUREK2.smooth.cd.join(' / ')}, c_L,max ${TUREK2.smooth.cl.join(' / ')} and St ${TUREK2.smooth.st.join(' / ')} on ${TUREK2.smooth.k.join(' / ')} cells. ${TUREK2.smooth.note}` : `: its outline is a staircase of cells (smooth outlines off), which makes the drag a little high and the lift low; natively c_D,max is 3.856 / 3.404 / ${TUREK2.cd20} on 5 / 10 / 20 cells (0.5% below the range on 20), while c_L,max (0.649 / 0.744 / ${TUREK2.cl20}) is still 12% low on 20 cells and rising (core/tests/forces.rs).`} The grid error estimate below shows how far this grid is from converged.`, chart };
     }
     return { main: Math.abs(St - cs.St) / cs.St, St, label: 'Strouhal number difference', extra: `measured St = ${St.toFixed(3)} (f = ${f.toPrecision(3)} Hz over ${cross.length - 1} periods) vs reference ${cs.St.toFixed(3)}. Walls ${fmtLen(S.H)} apart (blockage D/H = ${(cs.D / S.H).toFixed(2)}) raise St a little; ${Math.round(cs.D / fA.g.dx)} cells across the cylinder.${cylHeat(cs)}`, chart };
   }
@@ -899,7 +922,9 @@ function cylHeat(cs) {
   return ` Heat: mean Nu = hD/k = ${Nu.toFixed(2)} (${fmtE(fget(11) * fl.rho * fl.cp)} W per metre of cylinder); the Churchill–Bernstein correlation gives ${ref.toFixed(2)} for an unconfined cylinder (correlations scatter ±20%, and the stepped surface on this grid adds error: information, not a validation).`;
 }
 // native grid studies of the Schäfer–Turek cylinder (core/tests/forces.rs, examples/forcebench.rs): quoted in the check text
-const TUREK1 = { cd: [5.833, 5.665, 5.608, 5.603] }, TUREK2 = { cd20: 3.204, cl20: 0.879 };
+const TUREK1 = { cd: [5.833, 5.665, 5.608, 5.603],
+    smooth: { k: [5, 10, 20, 40], cd: ['5.593', '5.505', '5.552', '5.573'], cl: ['0.229', '0.0114', '0.0106', '0.0105'], note: 'From 10 cells on the drag rises steadily (first order) into the benchmark range, 5.573 on 40 cells (the staircase levels off 0.24% above it), and the lift is inside its range from 20 cells on (the staircase\'s is 15% high on 20).' } },
+  TUREK2 = { cd20: 3.204, cl20: 0.879, smooth: { k: [10, 20], cd: ['3.289', '3.068'], cl: ['0.867', '0.857'], st: ['0.3026', '0.3078'], note: 'St is within 1% of the range, but the peaks are low on 20 cells (c_D,max 5%, c_L,max 14%): the oscillating force is not validated yet (information).' } };
 // de Vahl Davis (1983) benchmark, square cavity heated from the side, Pr = 0.71: mean Nusselt number, peak u on the vertical
 // centreline (units α/H) and where, peak v on the horizontal centreline and where; n = cells across for about 1% in Nu here
 const DVD = { 3: { nu: 1.118, u: 3.649, yu: 0.813, v: 3.697, xv: 0.178, n: 24 }, 4: { nu: 2.243, u: 16.178, yu: 0.823, v: 19.617, xv: 0.119, n: 40 },
@@ -2230,7 +2255,8 @@ function flowJob(A, cs) {
   const run = time ? { kind: 'time', tEnd: 240 * cs.D / cs.U, dtSample: cs.D / cs.U / 16, probe: [Math.min(S.W * 0.999, cs.cx + 2 * cs.D), cs.cy] }
     : { kind: 'steady', L, U, tspan: tempSpan(), directT: directT(), tMax: Math.max(300 * L / U, buoyOn() ? 1.5 * S.H * S.H / fl.alpha : 0) };
   const nusseltCol = cs && cs.kind === 'heatchannel' ? [Math.min(A.g.nx - 2, Math.round(Math.max(0.5 * S.W, S.W - 5 * S.H) / A.g.dx - 0.5)), 2 * S.H] : null;
-  return { g: A.g, profile: profileOf(), solid: solidM, st: Float64Array.from(S.flow.sides.map(s => s.t)), sa: Float64Array.from(S.flow.sides.map(s => s.a)), nu: fl.nu,
+  const out = smoothOn() ? outlineSDF(A.g) : null;
+  return { g: A.g, profile: profileOf(), solid: solidM, outline: out ? out.phi : null, phibs: out ? out.per.map(o => o.phi) : null, st: Float64Array.from(S.flow.sides.map(s => s.t)), sa: Float64Array.from(S.flow.sides.map(s => s.a)), nu: fl.nu,
     implicit: q0.get('explicit') === '1' ? 0 : 2, heat: S.flow.heat ? { on: 1, alpha: fl.alpha, sideT: Float64Array.from(S.flow.sides.map(sideTemp)), body, t0: flowT0() } : null,
     cond, buoy: [buoyOn() ? GRAV : 0, betaOf(fl, flowT0()), flowT0()], force: driveG(), tg: tgOn() ? S.flow.tgA : 0, run, nusseltCol };
 }
@@ -2908,7 +2934,7 @@ $('res').onchange = () => { S.N = +$('res').value; apply(false); };
 $('tol').onchange = () => { S.tol = +$('tol').value; W.ws_sim_set_tol(sim, S.tol, 3); };
 // air-flow controls
 function syncFlowControls() {
-  $('fluid').value = S.flow.fluid; $('flowView').value = S.flow.view; $('tracers').checked = S.flow.tracers; $('flowHeat').checked = !!S.flow.heat;
+  $('fluid').value = S.flow.fluid; $('flowView').value = S.flow.view; $('tracers').checked = S.flow.tracers; $('smoothOut').checked = S.flow.smooth !== false; $('smoothOut').disabled = S.shapes.some(sh => !isObstacle(sh)); $('flowHeat').checked = !!S.flow.heat;
   $('flowBuoy').checked = buoyOn(); $('flowBuoy').disabled = !S.flow.heat;
   const cyl = flowCase && (flowCase.kind === 'cylinder' || flowCase.kind === 'turek1'), U = forcedSpeed(), L = cyl ? flowCase.D : Math.min(S.W, S.H), nu = fluidNow().nu;
   const re = U > 1e-9 ? `Re = U·${cyl ? 'D' : 'L'}/ν ≈ <b>${(U * L / nu).toPrecision(3)}</b> <span class="muted">(U = ${fmtSpeed(U)}, ${cyl ? 'D = cylinder diameter' : 'L'} = ${fmtLen(L)})</span>` : '';
@@ -2927,6 +2953,7 @@ function setFlowHeat(on) {
 $('flowView').onchange = () => { if ($('flowView').value === 'temp' && !S.flow.heat) { setFlowHeat(true); return; } S.flow.view = $('flowView').value; readFlow(); saveHash(); };
 $('flowHeat').onchange = () => setFlowHeat($('flowHeat').checked);
 $('tracers').onchange = () => { S.flow.tracers = $('tracers').checked; };
+$('smoothOut').onchange = () => { S.flow.smooth = $('smoothOut').checked; setupFlow(false); renderAll(); saveHash(); };
 $('csvBtn').onclick = () => {
   const txt = csvText(); if (!txt) { flash('Nothing to export yet: place a probe or a line and run.'); return; }
   const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : 'worldsim-probes';

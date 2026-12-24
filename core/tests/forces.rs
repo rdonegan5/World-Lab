@@ -219,3 +219,98 @@ fn turek_2d2_peak_drag_and_lift() {
     assert!(b.1 > a.1 && b.1 > 0.85 && b.1 < 1.01, "c_L,max {} → {}", a.1, b.1);
     assert!((0.295..=0.305).contains(&b.2), "St {}", b.2);
 }
+
+// ------------------------------------------------------------ smooth outlines (cut cells)
+
+/// Signed distance to the Schäfer–Turek cylinder at the cell corners of the k-cells-per-D grid.
+fn turek_phi(f: &Flow) -> Vec<f64> {
+    (0..(f.nx + 1) * (f.ny + 1)).map(|q| ((q % (f.nx + 1)) as f64 * f.dx - 0.2).hypot((q / (f.nx + 1)) as f64 * f.dy - 0.2) - 0.05).collect()
+}
+
+/// The Schäfer–Turek channel with the cylinder's smooth outline (`Flow::set_outline`).
+pub fn turek_outline(k: usize, um: f64) -> (Flow, Vec<f64>) {
+    let mut f = turek(k, um);
+    let phi = turek_phi(&f);
+    f.set_outline(phi.clone());
+    let (s, sd, nu) = (f.solid.clone(), f.side, f.nu);
+    f.configure(s, sd, nu, false);
+    (f, phi)
+}
+
+/// The ring force (`outline_force`) on a staircase is the momentum the fluid loses to the body. In
+/// the periodic channel with a block it equals `body_force` to 0.11%: the ring also counts the
+/// momentum MUSCL advection gains or loses next to the wall (each face mirrors its own ghosts, so
+/// the stencil is not exactly conservative there), which `body_force` leaves out.
+#[test]
+fn the_ring_force_closes_the_momentum_balance() {
+    let (nx, ny, d, nu, g) = (40, 20, 1.0 / 20.0, 0.5, 2.0);
+    let (mut solid, mut blk) = (vec![false; nx * ny], vec![false; nx * ny]);
+    for j in 0..ny {
+        for i in 0..nx {
+            if (16..24).contains(&i) && (8..13).contains(&j) {
+                solid[j * nx + i] = true;
+                blk[j * nx + i] = true;
+            }
+        }
+    }
+    // a signed distance to the block (on cell faces)
+    let sd = |x: f64, y: f64| {
+        let (qx, qy) = ((x - 1.0).abs() - 0.2, (y - 0.525).abs() - 0.125);
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)
+    };
+    let phib: Vec<f64> = (0..(nx + 1) * (ny + 1)).map(|q| sd((q % (nx + 1)) as f64 * d, (q / (nx + 1)) as f64 * d)).collect();
+    let mut f = Flow::new(nx, ny, d, d);
+    f.configure(solid, sides(Side::Periodic, Side::Periodic, Side::Wall, Side::Wall), nu, false);
+    f.force = [g, 0.0];
+    f.run_to_steady(1e-11, 100.0);
+    let (fb, fr) = (f.body_force(Some(&blk)), f.outline_force(&phib));
+    println!("block: body_force {fb:?}, ring {fr:?}");
+    assert!((fr[0] - fb[0]).abs() < 2e-3 * fb[0] && (fr[1] - fb[1]).abs() < 2e-4 * fb[0], "{fr:?} vs {fb:?}");
+}
+
+/// A circle at rest in a closed box under a uniform force, smooth outline: Archimedes' force on the
+/// circle's true area πR² (0.5%: the area is sampled 8 × 8 per cut cell).
+#[test]
+fn an_outlined_body_at_rest_feels_archimedes_force() {
+    let (n, d, r) = (64, 1.0 / 64.0, 0.2);
+    let sdc = |x: f64, y: f64| (x - 0.47).hypot(y - 0.52) - r;
+    let solid: Vec<bool> = (0..n * n).map(|c| sdc((c % n) as f64 * d + 0.5 * d, (c / n) as f64 * d + 0.5 * d) < 0.0).collect();
+    let phi: Vec<f64> = (0..(n + 1) * (n + 1)).map(|q| sdc((q % (n + 1)) as f64 * d, (q / (n + 1)) as f64 * d)).collect();
+    let mut f = Flow::new(n, n, d, d);
+    f.set_outline(phi.clone());
+    f.configure(solid, [Side::Wall; 4], 1e-3, false);
+    f.force = [1.5, -2.0];
+    f.advance_to(0.05, 100_000);
+    let fr = f.outline_force(&phi);
+    let a = std::f64::consts::PI * r * r;
+    println!("outline at rest: F = {fr:?} vs −force·πR² = ({}, {}), |u| {:.1e}", -1.5 * a, 2.0 * a, f.max_speed());
+    assert!((fr[0] + 1.5 * a).abs() < 5e-3 * 1.5 * a && (fr[1] - 2.0 * a).abs() < 5e-3 * 2.0 * a, "{fr:?}");
+    assert!(f.max_speed() < 1e-9);
+}
+
+/// 2D-1 with the smooth outline on k cells per diameter: (c_D, c_L) from the ring force once steady.
+pub fn turek_outline_steady(k: usize) -> (f64, f64) {
+    let (mut f, phi) = turek_outline(k, 0.2);
+    let q = 2.0 / (0.2 * 0.2 * 0.1);
+    let (mut last, mut t) = (f64::NAN, 0.0);
+    loop {
+        t += 1.0;
+        assert_eq!(f.advance_to(t, 10_000_000), 1);
+        let c = f.outline_force(&phi);
+        if (c[0] * q - last).abs() < 1e-7 * last.abs() || t >= 60.0 {
+            println!("Schäfer–Turek 2D-1, outline, {k} cells/D: c_D {:.5}, c_L {:.5} (t = {t} s)", c[0] * q, c[1] * q);
+            return (c[0] * q, c[1] * q);
+        }
+        last = c[0] * q;
+    }
+}
+
+/// 2D-1 with the smooth outline on 20 cells per diameter (~4 min): drag within 0.6% of the
+/// benchmark, lift inside its range (the staircase's lift is 15% high on the same grid).
+/// Grid study (examples/forcebench.rs): see the readme's "Smooth outlines" section.
+#[test]
+fn turek_2d1_with_a_smooth_outline() {
+    let (cd, cl) = turek_outline_steady(20);
+    assert!((cd - 5.58).abs() < 0.006 * 5.58, "c_D {cd}");
+    assert!((0.0104..=0.0110).contains(&cl), "c_L {cl}");
+}

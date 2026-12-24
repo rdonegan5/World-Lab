@@ -225,6 +225,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <label class="small">show <select id="flowView">
           <option value="speed">speed</option><option value="vort">vorticity (spin)</option><option value="p">pressure</option><option value="u">u (x velocity)</option><option value="v">v (y velocity)</option><option value="temp">temperature</option></select></label>
         <label class="small"><input type="checkbox" id="tracers" checked> tracer particles</label>
+        <label class="small" title="Obstacles keep their true outline (cut cells: the wall sits where the shape's edge crosses the grid) instead of a staircase of whole cells. More accurate drag and lift for curved and slanted bodies; untick for the staircase. Off while a fluid-material shape is drawn."><input type="checkbox" id="smoothOut" checked> smooth outlines</label>
         <label class="small" title="Let the flow carry heat: obstacles keep their surface temperature, sides can be heated, cooled or insulated (forced convection)"><input type="checkbox" id="flowHeat"> carry heat</label>
         <label class="small" title="Natural convection: warm fluid is lighter and rises, cool fluid sinks (Boussinesq approximation, gravity 9.81 m/s² downwards). Needs carry heat."><input type="checkbox" id="flowBuoy"> warm rises (buoyancy)</label>
         <span class="sep"></span>

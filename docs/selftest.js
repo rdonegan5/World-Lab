@@ -194,8 +194,12 @@
       WS.flowAdvanceTo(70 * D / U, 1400); fs = WS.flowState();
       check('Schäfer–Turek cylinder: the wake sheds; on 5 cells across St matches the native solver on that grid (0.274 ± 0.01, below the range as expected)', fs.check && Number.isFinite(fs.check.St) && Math.abs(fs.check.St - 0.274) < 0.01 && fs.check.main > 0 && /benchmark range/.test(fs.check.label + fs.check.extra), fs.check && `${fs.check.St} ${fs.check.label}`);
       check('Schäfer–Turek cylinder: the grid error estimate is offered', !!$('estBtn'));
-      // 110 × 20 cells here: the WASM solver run directly on that grid, 1400 samples over 70 D/U, gives 4.1308 / 0.2688
-      check('Schäfer–Turek 2D-2: peak drag and lift on the page equal the solver run directly on its grid (c_D,max 4.131 ± 0.5%, c_L,max 0.269 ± 2%)', fs.check && Math.abs(fs.check.cdMax / 4.1308 - 1) < 5e-3 && Math.abs(fs.check.clMax / 0.2688 - 1) < 0.02 && /c_D,max/.test(fs.check.extra), fs.check && `${fs.check.cdMax} ${fs.check.clMax}`);
+      // smooth outline (the default) on 110 × 20: ring force, 1400 samples over 70 D/U (regression values of this build)
+      check('Schäfer–Turek 2D-2, smooth outline: peak drag and lift (c_D,max 3.669 ± 0.5%, c_L,max 0.162 ± 3%)', fs.check && Math.abs(fs.check.cdMax / 3.6688 - 1) < 5e-3 && Math.abs(fs.check.clMax / 0.1621 - 1) < 0.03 && /c_D,max/.test(fs.check.extra) && /smooth outline/.test(fs.check.extra), fs.check && `${fs.check.cdMax} ${fs.check.clMax}`);
+      // the staircase fallback: the WASM solver run directly on 110 × 20, 1400 samples over 70 D/U, gives 4.1308 / 0.2688
+      S.flow.smooth = false; WS.apply(false); WS.flowAdvanceTo(70 * D / U, 1400); fs = WS.flowState();
+      check('Schäfer–Turek 2D-2, staircase: peak drag and lift on the page equal the solver run directly on its grid (c_D,max 4.131 ± 0.5%, c_L,max 0.269 ± 2%)', fs.check && Math.abs(fs.check.cdMax / 4.1308 - 1) < 5e-3 && Math.abs(fs.check.clMax / 0.2688 - 1) < 0.02 && /staircase/.test(fs.check.extra), fs.check && `${fs.check.cdMax} ${fs.check.clMax}`);
+      S.flow.smooth = true;
       WS.preset('blank'); await tick();
     }
     // 16d. reading the result (plain-language interpretation)
@@ -495,13 +499,19 @@
       check('steady cylinder (2D-1): detected at Re = 20', fs.case && fs.case.kind === 'turek1' && Math.abs(fs.case.Re - 20) < 0.5, fs.case && fs.case.name);
       S.N = 110; WS.apply(false); const D = 0.1, U = S.flow.sides[0].a;
       WS.flowAdvanceTo(40 * D / U, 400); fs = WS.flowState();
-      // the page's 5-cell grid is 110 × 20 (natively 110 × 21: 5.833): the WASM solver run directly on 110 × 20 gives 6.1781
-      check('2D-1: steady c_D on the 110 × 20 grid equals the solver run directly on it (6.1781 ± 0.1%)', fs.check && Math.abs(fs.check.cd / 6.1781 - 1) < 1e-3 && /benchmark range/.test(fs.check.label), fs.check && `${fs.check.cd} ${fs.check.cl} ${fs.check.label}`);
+      // the page's 5-cell grid is 110 × 20 (JS rounds 20.5 down; natively 110 × 21): the WASM solver run directly on
+      // 110 × 20 with the 64-gon's outline (signed distance at the corners) gives c_D 5.54086 from its ring force
+      check('2D-1, smooth outline: steady c_D on the 110 × 20 grid equals the solver run directly on it (5.5409 ± 0.1%)', fs.check && Math.abs(fs.check.cd / 5.54086 - 1) < 1e-3 && /benchmark range/.test(fs.check.label), fs.check && `${fs.check.cd} ${fs.check.cl} ${fs.check.label}`);
+      check('smooth outlines: on by default, offered as a tick box', S.flow.smooth !== false && $('smoothOut') && $('smoothOut').checked);
       const bf = WS.bodyForces()[0];
       check('2D-1: drag along the flow, coefficient = 2F/(ρU²D)', bf && bf.drag > 0 && Math.abs(bf.cd - 2 * bf.drag / (WS.FLUIDS.air.rho * U * U * D)) < 1e-9 * bf.cd && Math.abs(bf.D - D) < 1e-3 * D, bf && JSON.stringify(bf));
       check('forces plot offered, CSV with drag, lift and coefficients', WS.plotChoices().some(([v]) => v === 'force') && (() => { S.plot = 'force'; const r = WS.csvRows(); return r && r[0].join(',') === 't_s,body1_drag_N_m,body1_lift_N_m,body1_cD,body1_cL' && r.length > 10; })());
       check('reading the result names the drag and lift', /drag/.test($('readBody').textContent) && /c_D/.test($('readBody').textContent));
       check('2D-1: the grid error estimate is offered', !!$('estBtn'));
+      S.flow.smooth = false; WS.apply(false); WS.flowAdvanceTo(40 * D / U, 400); fs = WS.flowState();
+      // staircase fallback: the WASM solver run directly on 110 × 20 gives 6.1781
+      check('2D-1, staircase: steady c_D on the 110 × 20 grid equals the solver run directly on it (6.1781 ± 0.1%)', fs.check && Math.abs(fs.check.cd / 6.1781 - 1) < 1e-3 && /benchmark range/.test(fs.check.label), fs.check && `${fs.check.cd} ${fs.check.cl} ${fs.check.label}`);
+      S.flow.smooth = true; WS.apply(false);
       WS.setFlowSide(0, { ...S.flow.sides[0], a: 1.3 * U }); fs = WS.flowState();
       check('Schäfer–Turek geometry off-benchmark: the hint goes to the nearer Re (20)', fs.case && fs.case.kind === 'hint' && /Re = 20/.test(fs.case.fixLabel), fs.case && fs.case.fixLabel);
       S.plot = 'time'; WS.preset('blank'); await tick();

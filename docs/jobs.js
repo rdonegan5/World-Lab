@@ -53,6 +53,7 @@
     try {
       W.ws_flow_implicit(h, J.implicit);
       if (J.profile) W.ws_flow_profile(h, ...J.profile);
+      W.ws_flow_outline(h, J.outline ? M.put(J.outline) : 0);
       W.ws_flow_setup(h, M.put(J.solid), M.put(J.st), M.put(J.sa), J.nu, 0);
       const H = J.heat;
       W.ws_flow_heat(h, H && H.on ? 1 : 0, H ? H.alpha : 1, M.put(H ? H.sideT : [NaN, NaN, NaN, NaN]), M.put(H ? H.body : new Float64Array(n)), H ? H.t0 : 20, 0);
@@ -63,7 +64,13 @@
       M.release();
       const out = { steady: false, note: '', wake: { t: [], v: [] }, force: { x: [], y: [] } };
       // force of the fluid on all obstacles, per metre of depth and per unit density (×ρ for N/m)
-      const fp = W.ws_alloc(2), force = () => { W.ws_flow_body_force(h, 0, fp); const f = new Float64Array(W.memory.buffer, fp, 2); return [f[0], f[1]]; };
+      // (smooth outlines: the ring force of each body, summed)
+      const phibs = J.phibs ? J.phibs.map(p => { const q = W.ws_alloc(p.length); new Float64Array(W.memory.buffer, q, p.length).set(p); return [q, p.length]; }) : null;
+      const fp = W.ws_alloc(2), force = () => {
+        if (!phibs) { W.ws_flow_body_force(h, 0, fp); const f = new Float64Array(W.memory.buffer, fp, 2); return [f[0], f[1]]; }
+        let fx = 0, fy = 0; for (const [q] of phibs) { W.ws_flow_outline_force(h, q, fp); const f = new Float64Array(W.memory.buffer, fp, 2); fx += f[0]; fy += f[1]; }
+        return [fx, fy];
+      };
       if (R.kind === 'time') {
         const [px, py] = R.probe, i = Math.min(nx - 1, Math.max(0, Math.floor(px / dx))), j = Math.min(ny, Math.max(0, Math.round(py / dy)));
         const nv = nx * (ny + 1), vp = W.ws_alloc(nv), vv = () => new Float64Array(W.memory.buffer, vp, nv);
@@ -96,7 +103,7 @@
       out.speed = M.take(n, p => W.ws_flow_field(h, 4, p));
       out.T = H && H.on ? M.take(n, p => W.ws_flow_field(h, 7, p)) : null;
       out.gets = Array.from({ length: 16 }, (_, k) => get(k));
-      out.forceEnd = force(); W.ws_free(fp, 2);
+      out.forceEnd = force(); W.ws_free(fp, 2); if (phibs) phibs.forEach(([q, n]) => W.ws_free(q, n));
       out.sideHeat = [0, 1, 2, 3].map(s => W.ws_flow_side_heat(h, s));
       out.nusselt = J.nusseltCol && H && H.on ? W.ws_flow_nusselt(h, J.nusseltCol[0], J.nusseltCol[1]) : NaN;
       return out;

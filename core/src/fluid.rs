@@ -1805,34 +1805,44 @@ impl Flow {
                 }
             }
         }
-        // the driving force on every active face (as the scheme applies it), and along a periodic
-        // direction, where it stands for a mean pressure drop, its push on the body's area
+        // the driving force. Along a periodic direction it stands for a mean pressure drop: as the
+        // scheme applies it, on every active face, plus its push on the body's area. Otherwise
+        // (gravity-like) the pressure carries its hydrostatic part, and ψ f over the fluid is
+        // ∫ψ over every face slot less the body's area: at rest the force is then Archimedes' on
+        // the body's area (the outline's, or the staircase's cells) whatever the ring.
         if self.force != [0.0; 2] {
             let mut body = 0.0;
             for j in 0..ny {
                 for i in 0..nx {
-                    body += (1.0 - frac_pos([phib[j * n1 + i], phib[j * n1 + i + 1], phib[(j + 1) * n1 + i], phib[(j + 1) * n1 + i + 1]])) * area;
+                    let q = [phib[j * n1 + i], phib[j * n1 + i + 1], phib[(j + 1) * n1 + i], phib[(j + 1) * n1 + i + 1]];
+                    body += if self.outline() { 1.0 - frac_pos(q) } else if self.solid[j * nx + i] && q.iter().sum::<f64>() < 0.0 { 1.0 } else { 0.0 } * area;
                 }
             }
+            let (mut au, mut su, mut av, mut sv) = (0.0, 0.0, 0.0, 0.0);
             for j in 0..ny {
                 for i in 0..=nx {
-                    if self.uk[self.ui(i, j)] == ACTIVE {
-                        f[0] += self.force[0] * pu(i, j) * area;
+                    let k = self.ui(i, j);
+                    if (1..nx).contains(&i) || (px && i == 0) {
+                        su += pu(i, j) * area;
+                    }
+                    if self.uk[k] == ACTIVE {
+                        au += pu(i, j) * area;
                     }
                 }
             }
             for j in 0..=ny {
                 for i in 0..nx {
-                    if self.vk[self.vi(i, j)] == ACTIVE {
-                        f[1] += self.force[1] * pv(i, j) * area;
+                    let k = self.vi(i, j);
+                    if (1..ny).contains(&j) || (py && j == 0) {
+                        sv += pv(i, j) * area;
+                    }
+                    if self.vk[k] == ACTIVE {
+                        av += pv(i, j) * area;
                     }
                 }
             }
-            for (d, per) in [(0, px), (1, py)] {
-                if per {
-                    f[d] += self.force[d] * body;
-                }
-            }
+            f[0] += self.force[0] * if px { au + body } else { su - body };
+            f[1] += self.force[1] * if py { av + body } else { sv - body };
         }
         // ψ ∂u/∂t on the open velocity faces
         let rate = |d: &[f64], d0: &[f64], k: usize| -> f64 {
