@@ -171,9 +171,8 @@ it) per metre of depth and the coefficients c = 2F/(ρU²D), U the mean inflow s
 size across the flow; the grid error estimate includes them. Exact checks (`core/tests/forces.rs`):
 a strip of obstacle cells as the lower wall of a force-driven periodic channel carries exactly the
 wall shear G·h/2 (1e-9); a body in fluid at rest under a uniform force feels exactly Archimedes'
-force on its staircase area; a block in a periodic channel closes the momentum balance (to 5e-6:
-next to a body the MUSCL stencil mirrors ghost values per face, so advection is not exactly
-conservative there). Benchmarks (Schäfer & Turek 1996, the same channel and cylinder as below):
+force on its staircase area; a block in a periodic channel closes the momentum balance (to round-off,
+advection included). Benchmarks (Schäfer & Turek 1996, the same channel and cylinder as below):
 - **2D-1, Re = 20, steady** (new example **Drag on a cylinder (steady)**, `?preset=turek1`): c_D on
   5 / 10 / 20 / 40 cells per diameter 5.833 / 5.665 / 5.608 / **5.603**: within 0.5% of the benchmark
   from 20 cells on (the GCI band ±0.11 of the 10-cell grid covers its 1.5% error), but levelling off
@@ -186,6 +185,8 @@ conservative there). Benchmarks (Schäfer & Turek 1996, the same channel and cyl
   0.879 is still 12% low on 20 cells and rising: the lift needs a smoother outline than a staircase
   of cells gives at an affordable grid (an immersed or cut-cell boundary would be the fix). St 0.3036
   on 20 cells, inside its range. The page's check shows St, c_D,max and c_L,max with their ranges.
+  (Staircase numbers from before the conservative advection; rerun since on 5 / 10 / 20 cells, 2D-1
+  gives c_D 5.848 / 5.664 / 5.600 and c_L −0.253 / 0.0166 / 0.0120: within 0.3% of the above.)
 The page's coarse runs equal the WASM solver run directly on the same grid (self-test).
 
 **Smooth outlines (cut cells), on by default.** Air-flow obstacles keep their true polygon outline
@@ -201,16 +202,25 @@ from a ring round each body (`Flow::outline_force`, `ws_flow_outline_force`): ψ
 body and falls smoothly to 0 before any side or other body, and the force is the scheme's own
 momentum fluxes and pressure where ψ changes, less ψ ∂u/∂t: the momentum the fluid loses to the
 body, the discrete form of the volume integral the benchmark's reference values were computed with.
-On a staircase it equals `body_force` to 0.11% (the ring also counts the momentum the MUSCL stencil
-gains or loses next to the wall); at rest it is Archimedes' force on the outline's true area (0.1%).
+On a staircase it equals `body_force` to round-off; at rest it is Archimedes' force on the outline's
+true area (0.1%). The ring's outer edge stays a cell inside the gap to the walls (0.9 × the gap alone
+let the faces next to a wall count part of its shear: 0.11% too much on a small box).
+Momentum advection is conservative next to bodies too: both faces of an interface build the same
+MUSCL stencil, a buried value taking the ghost of the face next to it (`Flow::far`), so each flux
+leaves one face exactly as it enters the other (before, each face mirrored its own value into the
+obstacle: a 5e-6 leak in the momentum balance, which held the 2D-2 lift 14% low).
 Native grid study (`cargo run --release --example forcebench -- 1 o 5 10 20 40`):
-- **2D-1:** c_D 5.593 / 5.505 / 5.552 / **5.573** on 5 / 10 / 20 / 40 cells per diameter: from 10
-  cells on it rises steadily (order ≈ 1.1) into the range 5.57–5.59 (the staircase levels off at
-  5.603, above it); c_L 0.229 / 0.0114 / **0.0106 / 0.0105**, inside 0.0104–0.0110 from 20 cells on
-  (the staircase's is 0.0122 / 0.0116). `turek_2d1_with_a_smooth_outline` checks 20 cells.
-- **2D-2:** c_D,max 3.289 / 3.068, c_L,max 0.867 / 0.857, St 0.3026 / 0.3078 on 10 / 20 cells: St
-  within 1% of its range, but the peaks are low (5% and 14% on 20 cells) and the lift is not
-  converging towards 1.0, so the oscillating force stays information, not a validation.
+- **2D-1:** c_D 5.597 / **5.576 / 5.576** on 10 / 20 / 40 cells per diameter, inside the range
+  5.57–5.59 from 20 cells on (the staircase levels off at 5.603, above it); c_L 0.0096 / 0.0103 /
+  **0.0105**, rising into 0.0104–0.0110 (1% below it on 20 cells, inside on 40; the staircase's is
+  0.0120 / 0.0116). `turek_2d1_with_a_smooth_outline` checks 20 cells (drag within 0.6%, lift
+  within 2% of its range).
+- **2D-2** (peaks once the shedding has settled, t 6–14 s): c_D,max 3.286 / **3.231**, c_L,max
+  1.002 / **0.990** on 20 / 40 cells, St 0.3000 on 20: on 40 cells both peaks are inside the ranges
+  3.22–3.24 and 0.99–1.01 (the lift at the lower edge), on 20 the lift and St are inside and the
+  drag is 1.4% high. (Before the conservative advection: c_D,max 3.068, c_L,max 0.857 on 20.) One
+  grid pair and no automated check (40 cells takes ~2 h), so the oscillating force is still shown
+  as information.
 
 **Reading the result** (side panel): a plain-language reading of what is on screen. Heat:
 where the hottest and coolest points are, how far heat has spread (√(αt)) and the Fourier
@@ -356,7 +366,7 @@ Screenshots: `shots/` (`node tools/shots.mjs name="preset=cantilever" ...`).
 ## Tests
 
 `sh check.sh` runs everything:
-- `cargo test --release`: 49 tests (smooth outlines: a box on cell faces is exactly its staircase, the ring force closes the momentum balance and gives Archimedes on the true area, Schäfer–Turek 2D-1 on 20 cells with a smooth outline: drag within 0.6%, lift inside its range; forces on obstacles: wall shear on an obstacle strip, Archimedes at rest, the momentum balance of a block in a periodic channel, the Schäfer–Turek 2D-1 drag grid study on 5/10/20 cells: band covering the error, 20 cells within 0.6% of the benchmark; multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
+- `cargo test --release`: 49 tests (smooth outlines: a box on cell faces is exactly its staircase, the ring force closes the momentum balance and gives Archimedes on the true area, Schäfer–Turek 2D-1 on 20 cells with a smooth outline: drag within 0.6%, lift within 2% of its range; forces on obstacles: wall shear on an obstacle strip, Archimedes at rest, the momentum balance of a block in a periodic channel, the Schäfer–Turek 2D-1 drag grid study on 5/10/20 cells: band covering the error, 20 cells within 0.6% of the benchmark; multigrid vs MIC(0) on masked Poisson problems; heat: space/time convergence orders, adaptive
   tolerance, energy balance; solid: tension and thermal patch tests, pure bending,
   cantilever, a free strip with a linear temperature (exact curvature, error 1/n², stress-free in the limit,
   plane stress and strain), the bimetal strip vs Timoshenko to 1e-6; air flow: Poiseuille second-order convergence, Ghia cavity, mass

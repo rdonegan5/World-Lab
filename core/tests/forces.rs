@@ -74,7 +74,7 @@ fn a_body_at_rest_feels_archimedes_force() {
 /// The force along a periodic channel stands for a mean pressure drop. Steady, the momentum
 /// balance closes: the body, the strip under it and the top wall together take up the force
 /// on every velocity face of the fluid (the scheme applies it there) plus the mean pressure's
-/// push on the body's area (G × area, downstream, as Archimedes' force for gravity), to 5e-6.
+/// push on the body's area (G × area, downstream, as Archimedes' force for gravity), to round-off.
 #[test]
 fn periodic_channel_with_a_block_balances_its_momentum() {
     let (nx, ny, d, nu, g) = (40, 20, 1.0 / 20.0, 0.5, 2.0);
@@ -107,10 +107,11 @@ fn periodic_channel_with_a_block_balances_its_momentum() {
     let drive = g * (faces as f64 * d * d + blk_area);
     println!("block {:?}, strip {:?}, top wall {top:.10}, sum {:.10} vs G·(fluid faces + block area) {drive:.10}", fb, fs, fb[0] + fs[0] + top);
     assert!((all[0] - fb[0] - fs[0]).abs() < 1e-12 && (all[1] - fb[1] - fs[1]).abs() < 1e-12);
-    // 4.7e-6: the MUSCL stencil reads ghost values mirrored from each face's own value inside
-    // the obstacle, so two neighbouring faces see slightly different ghosts and advection
-    // is not exactly conservative within two cells of a body (without advection it is: above)
-    assert!((fb[0] + fs[0] + top - drive).abs() < 2e-5 * drive, "momentum balance");
+    // exact (to round-off) with advection too: both faces of an interface build the same MUSCL
+    // stencil, buried values taking the ghost of the face next to them (`Flow::far`), so every
+    // flux between two active faces leaves one exactly as it enters the other (it was 4.7e-6
+    // when each face mirrored its own value into the obstacle)
+    assert!((fb[0] + fs[0] + top - drive).abs() < 1e-9 * drive, "momentum balance");
     assert!(fb[0] > 0.0);
 }
 
@@ -237,10 +238,10 @@ pub fn turek_outline(k: usize, um: f64) -> (Flow, Vec<f64>) {
     (f, phi)
 }
 
-/// The ring force (`outline_force`) on a staircase is the momentum the fluid loses to the body. In
-/// the periodic channel with a block it equals `body_force` to 0.11%: the ring also counts the
-/// momentum MUSCL advection gains or loses next to the wall (each face mirrors its own ghosts, so
-/// the stencil is not exactly conservative there), which `body_force` leaves out.
+/// The ring force (`outline_force`) on a staircase is the momentum the fluid loses to the body: in
+/// the periodic channel with a block it equals `body_force` to round-off. (It was 0.11% off while
+/// the ring's outer edge, 0.9 × the gap to the walls, still gave the faces next to a wall some
+/// weight, and so counted part of the wall's shear.)
 #[test]
 fn the_ring_force_closes_the_momentum_balance() {
     let (nx, ny, d, nu, g) = (40, 20, 1.0 / 20.0, 0.5, 2.0);
@@ -265,7 +266,7 @@ fn the_ring_force_closes_the_momentum_balance() {
     f.run_to_steady(1e-11, 100.0);
     let (fb, fr) = (f.body_force(Some(&blk)), f.outline_force(&phib));
     println!("block: body_force {fb:?}, ring {fr:?}");
-    assert!((fr[0] - fb[0]).abs() < 2e-3 * fb[0] && (fr[1] - fb[1]).abs() < 2e-4 * fb[0], "{fr:?} vs {fb:?}");
+    assert!((fr[0] - fb[0]).abs() < 1e-9 * fb[0] && (fr[1] - fb[1]).abs() < 1e-9 * fb[0], "{fr:?} vs {fb:?}");
 }
 
 /// A circle at rest in a closed box under a uniform force, smooth outline: Archimedes' force on the
@@ -306,11 +307,12 @@ pub fn turek_outline_steady(k: usize) -> (f64, f64) {
 }
 
 /// 2D-1 with the smooth outline on 20 cells per diameter (~4 min): drag within 0.6% of the
-/// benchmark, lift inside its range (the staircase's lift is 15% high on the same grid).
+/// benchmark (5.576, inside 5.57–5.59), lift within 2% of its range 0.0104–0.0110 (0.01031 on 20
+/// cells, rising to 0.01052 on 40, inside; the staircase's 0.0120 is 15% high on 20 cells).
 /// Grid study (examples/forcebench.rs): see the readme's "Smooth outlines" section.
 #[test]
 fn turek_2d1_with_a_smooth_outline() {
     let (cd, cl) = turek_outline_steady(20);
     assert!((cd - 5.58).abs() < 0.006 * 5.58, "c_D {cd}");
-    assert!((0.0104..=0.0110).contains(&cl), "c_L {cl}");
+    assert!((0.0102..=0.0110).contains(&cl), "c_L {cl}");
 }

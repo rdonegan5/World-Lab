@@ -923,8 +923,8 @@ function cylHeat(cs) {
 }
 // native grid studies of the Schäfer–Turek cylinder (core/tests/forces.rs, examples/forcebench.rs): quoted in the check text
 const TUREK1 = { cd: [5.833, 5.665, 5.608, 5.603],
-    smooth: { k: [5, 10, 20, 40], cd: ['5.593', '5.505', '5.552', '5.573'], cl: ['0.229', '0.0114', '0.0106', '0.0105'], note: 'From 10 cells on the drag rises steadily (first order) into the benchmark range, 5.573 on 40 cells (the staircase levels off 0.24% above it), and the lift is inside its range from 20 cells on (the staircase\'s is 15% high on 20).' } },
-  TUREK2 = { cd20: 3.204, cl20: 0.879, smooth: { k: [10, 20], cd: ['3.289', '3.068'], cl: ['0.867', '0.857'], st: ['0.3026', '0.3078'], note: 'St is within 1% of the range, but the peaks are low on 20 cells (c_D,max 5%, c_L,max 14%): the oscillating force is not validated yet (information).' } };
+    smooth: { k: [10, 20, 40], cd: ['5.597', '5.576', '5.576'], cl: ['0.0096', '0.0103', '0.0105'], note: 'The drag is inside the benchmark range from 20 cells on (the staircase levels off 0.24% above it); the lift rises into its range, 1% below it on 20 cells and inside on 40 (the staircase\'s is 15% high on 20).' } },
+  TUREK2 = { cd20: 3.204, cl20: 0.879, smooth: { k: [20, 40], cd: ['3.286', '3.231'], cl: ['1.002', '0.990'], st: ['0.3000', 'not measured'], note: 'On 40 cells both peaks are inside the benchmark ranges (the lift at the lower edge, 0.990), on 20 cells the lift is inside and the drag 1.4% high, St inside. One grid pair, no automated check yet: the oscillating force is shown as information.' } };
 // de Vahl Davis (1983) benchmark, square cavity heated from the side, Pr = 0.71: mean Nusselt number, peak u on the vertical
 // centreline (units α/H) and where, peak v on the horizontal centreline and where; n = cells across for about 1% in Nu here
 const DVD = { 3: { nu: 1.118, u: 3.649, yu: 0.813, v: 3.697, xv: 0.178, n: 24 }, 4: { nu: 2.243, u: 16.178, yu: 0.823, v: 19.617, xv: 0.119, n: 40 },

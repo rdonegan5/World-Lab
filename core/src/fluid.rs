@@ -715,6 +715,33 @@ impl Flow {
         q
     }
 
+    /// The kind of u (or v) face (a, b), wrapping round periodic sides; None outside the domain.
+    #[inline]
+    fn kind_at(&self, is_u: bool, a: isize, b: isize) -> Option<u8> {
+        let (nx, ny) = (self.nx as isize, self.ny as isize);
+        let (ni, nj) = if is_u { (nx + 1, ny) } else { (nx, ny + 1) };
+        let a = if self.px() { a.rem_euclid(nx) } else { a };
+        let b = if self.py() { b.rem_euclid(ny) } else { b };
+        (a >= 0 && b >= 0 && a < ni && b < nj).then(|| (if is_u { &self.uk } else { &self.vk })[(b * ni + a) as usize])
+    }
+
+    /// One flux per interface: the second neighbour (a2, b2) in the stencil of a face, beyond its
+    /// first neighbour (a, b) of value `q1`. When (a, b) is active and (a2, b2) buried, the
+    /// interface between the face and (a, b) appears in both their momentum updates, so (a2, b2)
+    /// takes the ghost (a, b) itself uses (its no-slip mirror −q1, or with a smooth outline the
+    /// ghost that puts u = 0 there): both faces then reconstruct the same value and the flux leaves
+    /// one exactly as it enters the other. Otherwise `x` (the face's own ghost or a real value).
+    #[inline]
+    fn far(&self, is_u: bool, a: isize, b: isize, q1: f64, a2: isize, b2: isize, x: f64) -> f64 {
+        if self.kind_at(is_u, a2, b2) != Some(BURIED) || self.kind_at(is_u, a, b) != Some(ACTIVE) {
+            return x;
+        }
+        match self.wall_at(is_u, a, b, a2, b2) {
+            Some(t) => -q1 * (1.0 - t.max(0.5)) / t.max(0.5),
+            None => -q1,
+        }
+    }
+
     /// The level set at the centre of u (or v) face (i, j).
     #[inline]
     fn face_phi(&self, is_u: bool, i: usize, j: usize) -> f64 {
@@ -924,6 +951,8 @@ impl Flow {
                 let (ii, jj, c) = (i as isize, j as isize, u[k]);
                 let g = |a: isize, b: isize| self.ug(u, a, b, c);
                 let [w2, w1, e1, e2, s2, s1, n1, n2] = self.adv_ghosts(true, i, j, c, [g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
+                let (w2, e2) = (self.far(true, ii - 1, jj, w1, ii - 2, jj, w2), self.far(true, ii + 1, jj, e1, ii + 2, jj, e2));
+                let (s2, n2) = (self.far(true, ii, jj - 1, s1, ii, jj - 2, s2), self.far(true, ii, jj + 1, n1, ii, jj + 2, n2));
                 let ue = 0.5 * (c + e1);
                 let uw = 0.5 * (w1 + c);
                 let vn = 0.5 * (v[self.vi(im, j + 1)] + v[self.vi(i, j + 1)]);
@@ -944,6 +973,8 @@ impl Flow {
                 let (ii, jj, c) = (i as isize, j as isize, v[k]);
                 let g = |a: isize, b: isize| self.vg(v, a, b, c);
                 let [w2, w1, e1, e2, s2, s1, n1, n2] = self.adv_ghosts(false, i, j, c, [g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
+                let (w2, e2) = (self.far(false, ii - 1, jj, w1, ii - 2, jj, w2), self.far(false, ii + 1, jj, e1, ii + 2, jj, e2));
+                let (s2, n2) = (self.far(false, ii, jj - 1, s1, ii, jj - 2, s2), self.far(false, ii, jj + 1, n1, ii, jj + 2, n2));
                 let vn = 0.5 * (c + n1);
                 let vs = 0.5 * (s1 + c);
                 let ue = 0.5 * (u[self.ui(i + 1, jm)] + u[self.ui(i + 1, j)]);
@@ -1502,9 +1533,8 @@ impl Flow {
     /// It is the momentum the scheme hands to the obstacle each second: the pressure on the
     /// faces between fluid and obstacle cells plus the advective and viscous fluxes from
     /// active velocity faces into faces at or inside an obstacle (whose velocity is held at
-    /// zero). So it closes the domain's momentum balance: exactly for viscous flow and at
-    /// rest (wall shear, Archimedes), to ~5e-6 with advection (the MUSCL stencil mirrors
-    /// ghost values per face, so it is not exactly conservative next to a body). Along a
+    /// zero). So it closes the domain's momentum balance exactly (to round-off), advection
+    /// included: both faces of an interface build the same MUSCL stencil (`far`). Along a
     /// periodic direction the driving force is a mean pressure drop and pushes the body's
     /// area too. The geometry is the staircase of cells, so the force converges at first to
     /// second order in the cell size towards the smooth body's (Schäfer–Turek check).
@@ -1671,13 +1701,12 @@ impl Flow {
     /// (F_i the scheme's advective + viscous flux between neighbouring faces a → b, f the driving
     /// force), the discrete form of the volume integral the Schäfer–Turek reference values were
     /// computed with (John 2004). Only faces where ψ changes enter, away from the wall, so it needs
-    /// nothing from the outline treatment: on a staircase it equals `body_force` (to its 5e-6
-    /// non-conservation), and it works the same for smooth outlines (cut cells). ∂u/∂t (small near a
+    /// nothing from the outline treatment: on a staircase it equals `body_force` (to round-off), and it works the same for smooth outlines (cut cells). ∂u/∂t (small near a
     /// no-slip wall) is the last two steps' change extrapolated to the current time.
     ///
     /// `phib`: a signed distance to this body at the (nx+1)·(ny+1) cell corners (index
     /// j·(nx+1)+i, negative inside). ψ = 1 up to distance δ₁, then ½(1 + cos) down to 0 at δ₂ =
-    /// 0.9 × the gap to the nearest side or other obstacle cell, δ₁ = max(0.3 δ₂, 1.5 cells).
+    /// min(0.9 × the gap to the nearest side or other obstacle cell, the gap less a cell), δ₁ = max(0.3 δ₂, 1.5 cells).
     /// [NaN, NaN] when that leaves the ring fewer than 3 cells wide.
     pub fn outline_force(&self, phib: &[f64]) -> [f64; 2] {
         let (nx, ny, dx, dy) = (self.nx, self.ny, self.dx, self.dy);
@@ -1704,7 +1733,9 @@ impl Flow {
                 }
             }
         }
-        let d2 = 0.9 * gap;
+        // ψ = 0 on every face next to a side or another body: the inner corners of those faces are
+        // a cell closer than the gap, so 0.9 × gap alone let a little wall shear into the ring
+        let d2 = (0.9 * gap).min(gap - h);
         let d1 = (0.3 * d2).max(1.5 * h);
         if !(d2 - d1 >= 3.0 * h) {
             return [f64::NAN; 2];
@@ -1746,6 +1777,7 @@ impl Flow {
                     if sg != sf {
                         let [w2, w1, e1, e2, ..] = self.adv_ghosts(true, i, j, c, [g(ii - 2, jj), g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), 0.0, 0.0, 0.0, 0.0]);
                         let _ = w2;
+                        let e2 = self.far(true, ii + 1, jj, e1, ii + 2, jj, e2);
                         let ue = 0.5 * (c + e1);
                         f[0] += (ue * face(w1, c, e1, e2, ue) - nu * (e1 - c) / dx) * dy * (sg - sf);
                     }
@@ -1755,6 +1787,7 @@ impl Flow {
                     if sg != sf {
                         let [_, _, _, _, s2, s1, n1, n2] = self.adv_ghosts(true, i, j, c, [0.0, 0.0, 0.0, 0.0, g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
                         let _ = s2;
+                        let n2 = self.far(true, ii, jj + 1, n1, ii, jj + 2, n2);
                         let vn = 0.5 * (v[self.vi(im, j + 1)] + v[self.vi(i.min(nx - 1), j + 1)]);
                         f[0] += (vn * face(s1, c, n1, n2, vn) - nu * (n1 - c) / dy) * dx * (sg - sf);
                     }
@@ -1776,6 +1809,7 @@ impl Flow {
                     let sg = pv(a, b);
                     if sg != sf {
                         let [_, _, _, _, _, s1, n1, n2] = self.adv_ghosts(false, i, j, c, [0.0, 0.0, 0.0, 0.0, g(ii, jj - 2), g(ii, jj - 1), g(ii, jj + 1), g(ii, jj + 2)]);
+                        let n2 = self.far(false, ii, jj + 1, n1, ii, jj + 2, n2);
                         let vn = 0.5 * (c + n1);
                         f[1] += (vn * face(s1, c, n1, n2, vn) - nu * (n1 - c) / dy) * dx * (sg - sf);
                     }
@@ -1784,6 +1818,7 @@ impl Flow {
                     let sg = pv(a, b);
                     if sg != sf {
                         let [_, w1, e1, e2, ..] = self.adv_ghosts(false, i, j, c, [0.0, g(ii - 1, jj), g(ii + 1, jj), g(ii + 2, jj), 0.0, 0.0, 0.0, 0.0]);
+                        let e2 = self.far(false, ii + 1, jj, e1, ii + 2, jj, e2);
                         let ue = 0.5 * (u[self.ui(i + 1, jm)] + u[self.ui(i + 1, j.min(ny - 1))]);
                         f[1] += (ue * face(w1, c, e1, e2, ue) - nu * (e1 - c) / dx) * dy * (sg - sf);
                     }

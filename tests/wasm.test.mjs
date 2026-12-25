@@ -349,7 +349,7 @@ test('body force (ws_flow_body_force): Archimedes exact at rest; per-body masks 
   const R = J.flow(W, { g: { nx, ny, dx, dy }, profile: [1, 0, 0, 0], solid: sm, st: Float64Array.from([1, 2, 0, 0]), sa: Float64Array.from([U, 0, 0, 0]), nu, implicit: 2, heat: null, cond: null,
     buoy: [0, 0, 0], force: [0, 0], tg: 0, run: { kind: 'steady', L: 2.2, U, tspan: 1, directT: false, tMax: 300 } }, () => {});
   const cd = R.forceEnd[0] / (0.5 * U * U * D);
-  assert.ok(R.steady && Math.abs(cd / 5.8334 - 1) < 1e-3, `c_D ${cd} (native 5.8334 on this grid)`);
+  assert.ok(R.steady && Math.abs(cd / 5.8481 - 1) < 1e-3, `c_D ${cd} (native 5.8481 on this grid)`);
 });
 
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);

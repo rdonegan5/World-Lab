@@ -66,12 +66,22 @@ fn main() {
             let (mut bdm, mut blm) = (f64::MIN, f64::MIN);
             let mut t = 0.0;
             let (mut ups, mut prev) = (vec![], 0.0);
-            while t < 10.0 - 1e-9 {
+            // T_END (default 10 s): the peaks are taken over the last 4 s; the lift amplitude of
+            // each second is printed so one sees whether the shedding has settled
+            let t_end: f64 = std::env::var("T_END").ok().and_then(|x| x.parse().ok()).unwrap_or(10.0);
+            let (mut wmax, mut wdmax) = (f64::MIN, f64::MIN);
+            while t < t_end - 1e-9 {
                 t += 0.002;
                 f.advance_to(t, 10_000_000);
                 let fc = f.outline_force(&phi);
                 let (cd, cl) = (fc[0] * q, fc[1] * q);
-                if t > 6.0 {
+                wmax = wmax.max(cl);
+                wdmax = wdmax.max(cd);
+                if ((t + 1e-9) % 1.0) < 0.002 {
+                    println!("  k={k} t {t:.0}: cLmax {wmax:.4} cDmax {wdmax:.4} over the last second");
+                    (wmax, wdmax) = (f64::MIN, f64::MIN);
+                }
+                if t > t_end - 4.0 {
                     let fb = f.body_force(None);
                     bdm = bdm.max(fb[0] * q);
                     blm = blm.max(fb[1] * q);
