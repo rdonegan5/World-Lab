@@ -14,5 +14,7 @@
   s.setAttribute('data-app', FEEDBACK.app);
   s.setAttribute('data-version', FEEDBACK.version);
   s.setAttribute('data-endpoint', FEEDBACK.endpoint);
+  // the tab sits in the header (index.html #feedbackSlot), never over the canvas or controls
+  s.setAttribute('data-slot', '#feedbackSlot');
   document.head.appendChild(s);
 })();

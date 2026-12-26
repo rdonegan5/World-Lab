@@ -13,7 +13,14 @@
   --heat: #e76624; --solid: #9887ef; --air: #00a888;
   --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* the feedback tab (feedback.js, slotted in the header) takes its look from these */
+  --fb-font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  --fb-surface: var(--surface); --fb-surface-2: var(--surface-2); --fb-surface-3: var(--surface-3);
+  --fb-ink: var(--ink); --fb-ink-2: var(--ink-2); --fb-line: var(--axis); --fb-ring: var(--ring);
+  --fb-accent: var(--accent); --fb-crit: var(--crit);
+  --fb-radius: 6px; --fb-radius-lg: 12px; --fb-shadow: 0 10px 28px rgba(0,0,0,.55);
 }
+#feedbackSlot:empty { display: none; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); }
 header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-bottom: 1px solid var(--ring); flex-wrap: wrap; }
@@ -24,7 +31,7 @@ header h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
 .tabs button.on { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--axis); }
 .tabs button:disabled { opacity: .45; cursor: default; }
 .tabs small { color: var(--ink-2); }
-header .right { margin-left: auto; display: flex; gap: 8px; }
+header .right { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 12px; padding: 12px; height: calc(100vh - 54px); }
 @media (max-width: 1050px) { main { grid-template-columns: 1fr; height: auto; } #stageWrap { height: 70vh; } }
 .panel { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; }
@@ -147,6 +154,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     <button id="exBtn" class="primary">Examples</button>
     <button id="projBtn" title="Save this setup under a name, open a saved one, or keep it as a file">Projects</button>
     <button id="shareBtn" title="Copy a link that reopens this exact setup">Copy link</button>
+    <span id="feedbackSlot"></span>
   </span>
 </header>
 <main>

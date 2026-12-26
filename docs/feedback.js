@@ -7,7 +7,8 @@
  *           data-app="mapme" data-version="1.4.0"
  *           data-endpoint="https://cortex-cloudlink.you.workers.dev/api/feedback/<key>"></script>
  *
- * Optional: data-position="left" (default right), data-accent="#d46a8a", data-label="Feedback".
+ * Optional: data-slot="#selector" (put the tab inside that element instead of floating; styled by the page's
+ * --fb-* custom properties), data-position="left" (default right), data-accent="#d46a8a", data-label="Feedback".
  * In code: CortexFeedback.open(), .close(), .setScreen('Settings') for apps whose screens
  * aren't in the address.
  *
@@ -183,6 +184,19 @@
         '.msg{font-size:13px;color:#b3261e;min-height:1em}',
         '.done{font-size:15px;font-weight:600;padding:14px 0;text-align:center}',
         '@media (prefers-color-scheme:dark){.panel{background:#1f242b;color:#e8ecf1}select,textarea{background:#14181d;border-color:#3a434e}.fine{color:#9aa5b1}.msg{color:#ff8a80}}',
+        // slotted: the page gives the tab a place (data-slot) so it never floats over content, and its look
+        // comes from the page's --fb-* custom properties (they inherit through the shadow root)
+        '.slot{position:relative;display:inline-block;font:var(--fb-font,14px/1.45 system-ui,sans-serif)}',
+        '.slot *{font-family:inherit}',
+        '.slot .tab{position:static;opacity:1;font:inherit;font-weight:400;padding:4px 8px;border-radius:var(--fb-radius,6px);color:var(--fb-ink,#efefef);background:var(--fb-surface-2,#222);border:1px solid var(--fb-line,#474747);box-shadow:none}',
+        '.slot .tab:hover,.slot .tab[aria-expanded="true"]{background:var(--fb-surface-3,#2a2a2a)}',
+        '.slot .panel{position:absolute;top:calc(100% + 6px);bottom:auto;right:0;left:auto;z-index:40;width:min(340px,calc(100vw - 24px));background:var(--fb-surface,#191919);color:var(--fb-ink,#efefef);border:1px solid var(--fb-ring,rgba(255,255,255,.1));border-radius:var(--fb-radius-lg,12px);box-shadow:var(--fb-shadow,0 10px 28px rgba(0,0,0,.55));font:inherit}',
+        '.slot select,.slot textarea{background:var(--fb-surface-2,#222);border-color:var(--fb-line,#474747);border-radius:var(--fb-radius,6px);color:inherit}',
+        '.slot .fine{color:var(--fb-ink-2,#9c9c9c)}',
+        '.slot .msg{color:var(--fb-crit,#dc3c3d)}',
+        '.slot .send{border-radius:var(--fb-radius,6px);background:var(--fb-accent,var(--acc,#338ced));padding:4px 14px}',
+        '.slot .x{border-radius:var(--fb-radius,6px)}',
+        '.slot select:focus,.slot textarea:focus,.slot button:focus-visible{outline-color:var(--fb-accent,#338ced)}',
     ].join('\n');
 
     function el(doc, tag, attrs, text) {
@@ -211,7 +225,9 @@
         // the shadow root keeps its styles and the page's apart; browsers without it (pre-2020) get no tab
         if (!host.attachShadow) return null;
         var root = host.attachShadow({ mode: 'open' });
-        var wrap = el(doc, 'div', { class: opts.position === 'left' ? 'left' : 'right' });
+        var slotEl = null;
+        try { slotEl = opts.slot ? (typeof opts.slot === 'string' ? doc.querySelector(opts.slot) : opts.slot) : null; } catch (e) { slotEl = null; }
+        var wrap = el(doc, 'div', { class: slotEl ? 'slot' : (opts.position === 'left' ? 'left' : 'right') });
         // CSSOM, not a style attribute: a strict CSP (no 'unsafe-inline') allows it
         if (opts.accent && /^#[0-9a-f]{3,8}$/i.test(opts.accent) && wrap.style && wrap.style.setProperty) wrap.style.setProperty('--acc', opts.accent);
         // a constructed stylesheet passes style-src 'self'; a <style> element is the fallback for old browsers
@@ -292,7 +308,9 @@
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault && e.preventDefault(); submit(); }
         });
 
-        doc.body.appendChild(host);
+        // outside clicks close the slotted panel (it drops down like a menu)
+        if (slotEl) doc.addEventListener('mousedown', function (e) { if (!panel.hidden && e.target !== host && !(host.contains && host.contains(e.target))) close(); });
+        (slotEl || doc.body).appendChild(host);
 
         // the offline queue: when the connection comes back, a while after loading, and every minute while waiting
         function retry() { if (c.queue().length) c.flush(); }
@@ -333,6 +351,7 @@
             position: script.getAttribute('data-position') || 'right',
             accent: script.getAttribute('data-accent') || '',
             label: script.getAttribute('data-label') || '',
+            slot: script.getAttribute('data-slot') || '',
         };
         var go = function () { if (!instance) instance = mount(opts); };
         if (doc.body) go(); else doc.addEventListener('DOMContentLoaded', go);
