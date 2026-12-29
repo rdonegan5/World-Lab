@@ -516,6 +516,54 @@
       check('Schäfer–Turek geometry off-benchmark: the hint goes to the nearer Re (20)', fs.case && fs.case.kind === 'hint' && /Re = 20/.test(fs.case.fixLabel), fs.case && fs.case.fixLabel);
       S.plot = 'time'; WS.preset('blank'); await tick();
     }
+    // 27. electrostatics: the shared elliptic solver against exact capacitors, through the page
+    {
+      WS.setPhysics('elec'); WS.preset('plates'); await tick();
+      let R = WS.elec();
+      check('electric field tab: active and the plates solved', document.body.className === 'elec' && S.physics === 'elec' && R && R.info.ok, R && JSON.stringify(R.info));
+      check('plates with glass: detected as the layered capacitor', R.case && R.case.kind === 'plates' && R.case.layers.length === 2 && R.case.onFaces, R.case && R.case.name);
+      check('layered capacitor: potential exact to round-off (layer boundary on a cell face)', R.err && R.err.main < 1e-9, R.err && R.err.main);
+      const Cex = WS.EPS0 * 0.02 / (0.004 / WS.MAT.glass.er + 0.006 / 1.00059);
+      check('layered capacitor: C = Q/ΔV = 2W/ΔV² = ε₀·width/Σ(t/ε_r), exactly', Math.abs(R.cap / Cex - 1) < 1e-9 && Math.abs(2 * R.info.energy / 1e4 / Cex - 1) < 1e-9, `${R.cap} ${2 * R.info.energy / 1e4} ${Cex}`);
+      check('Gauss: the plates carry equal and opposite charge (balance < 1e-9)', R.info.bal < 1e-9 && Math.abs(R.info.sideQ[2] + R.info.sideQ[3]) < 1e-9 * Math.abs(R.info.sideQ[3]), R.info.bal);
+      const ey = WS.lineData ? null : null; void ey;
+      const fg = R.ey[WS.elec().A.g.nx * 5 + 3], fa = R.ey[WS.elec().A.g.nx * 30 + 3];
+      check('across the glass the field drops by ε_r (D continuous)', Math.abs(fa / fg - WS.MAT.glass.er / 1.00059) < 1e-8, fa / fg);
+      WS.setTool('select'); WS.armBrush(1); S.brush.a = 50; WS.paintSide(3); WS.armBrush(null); R = WS.elec();
+      check('brush paints a box side: top at 50 V, still the exact case', S.elec.sides[3].t === 1 && S.elec.sides[3].a === 50 && R.case && R.case.kind === 'plates' && R.err.main < 1e-9, JSON.stringify(S.elec.sides[3]));
+      WS.renderStatus();
+      check('status shows the charges and the Gauss balance; reading names the capacitance', /charge balance \(Gauss\)/.test($('status').textContent) && /Capacitance/.test($('readBody').textContent), $('status').textContent.slice(0, 160));
+      S.shapes[0].rq = 2e-6; WS.apply(true); R = WS.elec();
+      check('charged glass layer: still exact (piecewise parabola), within 0.5% of the span', R.case && R.case.kind === 'plates' && R.case.charged && R.err.main < 5e-3 && R.info.bal < 1e-9, R.err && R.err.main);
+      const st = await WS.runStudy(), po = st && Math.log2(st.rows[1].max / st.rows[2].max);
+      check('charged layer: convergence study order ≈ 2', st && Math.abs(po - 2) < 0.2, po);
+      // coax: curved conductors with their true outlines
+      WS.preset('coax'); R = WS.elec();
+      check('coax: detected, capacitance within 0.15% of 2πε₀ε_r/ln(b/a)', R.case && R.case.kind === 'coax' && R.err.main < 1.5e-3, R.err && R.err.main);
+      check('coax: inner and outer conductors carry opposite charges', Math.abs(R.Q[0] + R.Q[1]) < 1e-9 * Math.abs(R.Q[1]) && R.Q[1] > 0, JSON.stringify(R.Q));
+      const smoothErr = R.err.main; S.elec.smooth = false; WS.apply(true); const stairErr = WS.elec().err.extra;
+      S.elec.smooth = true; WS.apply(true);
+      check('coax: staircase conductors are flagged in the check', /staircase/.test(stairErr) && smoothErr < 1.5e-3, stairErr.slice(0, 80));
+      WS.setTool('select'); click(0.025, 0.025); await tick();
+      check('inspector: the inner conductor offers its potential', S.sel && S.sel.s === 2 && $('s_V') && +$('s_V').value === 100, JSON.stringify(S.sel));
+      $('s_V').value = '200'; $('s_V').dispatchEvent(new Event('change')); await tick(); R = WS.elec();
+      check('doubling the potential doubles the charge, the capacitance stays', Math.abs(R.Q[1] / (2 * 18.44e-9) - 1) < 2e-3 && R.case.kind === 'coax' && R.err.main < 1.5e-3, `${R.Q[1]} ${R.err.main}`);
+      WS.saveHash(); const linkE = location.hash; WS.preset('plate'); WS.setPhysics('heat'); history.replaceState(null, '', linkE); WS.loadHash(); await tick();
+      check('share link restores the electric field setup', S.physics === 'elec' && S.shapes.length === 3 && S.shapes[2].V === 200 && WS.elec().case.kind === 'coax', `${S.physics} ${S.shapes.map(s => s.V)}`);
+      WS.preset('coax'); WS.addLine([0.025, 0.025], [0.05, 0.025]); const dl = WS.lineData(0);
+      let le = 0; dl.s.forEach((r, i) => { if (r > 0.006 && r < 0.019) le = Math.max(le, Math.abs(dl.f.phi_V[i] - 100 * Math.log(0.02 / r) / Math.log(4))); });
+      check('line probe (electric field): φ(r) follows the logarithm across the cable (0.5% of ΔV)', le < 0.5, le);
+      check('line CSV (electric field): potential and field components', /s_m,x_m,y_m,phi_V,E_V_m,Ex_V_m,Ey_V_m/.test(WS.csvText().split('\n')[0]), WS.csvText().split('\n')[0]);
+      S.lines = []; S.plot = 'time';
+      // no exact answer: the grid error estimate of the microstrip's capacitance
+      WS.preset('microstrip'); R = WS.elec();
+      check('microstrip: solved, no exact case, estimate offered', R.info.ok && !R.case && !!$('estBtn') && Number.isFinite(R.cap), R.cap);
+      S.N = 80; WS.apply(false); // the half grid (40) must still resolve the 0.5 mm strip
+      const es = await WS.runEstimate(), cr = es && es.rows && es.rows.find(r => /capacitance/.test(r.name)), pk = es && es.rows && es.rows.find(r => r.peak);
+      check('microstrip: the capacitance converges (band < 10%: the strip edges slow it to about first order), the corner field peak does not settle', cr && ['mono', 'osc', 'exact'].includes(cr.g.kind) && cr.g.err < 0.1 * cr.f[1] && pk && pk.g.kind !== 'exact', cr && `${cr.g.kind} p ${cr.g.p} ${cr.f} · peak ${pk && pk.g.kind}`);
+      check('material library: every material has an electrical property with a source', Object.values(WS.MAT).every(m => WS.SRC[m.es] && (m.cond || m.er >= 1)));
+      WS.setPhysics('heat'); WS.preset('blank'); await tick();
+    }
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);

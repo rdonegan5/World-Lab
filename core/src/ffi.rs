@@ -529,6 +529,116 @@ pub extern "C" fn ws_strouhal(re: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
+// Electrostatics (static). One call solves; the result lives behind a handle.
+// ---------------------------------------------------------------------------
+
+use crate::electro::{self, Electro, ElectroResult};
+
+/// Solve −∇·(ε₀ε_r∇φ) = ρ. Per-cell arrays (n = nx·ny): `er` relative permittivity, `rho` free
+/// charge density (C/m³), `cv` conductor potential (V; NaN = not a conductor), `cid` conductor
+/// number (≥ 0, for its charge). `wall`: null, or 4n values, the fraction of the distance from a
+/// free cell's centre to its neighbour's at which a conductor's true outline crosses (faces −x, +x,
+/// −y, +y; NaN = the shared face). `st`, `sa`: the four box sides (left, right, bottom, top):
+/// 0 insulating, 1 fixed potential a (V), 2 surface charge a (C/m²).
+///
+/// # Safety
+/// Pointers must reference arrays of the sizes above.
+#[no_mangle]
+pub unsafe extern "C" fn ws_es_solve(nx: u32, ny: u32, dx: f64, dy: f64, er: *const f64, rho: *const f64, cv: *const f64, cid: *const f64, wall: *const f64, st: *const f64, sa: *const f64) -> *mut ElectroResult {
+    let (nx, ny) = (nx as usize, ny as usize);
+    let n = nx * ny;
+    let mut es = Electro::new(nx, ny, dx, dy);
+    let (er, rho, cv, cid) = (sl(er, n), sl(rho, n), sl(cv, n), sl(cid, n));
+    for c in 0..n {
+        if cv[c].is_finite() {
+            es.set_conductor(c, cid[c].max(0.0) as i32, cv[c]);
+        } else {
+            es.set_dielectric(c, if er[c].is_finite() { er[c] } else { 1.0 }, if rho[c].is_finite() { rho[c] } else { 0.0 });
+        }
+    }
+    if !wall.is_null() {
+        es.p.wall = sl(wall, 4 * n).to_vec();
+    }
+    let (t, a) = (sl(st, 4), sl(sa, 4));
+    for k in 0..4 {
+        es.p.side[k] = electro::side_of(t[k] as u32, if a[k].is_finite() { a[k] } else { 0.0 });
+    }
+    Box::into_raw(Box::new(es.solve()))
+}
+
+/// # Safety
+/// `h` must come from `ws_es_solve` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn ws_es_free(h: *mut ElectroResult) {
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
+}
+
+/// Per-cell field into `out` (nx·ny values): 0 potential φ (V; conductors hold theirs), 1 Ex, 2 Ey,
+/// 3 |E| (V/m), 4 Dx, 5 Dy (C/m²); E and D are NaN in conductors.
+///
+/// # Safety
+/// `h` a live handle, `out` nx·ny values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_es_field(h: *mut ElectroResult, what: u32, out: *mut f64) {
+    let r = &*h;
+    let o = std::slice::from_raw_parts_mut(out, r.sol.u.len());
+    for (c, v) in o.iter_mut().enumerate() {
+        let (e, d) = (r.e[c], r.d[c]);
+        *v = match what {
+            0 => r.sol.u[c],
+            1 => e[0],
+            2 => e[1],
+            3 => e[0].hypot(e[1]),
+            4 => d[0],
+            5 => d[1],
+            _ => f64::NAN,
+        };
+    }
+}
+
+/// 0 ok (1/0), 1 CG iterations, 2 relative residual, 3 field energy ½∫ε|E|² (J/m), 4 charge balance
+/// mismatch (conductors + sides + free charge, relative), 5 unknowns, 6 anchored (1 = some potential
+/// is fixed), 7 free charge in the dielectrics (C/m), 8..11 charge on the sides left, right, bottom,
+/// top (C/m), 12 number of conductors.
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_es_get(h: *mut ElectroResult, what: u32) -> f64 {
+    let r = &*h;
+    match what {
+        0 => r.sol.ok as u32 as f64,
+        1 => r.sol.iters as f64,
+        2 => r.sol.res,
+        3 => r.sol.energy,
+        4 => r.sol.balance(),
+        5 => r.sol.unknowns as f64,
+        6 => r.sol.anchored as u32 as f64,
+        7 => r.sol.source,
+        8..=11 => r.side_charge(what as usize - 8),
+        12 => r.sol.group_out.len() as f64,
+        _ => f64::NAN,
+    }
+}
+
+/// Charge on conductor k per metre of depth (C/m): the electric flux leaving it.
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_es_charge(h: *mut ElectroResult, k: u32) -> f64 {
+    (*h).charge(k as usize)
+}
+
+/// Vacuum permittivity ε₀ (F/m), so the page uses the same constant as the solver.
+#[no_mangle]
+pub extern "C" fn ws_eps0() -> f64 {
+    electro::EPS0
+}
+
+// ---------------------------------------------------------------------------
 // Live simulation API used by the web page.
 // ---------------------------------------------------------------------------
 

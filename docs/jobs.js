@@ -42,6 +42,19 @@
     } finally { W.ws_solid_free(h); }
   }
 
+  // Electrostatics (shared elliptic solver). J: { g, er, rho, cv, cid, wall, st, sa, nc }: per-cell ε_r, free charge
+  // density, conductor potential (NaN = dielectric) and number, wall fractions (4 per cell), the box sides, the number of conductors.
+  function electro(W, J, progress) {
+    const { nx, ny, dx, dy } = J.g, n = nx * ny, M = mem(W);
+    progress(0, 'solving');
+    const h = W.ws_es_solve(nx, ny, dx, dy, ...['er', 'rho', 'cv', 'cid', 'wall', 'st', 'sa'].map(k => M.put(J[k])));
+    M.release();
+    try {
+      const fld = k => M.take(n, p => W.ws_es_field(h, k, p));
+      return { phi: fld(0), ex: fld(1), ey: fld(2), emag: fld(3), info: Array.from({ length: 13 }, (_, i) => W.ws_es_get(h, i)), Q: Array.from({ length: J.nc }, (_, k) => W.ws_es_charge(h, k)) };
+    } finally { W.ws_es_free(h); }
+  }
+
   // Air flow from rest on one grid, run to its steady state (J.run.kind 'steady') or for a fixed time
   // while sampling the cross-stream velocity at one point (J.run.kind 'time': a vortex street).
   // J: { g, profile: [4 × 0/1] (parabolic inflow), solid, st, sa, nu, implicit, heat: {on, alpha, sideT, body, t0} | null, cond: {kr, cr, src} | null,
@@ -133,5 +146,5 @@
     return { f: cross.length >= 3 ? (cross.length - 1) / (cross[cross.length - 1] - cross[0]) : NaN, periods: cross.length - 1, amp, mean };
   }
 
-  G.WSJobs = { heat, solid, flow, gci, shedding };
+  G.WSJobs = { heat, solid, electro, flow, gci, shedding };
 })(typeof self !== 'undefined' ? self : globalThis);

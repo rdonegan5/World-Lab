@@ -352,6 +352,34 @@ test('body force (ws_flow_body_force): Archimedes exact at rest; per-body masks 
   assert.ok(R.steady && Math.abs(cd / 5.8481 - 1) < 1e-3, `c_D ${cd} (native 5.8481 on this grid)`);
 });
 
+test('electrostatics: layered capacitor exact, coax second order, charges balance (shared elliptic solver)', () => {
+  // plates on the bottom (0 V) and top (100 V), insulating left/right, glass (ε_r 7) in the lower 4 of 10 mm
+  const nx = 8, ny = 40, W0 = 0.02, H = 0.01, n = nx * ny, er = new Float64Array(n), z = new Float64Array(n), cv = new Float64Array(n).fill(NaN), cid = new Float64Array(n).fill(-1);
+  for (let c = 0; c < n; c++) er[c] = (Math.floor(c / nx) + 0.5) * H / ny < 0.004 ? 7 : 1;
+  const run = (g, X) => J.electro(W, { g, ...X }, () => {});
+  const R = run({ nx, ny, dx: W0 / nx, dy: H / ny }, { er, rho: z, cv, cid, wall: new Float64Array(4 * n).fill(NaN), st: Float64Array.from([0, 0, 1, 1]), sa: Float64Array.from([0, 0, 0, 100]), nc: 0 });
+  const eps0 = W.ws_eps0(), Cex = eps0 * W0 / (0.004 / 7 + 0.006);
+  assert.equal(R.info[0], 1);
+  assert.ok(Math.abs(-R.info[10] / 100 / Cex - 1) < 1e-10, `C ${-R.info[10] / 100} vs ${Cex}`);
+  assert.ok(R.info[4] < 1e-10, `balance ${R.info[4]}`);
+  for (let j = 0; j < ny; j++) { const y = (j + 0.5) * H / ny, D = 100 / (0.004 / 7 + 0.006), ex = y < 0.004 ? D * y / 7 : D * (0.004 / 7 + (y - 0.004));
+    assert.ok(Math.abs(R.phi[j * nx + 2] - ex) < 1e-8, `φ(${y}) = ${R.phi[j * nx + 2]} vs ${ex}`); }
+  // coax: core r < a at 100 V, everything beyond b grounded; staircase vs bisected true outlines
+  const coax = (N, smooth) => {
+    const L = 0.044, d = L / N, a = 0.005, b = 0.02, m = N * N, e = new Float64Array(m).fill(1), v = new Float64Array(m).fill(NaN), id = new Float64Array(m).fill(-1), wall = new Float64Array(4 * m).fill(NaN);
+    const r = (i, j) => Math.hypot((i + 0.5) * d - L / 2, (j + 0.5) * d - L / 2), held = (x, y) => { const q = Math.hypot(x - L / 2, y - L / 2); return q < a || q > b; };
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const c = j * N + i, q = r(i, j); if (q < a) { v[c] = 100; id[c] = 0; } else if (q > b) { v[c] = 0; id[c] = 1; } }
+    if (smooth) for (let c = 0; c < m; c++) { if (Number.isFinite(v[c])) continue; const i = c % N, j = Math.floor(c / N);
+      [[-1, 0], [1, 0], [0, -1], [0, 1]].forEach(([di, dj], k) => { const ni = i + di, nj = j + dj; if (ni < 0 || nj < 0 || ni >= N || nj >= N || !Number.isFinite(v[nj * N + ni])) return;
+        let lo = 0, hi = 1; for (let it = 0; it < 40; it++) { const t = (lo + hi) / 2; if (held((i + 0.5 + t * di) * d, (j + 0.5 + t * dj) * d)) hi = t; else lo = t; } wall[4 * c + k] = (lo + hi) / 2; }); }
+    const out = run({ nx: N, ny: N, dx: d, dy: d }, { er: e, rho: new Float64Array(m), cv: v, cid: id, wall, st: Float64Array.from([1, 1, 1, 1]), sa: new Float64Array(4), nc: 2 });
+    assert.ok(Math.abs(out.Q[0] + out.Q[1]) < 1e-9 * out.Q[0] && out.info[4] < 1e-9);
+    return Math.abs(out.Q[0] / 100 / (2 * Math.PI * eps0 / Math.log(b / a)) - 1);
+  };
+  const [e80, e160] = [coax(80, true), coax(160, true)];
+  assert.ok(e80 < 3e-3 && e160 < 1e-3, `coax C errors ${e80} ${e160}`);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));

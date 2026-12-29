@@ -10,7 +10,7 @@
   color-scheme: dark;
   --page: #0b0b0b; --surface: #191919; --surface-2: #222; --surface-3: #2a2a2a; --ink: #efefef; --ink-2: #9c9c9c;
   --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --accent: #338ced;
-  --heat: #e76624; --solid: #9887ef; --air: #00a888;
+  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05;
   --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   /* the feedback tab (feedback.js, slotted in the header) takes its look from these */
@@ -122,11 +122,12 @@ details p, details li { color: #cfcfcf; }
 .probe-row .dot { width: 10px; height: 10px; border-radius: 50%; }
 kbd { border: 1px solid var(--axis); border-radius: 4px; padding: 0 4px; font-size: 11px; }
 code { font-size: 12px; }
-.only-heat, .only-solid, .only-flow, .only-run { display: none; }
-body.heat .only-heat, body.solid .only-solid, body.flow .only-flow, body.heat .only-run, body.flow .only-run { display: revert; }
-body.heat .bar.only-heat, body.solid .bar.only-solid, body.flow .bar.only-flow, body.heat .bar.only-run, body.flow .bar.only-run { display: flex; }
+.only-heat, .only-solid, .only-flow, .only-elec, .only-run { display: none; }
+body.heat .only-heat, body.solid .only-solid, body.flow .only-flow, body.elec .only-elec, body.heat .only-run, body.flow .only-run { display: revert; }
+body.heat .bar.only-heat, body.solid .bar.only-solid, body.flow .bar.only-flow, body.elec .bar.only-elec, body.heat .bar.only-run, body.flow .bar.only-run { display: flex; }
 body.heat canvas.chart.only-run, body.flow canvas.chart.only-run { display: block; }
 .tag.flow { border-color: var(--air); color: var(--air); }
+.tag.elec { border-color: var(--elec); color: var(--elec); }
 /* examples */
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--ring); border-radius: 12px; padding: 16px; max-width: 920px; width: 92vw; }
 dialog::backdrop { background: rgba(0,0,0,.6); }
@@ -149,6 +150,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     <button data-phys="heat" class="on" title="Heat conduction: temperatures over time"><span class="dot" style="background:var(--heat)"></span>Heat</button>
     <button data-phys="solid" title="Deformation: stresses and displacements under loads"><span class="dot" style="background:var(--solid)"></span>Deformation</button>
     <button data-phys="flow" title="Air flow: incompressible flow around the shapes, with tracer particles"><span class="dot" style="background:var(--air)"></span>Air flow</button>
+    <button data-phys="elec" title="Electric field: potentials, fields and charges around metal conductors and dielectrics (electrostatics)"><span class="dot" style="background:var(--elec)"></span>Electric field</button>
   </div>
   <span class="right">
     <button id="exBtn" class="primary">Examples</button>
@@ -190,8 +192,8 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <label class="small"><input type="checkbox" id="smooth"> smooth</label>
       <label class="small" title="Stretch the colours over the current values instead of the setup's full range"><input type="checkbox" id="fitRange"> fit colours</label>
       <label class="small" title="Conductivity changes with temperature (handbook slopes: stainless conducts better hot, carbon steel worse). Off: k at 300 K everywhere"><input type="checkbox" id="ktChk"> k varies with T</label>
-      <label class="small" title="Lines of equal temperature, at round steps"><input type="checkbox" id="isoChk"> isotherms</label>
-      <label class="small" title="Arrows of the conducted heat flux q = −k∇T: where heat goes and how strongly (in air flow: the conducted part only)"><input type="checkbox" id="fluxChk"> heat flux</label>
+      <label class="small" title="Lines of equal temperature, at round steps"><input type="checkbox" id="isoChk"> <span id="isoTxt">isotherms</span></label>
+      <label class="small" title="Arrows of the conducted heat flux q = −k∇T: where heat goes and how strongly (in air flow: the conducted part only)"><input type="checkbox" id="fluxChk"> <span id="fluxTxt">heat flux</span></label>
     </div>
     <div class="panel bar" id="brush">
       <span class="small muted">Edge conditions: pick one, then click edges to apply it</span>
@@ -239,6 +241,14 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <span class="sep"></span>
         <label class="small">fluid <select id="fluid"><option value="air">air (ν = 1.59×10⁻⁵ m²/s)</option><option value="water">water (ν = 8.6×10⁻⁷ m²/s)</option></select></label>
         <span id="reTxt" class="small"></span>
+      </div>
+      <div class="bar only-elec">
+        <label class="small">show <select id="elecView">
+          <option value="phi">potential φ</option><option value="emag">field strength |E|</option><option value="ex">Ex (field along x)</option><option value="ey">Ey (field along y)</option></select></label>
+        <label class="small" title="Metal conductors keep their true outline: where it cuts between two cell centres the solver puts the fixed potential exactly there (Shortley–Weller), instead of a staircase of whole cells. Second order for curved conductors; untick for the staircase."><input type="checkbox" id="smoothEl" checked> smooth conductors</label>
+        <span class="sep"></span>
+        <label class="small">box filled with <select id="medium"><option value="air">air (ε_r = 1.0006)</option><option value="vacuum">vacuum (ε_r = 1)</option></select></label>
+        <span class="small muted">metal shapes are conductors; others are dielectrics</span>
       </div>
       <div class="bar only-solid">
         <label class="small">show <select id="solidView">
@@ -351,6 +361,20 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <p>Open sides let air in and out at the temperature of the surroundings. A hot wall standing in open air grows a thin rising boundary layer whose heat transfer has an exact (similarity) solution: the local Nusselt number h·x/k = (Gr_x/4)^¼·g(Pr), growing as x^¾ up the plate (Gr_x = gβΔT·x³/ν²). The "Hot plate in still air" example compares with it along the plate.</p>
         <p>Obstacles can also <b>conduct</b> (select one, "Inside: conducts heat"): heat then flows through the material and across its surface, with the temperature and the heat flux continuous there (conjugate heat transfer), and the body can release heat (W/m³), like a chip or a heating element. Layers in series behave like resistances, R = Σ L/k: the "Double glazing" example compares with that exactly. Solids store far more heat than air, so they take long to warm up; "fast warm-up" gives them the fluid's heat capacity, which changes the warm-up but not the steady state. Without buoyancy you don't need it for the end result: <b>Steady state</b> runs until the air stops changing, then solves for the steady temperature directly (the heat balance of every cell set to zero, solved iteratively), so real heat capacities give the final answer at once.</p>
         <p>Tick <b>isotherms</b> for lines of equal temperature and <b>heat flux</b> for arrows of q = −k∇T: heat flows from hot to cold, across the isotherms, and crowds into materials that conduct well. Where layers are in series, as in double glazing, the arrows keep the same length through every layer while the temperature drops most in the poorest conductor.</p>
+      </details>
+      </div>
+      <div class="only-elec">
+      <details open><summary>What is being solved</summary>
+        <p>Electrostatics: charges at rest and the field they make. The potential φ (volts) obeys <code>−∇·(ε₀ε_r ∇φ) = ρ</code>, the field is <code>E = −∇φ</code> and the displacement <code>D = ε₀ε_r E</code>. The whole box is the domain, filled with air or vacuum. <b>Metal</b> shapes are conductors: charge moves freely inside them, so each sits at one potential (set it in the Inspector) and its charge gathers on its surface. Other shapes are <b>dielectrics</b>: their molecules polarise and weaken the field by their relative permittivity ε_r (glass 7, water 78). A dielectric can also hold a fixed free charge density ρ. Each side of the box is held at a potential, insulating (no field crosses it: a symmetry line) or carries a surface charge. Everything is per metre of depth: the shapes are long electrodes, cables or strips.</p>
+      </details>
+      <details><summary>One solver for steady fields</summary>
+        <p>The same finite volumes as heat conduction: each cell exchanges electric flux with its neighbours through the shared face, at a rate set by both cells' permittivity (a harmonic mean, so D stays continuous across a material boundary while E jumps). Conductor cells are held at their potential; where a conductor's outline cuts between two cell centres, the fixed potential is placed exactly there (Shortley–Weller), so a round conductor is not a staircase. The sparse symmetric system is solved by conjugate gradients with a multigrid preconditioner. This elliptic solver is shared: groundwater flow (Darcy, −∇·(K∇h) = recharge) is the same equation with other names.</p>
+      </details>
+      <details><summary>Charge, capacitance and Gauss's law</summary>
+        <p>The charge on a conductor is the electric flux leaving it (Gauss's law), added up over its faces with the same face rates the solve uses. So the charges on all conductors and sides plus any free charge add up to zero, which the status bar checks. With exactly two potentials, the capacitance is <code>C = Q/ΔV</code> (F per metre of depth), and the field stores <code>½CΔV² = ½∫ε|E|²</code>. A parallel-plate capacitor is checked against the exact layered solution, and a coaxial cable against <code>C = 2πε₀ε_r/ln(b/a)</code>.</p>
+      </details>
+      <details><summary>Sharp corners and sparks</summary>
+        <p>The field crowds at the corners and edges of conductors; at a perfectly sharp corner it is infinite, so its peak keeps growing as the grid refines (the grid error estimate says so). Charges and capacitances still converge. Dry air breaks down at about 3 MV/m (3 kV per millimetre) in a uniform field: above that a real gap sparks over.</p>
       </details>
       </div>
       <details id="matLib"><summary>Material library</summary>

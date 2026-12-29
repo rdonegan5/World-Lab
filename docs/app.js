@@ -21,24 +21,25 @@ const SRC = {
   A6: 'Incropera et al. (2007), Table A.6: saturated water, 300 K',
   CB: 'Callister & Rethwisch, Materials Science and Engineering: An Introduction (Wiley), Appendix B: room-temperature E (B.2), Poisson ratio (B.3), yield strength (B.4), thermal expansion (B.6)',
   WH: 'Wood Handbook, USDA Forest Products Laboratory, FPL-GTR-190 (2010), ch. 5: along the grain, oak; an isotropic approximation of an anisotropic material',
+  ER: 'Relative permittivity (static / low frequency, room temperature), typical values: CRC Handbook of Chemistry and Physics, "Permittivity (dielectric constant) of inorganic solids" and "of liquids" (silicon 11.7, alumina 9.8, water 78.4 at 25 °C, air 1.00059); Corning 7740 data sheet (Pyrex 4.6); soda-lime plate glass ≈ 7; dry concrete ≈ 4.5 and dry oak ≈ 2.5 rise steeply with moisture. Metals are treated as perfect conductors',
   SI: 'Hopcroft, Nix & Kenny, "What is the Young\'s modulus of silicon?", J. MEMS 19 (2010) 229: 130–188 GPa by direction, isotropic average used; expansion: Okada & Tokumaru, J. Appl. Phys. 56 (1984) 314',
 };
 const MAT = {
-  copper:    { name: 'Copper', grp: 'Metals', k: 401, bk: -1.83e-4, rho: 8933, c: 385, atab: 117, E: 115e9, nu: 0.34, at: 17.0e-6, fy: 69e6, fyNote: 'C11000, annealed', th: 'A1', me: 'CB', col: '#b87333' },
-  aluminium: { name: 'Aluminium', grp: 'Metals', k: 237, bk: -8.4e-5, rho: 2702, c: 903, atab: 97.1, E: 69e9, nu: 0.33, at: 23.6e-6, fy: 34e6, fyNote: 'pure, annealed (1100-O)', th: 'A1', me: 'CB', col: '#a8b2bd' },
-  al2024:    { name: 'Aluminium 2024-T6', grp: 'Metals', k: 177, bk: 1.7e-4, rho: 2770, c: 875, atab: 73.0, E: 72.4e9, nu: 0.33, at: 22.9e-6, fy: 345e6, fyNote: '2024-T3/T6, heat treated', th: 'A1', me: 'CB', col: '#c2c9d1' },
-  brass:     { name: 'Brass (70Cu-30Zn)', grp: 'Metals', k: 110, bk: 1.15e-3, rho: 8530, c: 380, atab: 33.9, E: 110e9, nu: 0.35, at: 19.9e-6, fy: 75e6, fyNote: 'cartridge brass C26000, annealed', th: 'A1', me: 'CB', col: '#c9a227' },
-  steel:     { name: 'Carbon steel', grp: 'Metals', k: 63.9, bk: -7.9e-4, rho: 7832, c: 434, atab: 18.8, E: 207e9, nu: 0.30, at: 11.7e-6, fy: 210e6, fyNote: 'plain carbon steel 1020, hot rolled (thermal data: AISI 1010)', th: 'A1', me: 'CB', col: '#6d7781' },
-  stainless: { name: 'Stainless steel 304', grp: 'Metals', k: 14.9, bk: 1.1e-3, rho: 7900, c: 477, atab: 3.95, E: 193e9, nu: 0.30, at: 17.2e-6, fy: 205e6, fyNote: '304, annealed', th: 'A1', me: 'CB', col: '#8d99a3' },
-  ti64:      { name: 'Titanium Ti-6Al-4V', grp: 'Metals', k: 7.1, bk: 0, rho: 4420, c: 610, atab: 2.63, E: 114e9, nu: 0.34, at: 8.6e-6, fy: 830e6, fyNote: 'Ti-6Al-4V, annealed', th: 'A1', me: 'CB', col: '#9a9fb5' },
-  silicon:   { name: 'Silicon', grp: 'Non-metals', k: 148, bk: -1.94e-3, rho: 2330, c: 712, atab: 89.2, E: 160e9, nu: 0.22, at: 2.6e-6, brittle: true, th: 'A1', me: 'SI', col: '#5b6b8c' },
-  alumina:   { name: 'Alumina (Al₂O₃)', grp: 'Non-metals', k: 36.0, bk: 0, rho: 3970, c: 765, atab: 11.9, E: 380e9, nu: 0.22, at: 7.4e-6, brittle: true, th: 'A2', me: 'CB', col: '#e8e2d0' },
-  glass:     { name: 'Glass (plate)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2500, c: 750, atab: 0.75, E: 69e9, nu: 0.23, at: 9.0e-6, brittle: true, th: 'A3', me: 'CB', col: '#9fd3d9' },
-  pyrex:     { name: 'Borosilicate glass (Pyrex)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2225, c: 835, atab: 0.754, E: 70e9, nu: 0.20, at: 3.3e-6, brittle: true, th: 'A3', me: 'CB', col: '#b9e2e0' },
-  concrete:  { name: 'Concrete', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2300, c: 880, atab: 0.69, E: 30e9, nu: 0.2, at: 10e-6, brittle: true, th: 'A3', me: 'CB', col: '#a9a39a' },
-  wood:      { name: 'Wood (oak)', grp: 'Non-metals', k: 0.17, bk: 0, rho: 545, c: 2385, atab: 0.13, E: 11e9, nu: 0.35, at: 5e-6, brittle: true, th: 'A3', me: 'WH', col: '#a0703c' },
-  water:     { name: 'Water (still)', grp: 'Fluids (still: conduction only)', k: 0.613, bk: 1.8e-3, rho: 997, c: 4179, atab: 0.147, E: 0, nu: 0, at: 0, fluid: true, th: 'A6', col: '#3d7fd1' },
-  air:       { name: 'Air (still)', grp: 'Fluids (still: conduction only)', k: 0.0263, bk: 2.85e-3, rho: 1.161, c: 1007, atab: 22.5, E: 0, nu: 0, at: 0, fluid: true, th: 'A4', col: '#d6e6f2' },
+  copper:    { name: 'Copper', grp: 'Metals', k: 401, bk: -1.83e-4, rho: 8933, c: 385, atab: 117, E: 115e9, nu: 0.34, at: 17.0e-6, fy: 69e6, fyNote: 'C11000, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#b87333' },
+  aluminium: { name: 'Aluminium', grp: 'Metals', k: 237, bk: -8.4e-5, rho: 2702, c: 903, atab: 97.1, E: 69e9, nu: 0.33, at: 23.6e-6, fy: 34e6, fyNote: 'pure, annealed (1100-O)', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#a8b2bd' },
+  al2024:    { name: 'Aluminium 2024-T6', grp: 'Metals', k: 177, bk: 1.7e-4, rho: 2770, c: 875, atab: 73.0, E: 72.4e9, nu: 0.33, at: 22.9e-6, fy: 345e6, fyNote: '2024-T3/T6, heat treated', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#c2c9d1' },
+  brass:     { name: 'Brass (70Cu-30Zn)', grp: 'Metals', k: 110, bk: 1.15e-3, rho: 8530, c: 380, atab: 33.9, E: 110e9, nu: 0.35, at: 19.9e-6, fy: 75e6, fyNote: 'cartridge brass C26000, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#c9a227' },
+  steel:     { name: 'Carbon steel', grp: 'Metals', k: 63.9, bk: -7.9e-4, rho: 7832, c: 434, atab: 18.8, E: 207e9, nu: 0.30, at: 11.7e-6, fy: 210e6, fyNote: 'plain carbon steel 1020, hot rolled (thermal data: AISI 1010)', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#6d7781' },
+  stainless: { name: 'Stainless steel 304', grp: 'Metals', k: 14.9, bk: 1.1e-3, rho: 7900, c: 477, atab: 3.95, E: 193e9, nu: 0.30, at: 17.2e-6, fy: 205e6, fyNote: '304, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#8d99a3' },
+  ti64:      { name: 'Titanium Ti-6Al-4V', grp: 'Metals', k: 7.1, bk: 0, rho: 4420, c: 610, atab: 2.63, E: 114e9, nu: 0.34, at: 8.6e-6, fy: 830e6, fyNote: 'Ti-6Al-4V, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#9a9fb5' },
+  silicon:   { name: 'Silicon', grp: 'Non-metals', k: 148, bk: -1.94e-3, rho: 2330, c: 712, atab: 89.2, E: 160e9, nu: 0.22, at: 2.6e-6, brittle: true, th: 'A1', me: 'SI', er: 11.7, es: 'ER', col: '#5b6b8c' },
+  alumina:   { name: 'Alumina (Al₂O₃)', grp: 'Non-metals', k: 36.0, bk: 0, rho: 3970, c: 765, atab: 11.9, E: 380e9, nu: 0.22, at: 7.4e-6, brittle: true, th: 'A2', me: 'CB', er: 9.8, es: 'ER', col: '#e8e2d0' },
+  glass:     { name: 'Glass (plate)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2500, c: 750, atab: 0.75, E: 69e9, nu: 0.23, at: 9.0e-6, brittle: true, th: 'A3', me: 'CB', er: 7.0, es: 'ER', col: '#9fd3d9' },
+  pyrex:     { name: 'Borosilicate glass (Pyrex)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2225, c: 835, atab: 0.754, E: 70e9, nu: 0.20, at: 3.3e-6, brittle: true, th: 'A3', me: 'CB', er: 4.6, es: 'ER', col: '#b9e2e0' },
+  concrete:  { name: 'Concrete', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2300, c: 880, atab: 0.69, E: 30e9, nu: 0.2, at: 10e-6, brittle: true, th: 'A3', me: 'CB', er: 4.5, es: 'ER', col: '#a9a39a' },
+  wood:      { name: 'Wood (oak)', grp: 'Non-metals', k: 0.17, bk: 0, rho: 545, c: 2385, atab: 0.13, E: 11e9, nu: 0.35, at: 5e-6, brittle: true, th: 'A3', me: 'WH', er: 2.5, es: 'ER', col: '#a0703c' },
+  water:     { name: 'Water (still)', grp: 'Fluids (still: conduction only)', k: 0.613, bk: 1.8e-3, rho: 997, c: 4179, atab: 0.147, E: 0, nu: 0, at: 0, fluid: true, th: 'A6', er: 78.4, es: 'ER', col: '#3d7fd1' },
+  air:       { name: 'Air (still)', grp: 'Fluids (still: conduction only)', k: 0.0263, bk: 2.85e-3, rho: 1.161, c: 1007, atab: 22.5, E: 0, nu: 0, at: 0, fluid: true, th: 'A4', er: 1.00059, es: 'ER', col: '#d6e6f2' },
 };
 // <select> options grouped as in the library
 const matOptions = sel => [...new Set(Object.values(MAT).map(m => m.grp))].map(g => `<optgroup label="${g}">${Object.entries(MAT).filter(([, m]) => m.grp === g).map(([k, m]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${m.name}</option>`).join('')}</optgroup>`).join('');
@@ -47,7 +48,8 @@ function matCard(k) {
   const m = MAT[k], a = m.k / (m.rho * m.c);
   const th = `heat: k ${m.k} W/mK, ρ ${m.rho} kg/m³, c ${m.c} J/kgK (α = ${(a * 1e6).toPrecision(3)}×10⁻⁶ m²/s)${m.bk ? `, k changes ${(m.bk * 100).toPrecision(2)}%/K` : ''}`;
   const me = m.fluid ? 'not a solid: left out of deformation; in air flow it is part of the fluid' : `deformation: E ${+(m.E / 1e9).toPrecision(4)} GPa, ν ${m.nu}, expansion ${+(m.at * 1e6).toPrecision(3)}×10⁻⁶/K, ${m.fy ? `yield ${m.fy / 1e6} MPa (${m.fyNote})` : 'brittle: no yield point'}`;
-  return `<div class="small"><b>${m.name}</b> · ${th}; ${me}.</div><div class="small muted">Sources: ${SRC[m.th]}${m.me ? '; ' + SRC[m.me] : ''}.</div>`;
+  const el = m.cond ? 'electric field: a conductor (metal), held at one potential' : `electric field: ε_r ${m.er}`;
+  return `<div class="small"><b>${m.name}</b> · ${th}; ${me}; ${el}.</div><div class="small muted">Sources: ${SRC[m.th]}${m.me ? '; ' + SRC[m.me] : ''}${m.es ? '; ' + SRC[m.es] : ''}.</div>`;
 }
 const alphaOf = m => MAT[m].k / (MAT[m].rho * MAT[m].c);
 const T_REF = 26.85; // °C at which k is quoted (300 K)
@@ -245,7 +247,7 @@ function apply(keep) {
   caseInfo = detectHeatCase();
   const restarted = !(keep && same) || (tBefore > 0 && get(0) === 0);
   if (restarted) { steadied = false; study = null; if (!jobBusy()) $('studyBody').innerHTML = ''; resetHistory(); } else E0 = get(6) - get(7);
-  solveSolid();
+  solveSolid(); solveElec();
   if (S.physics === 'flow') setupFlow(keep); else flowDirty = true;
   updateRange();
   renderAll(); saveHash();
@@ -1222,6 +1224,224 @@ function updateRange() {
   range = [lo, hi];
 }
 
+// ---------------------------------------------------------------- electrostatics
+// −∇·(ε₀ε_r∇φ) = ρ on the whole box (like air flow, the box is the domain): its medium fills whatever the shapes don't.
+// Metal shapes are conductors held at a potential (their charge is the field flux leaving them); other shapes are
+// dielectrics with the library's ε_r and may carry a free charge density. Solved by the core's shared elliptic solver.
+// Geometry reaches the solver as plain per-cell arrays (elecArrays): ε_r, ρ, conductor potential and number, and where a
+// conductor's true outline cuts between cell centres. Anything that can fill those arrays (an imported model later) can
+// drive the same solve.
+const EBC = [
+  { name: 'Insulating', col: '#9c9c9c', def: () => ({ t: 0, a: 0 }) },
+  { name: 'Fixed potential', col: '#d28e05', p: [['a', 'V', 'V', 'Potential of this side: a grounded metal wall is 0 V']], def: () => ({ t: 1, a: 0 }) },
+  { name: 'Surface charge', col: '#e24d8b', p: [['a', 'σ', 'C/m²', 'Charge per square metre spread over this side (positive: the field points into the box)']], def: () => ({ t: 2, a: 1e-8 }) },
+];
+const MEDIA = { air: { name: 'air', er: 1.00059 }, vacuum: { name: 'vacuum', er: 1 } };
+const defaultElec = () => ({ view: 'phi', medium: 'air', smooth: true, sides: [0, 1, 2, 3].map(() => ({ t: 1, a: 0 })) });
+S.elec = defaultElec();
+const EPS0 = W.ws_eps0();
+const isCond = sh => !!MAT[sh.mat].cond;
+const mediumNow = () => MEDIA[S.elec.medium] || MEDIA.air;
+const BREAKDOWN_AIR = 3e6; // V/m: dry air at sea level sparks over at about 3 kV/mm in a uniform field
+const fmtSI = (v, unit, digits = 3) => {
+  if (!Number.isFinite(v)) return '–';
+  const a = Math.abs(v); if (a === 0) return `0 ${unit}`;
+  const P = [[1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f']];
+  const [d, p] = P.find(([d]) => a >= d * 0.9995) || P[P.length - 1];
+  return `${(v / d).toPrecision(digits)} ${p}${unit}`;
+};
+const fmtV = v => fmtSI(v, 'V'), fmtEf = v => fmtSI(v, 'V/m');
+let elec = null, erange = [0, 1], prange = [0, 1], elecStamp = 0;
+// topmost shape at a point (later shapes sit on top), −1 = the medium
+function topAt(x, y) { for (let s = S.shapes.length - 1; s >= 0; s--) if (pip(x, y, S.shapes[s].pts)) return s; return -1; }
+function elecArrays(A) {
+  const { nx, ny, dx, dy } = A.g, n = A.n, er = new Float64Array(n), rho = new Float64Array(n), cv = new Float64Array(n).fill(NaN), cid = new Float64Array(n).fill(-1), wall = new Float64Array(4 * n).fill(NaN);
+  const conds = [], cnum = new Map(), med = mediumNow().er;
+  S.shapes.forEach((sh, s) => { if (isCond(sh)) { cnum.set(s, conds.length); conds.push({ s, V: sh.V || 0 }); } });
+  for (let c = 0; c < n; c++) {
+    const s = A.owner[c], sh = s >= 0 ? S.shapes[s] : null;
+    if (sh && isCond(sh)) { cv[c] = sh.V || 0; cid[c] = cnum.get(s); continue; }
+    er[c] = sh ? MAT[sh.mat].er : med; rho[c] = sh ? sh.rq || 0 : 0;
+  }
+  // true conductor outlines: along the line between a free cell's centre and a conductor neighbour's, bisect for the
+  // point where the topmost shape becomes a conductor (Shortley–Weller wall fraction)
+  if (S.elec.smooth !== false && conds.length) {
+    const condAt = (x, y) => { const s = topAt(x, y); return s >= 0 && isCond(S.shapes[s]); };
+    for (let c = 0; c < n; c++) {
+      if (Number.isFinite(cv[c])) continue;
+      const i = c % nx, j = Math.floor(c / nx), px = (i + 0.5) * dx, py = (j + 0.5) * dy;
+      [[-1, 0], [1, 0], [0, -1], [0, 1]].forEach(([di, dj], d) => {
+        const ni = i + di, nj = j + dj; if (ni < 0 || nj < 0 || ni >= nx || nj >= ny || !Number.isFinite(cv[nj * nx + ni])) return;
+        let lo = 0, hi = 1;
+        for (let k = 0; k < 30; k++) { const t = 0.5 * (lo + hi); if (condAt(px + t * di * dx, py + t * dj * dy)) hi = t; else lo = t; }
+        wall[4 * c + d] = 0.5 * (lo + hi);
+      });
+    }
+  }
+  // a fixed-potential side only counts as an electrode where it touches free cells
+  const sideCells = k => k < 2 ? Array.from({ length: ny }, (_, j) => j * nx + (k === 0 ? 0 : nx - 1)) : Array.from({ length: nx }, (_, i) => (k === 2 ? 0 : ny - 1) * nx + i);
+  const sideFree = [0, 1, 2, 3].map(k => sideCells(k).some(c => !Number.isFinite(cv[c])));
+  return { er, rho, cv, cid, wall, conds, sideFree, st: Float64Array.from(S.elec.sides.map(s => s.t)), sa: Float64Array.from(S.elec.sides.map(s => s.a)) };
+}
+const elecJob = (A, X) => ({ g: A.g, er: X.er, rho: X.rho, cv: X.cv, cid: X.cid, wall: X.wall, st: X.st, sa: X.sa, nc: X.conds.length });
+// the solve's output (jobs.js electro) with names
+function elecResult(A, X, out) {
+  const g = out.info, info = { ok: g[0] === 1, cg: g[1], res: g[2], energy: g[3], bal: g[4], nunk: g[5], anch: g[6] === 1, free: g[7], sideQ: g.slice(8, 12), nc: g[12] };
+  const R = { A, X, phi: out.phi, ex: out.ex, ey: out.ey, emag: out.emag, Q: out.Q, info };
+  let em = 0, ec = -1; for (let c = 0; c < A.n; c++) if (R.emag[c] > em) { em = R.emag[c]; ec = c; }
+  R.emax = em; R.emaxAt = ec; R.groups = elecGroups(R); R.cap = elecCap(R);
+  return R;
+}
+function runElec(A) { const X = elecArrays(A); return elecResult(A, X, WSJobs.electro(W, elecJob(A, X), () => {})); }
+async function elecSolveJob(A, onp) { const X = elecArrays(A); return elecResult(A, X, await runJob('electro', elecJob(A, X), onp)); }
+// everything held at a fixed potential (conductors, and fixed-potential sides that touch the field), grouped by potential with its charge
+function elecGroups(R) {
+  const g = new Map(), add = (V, Q, what) => { const k = +V.toPrecision(12), e = g.get(k) || { V, Q: 0, items: [] }; e.Q += Q; e.items.push(what); g.set(k, e); };
+  R.X.conds.forEach((c, k) => add(c.V, R.Q[k], `shape ${c.s + 1}`));
+  S.elec.sides.forEach((sd, k) => { if (sd.t === 1 && R.X.sideFree[k]) add(sd.a, R.info.sideQ[k], `${SIDE_NAMES[k]} side`); });
+  return [...g.values()].sort((a, b) => a.V - b.V);
+}
+// capacitance per metre of depth: defined when exactly two potentials face each other and no other charge is around
+const freeCharge = () => S.shapes.some(sh => !isCond(sh) && sh.rq) || S.elec.sides.some(sd => sd.t === 2 && sd.a);
+function elecCap(R) {
+  if (!R.info.ok || freeCharge() || R.groups.length !== 2) return NaN;
+  const [lo, hi] = R.groups; return hi.Q / (hi.V - lo.V);
+}
+function solveElec() {
+  if (S.physics !== 'elec' || !cur) return;
+  elec = runElec(cur); elecStamp++;
+  elec.case = detectElecCase();
+  elec.err = elec.case && elec.info.ok ? elecError(elec.case, elec) : null;
+  elecRange();
+}
+const elecValues = (R = elec) => ({ phi: R.phi, emag: R.emag, ex: R.ex, ey: R.ey }[S.elec.view] || R.phi);
+const SEQ_ELEC = lut(['#2a1d04', '#4d3407', '#7a520b', '#a8720f', '#d28e05', '#f0bd4f', '#fff1cf']); // |E| (one hue, dark → light)
+const elecLut = () => S.elec.view === 'emag' ? SEQ_ELEC : DIVERGING;
+function elecRange() {
+  if (!elec) return;
+  let lo = Infinity, hi = -Infinity;
+  for (const v of elec.phi) if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!(hi - lo > 1e-12 * Math.max(1, Math.abs(hi)))) { const m = Number.isFinite(lo) ? lo : 0; lo = m - 1; hi = m + 1; }
+  prange = [lo, hi];
+  if (S.elec.view === 'phi') erange = prange;
+  else { // corners make the field infinite in theory: stretch the colours over 99% of the cells
+    const a = percentileAbs(elecValues(), 0.99) || 1;
+    erange = S.elec.view === 'emag' ? [0, a] : [-a, a];
+  }
+}
+// is cell c within two cells of a corner of a (non-circular) conductor, away from the box sides? There the exact field is infinite
+function nearCondCorner(A, c) {
+  const g = A.g, x = (c % g.nx + 0.5) * g.dx, y = (Math.floor(c / g.nx) + 0.5) * g.dy, W = g.nx * g.dx, H = g.ny * g.dy, r = 2.5 * Math.max(g.dx, g.dy), e = 1e-9 * Math.max(W, H);
+  return S.shapes.some(sh => isCond(sh) && !circleOf(sh) && sh.pts.some(([px, py]) => px > e && px < W - e && py > e && py < H - e && Math.hypot(px - x, py - y) < r));
+}
+// a polygon that is a circle (≥ 24 corners, all at one distance from their centre)
+function circleOf(sh) {
+  const n = sh.pts.length; if (n < 24) return null;
+  const cx = sh.pts.reduce((a, p) => a + p[0], 0) / n, cy = sh.pts.reduce((a, p) => a + p[1], 0) / n, rs = sh.pts.map(p => Math.hypot(p[0] - cx, p[1] - cy)), R = rs.reduce((a, b) => a + b, 0) / n;
+  return rs.every(r => Math.abs(r - R) < 1e-4 * R) ? { cx, cy, R, n } : null; // share links keep 6 digits
+}
+// Exact plane capacitor of layers across the gap (from the plate at v0, s = 0, to the plate at v1, s = L): in layer i,
+// D' = ρ_i and φ' = −D/(ε₀ε_i), integrated exactly (piecewise quadratic); the same as core/src/electro.rs Layered.
+function layered(edges, er, rho, v0, v1) {
+  const at = (s, d0) => { let phi = v0, d = d0; for (let i = 0; i < er.length; i++) { const a = edges[i], b = edges[i + 1], e = Math.min(s, b) - a; if (e <= 0) break;
+    phi -= (d * e + 0.5 * rho[i] * e * e) / (EPS0 * er[i]); d += rho[i] * (b - a); if (s <= b) break; } return phi; };
+  const L = edges[edges.length - 1], f0 = at(L, 0), f1 = at(L, 1), d0 = (v1 - f0) / (f1 - f0);
+  return { phi: s => at(s, d0), sigma0: d0, cap: 1 / er.reduce((a, e, i) => a + (edges[i + 1] - edges[i]) / (EPS0 * e), 0) };
+}
+function detectElecCase() {
+  const sd = S.elec.sides, conds = S.shapes.filter(isCond);
+  if (!conds.length) {
+    // plates: one pair of opposite sides at fixed potentials, the other pair insulating, every shape a band right across
+    for (const [p, q, ax] of [[2, 3, 'y'], [0, 1, 'x']]) {
+      const o = ax === 'y' ? [0, 1] : [2, 3], L = ax === 'y' ? S.H : S.W;
+      if (sd[p].t !== 1 || sd[q].t !== 1 || sd[o[0]].t !== 0 || sd[o[1]].t !== 0) continue;
+      const bands = S.shapes.map(sh => { const xs = sh.pts.map(v => v[0]), ys = sh.pts.map(v => v[1]), [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        return ax === 'y' ? (isBox(sh, 0, y0, S.W, y1) ? [y0, y1] : null) : (isBox(sh, x0, 0, x1, S.H) ? [x0, x1] : null); });
+      if (bands.some(b => !b)) continue;
+      const cuts = [...new Set([0, L, ...bands.flat()].map(v => Math.min(L, Math.max(0, v))))].sort((a, b) => a - b), layers = [];
+      for (let k = 0; k + 1 < cuts.length; k++) {
+        const a = cuts[k], b = cuts[k + 1]; if (b - a <= 1e-12 * L) continue;
+        const m = 0.5 * (a + b); let s = -1; for (let i = bands.length - 1; i >= 0; i--) if (bands[i][0] < m && m < bands[i][1]) { s = i; break; }
+        const er = s >= 0 ? MAT[S.shapes[s].mat].er : mediumNow().er, rho = s >= 0 ? S.shapes[s].rq || 0 : 0, last = layers[layers.length - 1];
+        if (last && last.er === er && last.rho === rho) last.b = b; else layers.push({ a, b, er, rho, name: s >= 0 ? MAT[S.shapes[s].mat].name.toLowerCase() : mediumNow().name });
+      }
+      const charged = layers.some(l => l.rho);
+      if (sd[p].a === sd[q].a && !charged) continue; // no field at all
+      const g = dims(S.N), h = ax === 'y' ? g.dy : g.dx, onFaces = layers.every(l => Math.abs(l.a / h - Math.round(l.a / h)) < 1e-6);
+      const ex = layered([0, ...layers.map(l => l.b)], layers.map(l => l.er), layers.map(l => l.rho), sd[p].a, sd[q].a);
+      return { kind: 'plates', badge: 'exact', ax, p, q, L, layers, ex, charged, onFaces, width: ax === 'y' ? S.W : S.H,
+        name: `${layers.length > 1 ? 'Layered' : 'Parallel-plate'} capacitor${charged ? ' with charged layers' : ''}`,
+        formula: `Plates on the ${SIDE_NAMES[p]} (${fmtV(sd[p].a)}) and ${SIDE_NAMES[q]} (${fmtV(sd[q].a)}) sides; the insulating sides are symmetry lines, so the plates act as infinitely wide. ${layers.length} layer${layers.length > 1 ? 's' : ''} across the gap (${layers.map(l => `${l.name}, ε_r ${l.er}${l.rho ? `, ρ ${fmtSI(l.rho, 'C/m³')}` : ''}`).join('; ')}): D is the same through every uncharged layer, φ is straight in each and its slope D/(ε₀ε_r) drops in the better dielectric${charged ? '; a charged layer bends it into a parabola' : ''}. ${charged ? '' : 'C = ε₀·width/Σ(t/ε_r) per metre of depth.'}` };
+    }
+    return null;
+  }
+  // coax: a metal box filling the domain, a dielectric disc on it, a metal disc at its centre
+  if (S.shapes.length === 3) {
+    const [o, d, i] = S.shapes, cd = circleOf(d), ci = circleOf(i), tol = 1e-5 * Math.max(S.W, S.H);
+    if (isCond(o) && isBox(o, 0, 0, S.W, S.H) && !isCond(d) && !d.rq && isCond(i) && cd && ci && near(cd.cx, ci.cx, tol) && near(cd.cy, ci.cy, tol) && ci.R < cd.R
+      && cd.cx - cd.R > -tol && cd.cy - cd.R > -tol && cd.cx + cd.R < S.W + tol && cd.cy + cd.R < S.H + tol && (i.V || 0) !== (o.V || 0)) {
+      const er = MAT[d.mat].er, a = ci.R, b = cd.R;
+      return { kind: 'coax', badge: 'exact', a, b, cx: ci.cx, cy: ci.cy, er, Va: i.V || 0, Vb: o.V || 0, inner: 2, outer: 0, Cex: 2 * Math.PI * EPS0 * er / Math.log(b / a), M: Math.min(ci.n, cd.n),
+        name: 'Coaxial capacitor (a cable)', formula: `Inner conductor radius a = ${fmtLen(a)} at ${fmtV(i.V || 0)}, outer radius b = ${fmtLen(b)} at ${fmtV(o.V || 0)}, filled with ${MAT[d.mat].name.toLowerCase()} (ε_r ${er}): φ(r) = V_b + (V_a − V_b)·ln(b/r)/ln(b/a), C = 2πε₀ε_r/ln(b/a) per metre. The circles are drawn as ${Math.min(ci.n, cd.n)}-sided polygons and compared as circles.` };
+    }
+  }
+  return null;
+}
+function elecError(cs, R) {
+  const { nx, dx, dy } = R.A.g, free = c => Number.isFinite(R.ex[c]);
+  if (cs.kind === 'plates') {
+    let e = 0, span = 0;
+    for (let c = 0; c < R.A.n; c++) { if (!free(c)) continue; const s = cs.ax === 'y' ? (Math.floor(c / nx) + 0.5) * dy : (c % nx + 0.5) * dx, v = cs.ex.phi(s);
+      e = Math.max(e, Math.abs(R.phi[c] - v)); span = Math.max(span, Math.abs(v - S.elec.sides[cs.p].a)); }
+    const sideQ = R.info.sideQ[cs.p], Vp = S.elec.sides[cs.p].a, Vq = S.elec.sides[cs.q].a;
+    const capTxt = cs.charged ? `plate charge ${fmtSI(sideQ, 'C/m')} vs exact ${fmtSI(cs.ex.sigma0 * cs.width, 'C/m')}` : `C = ${fmtSI(sideQ / (Vp - Vq), 'F/m')} (from the plate's charge) vs exact ${fmtSI(cs.ex.cap * cs.width, 'F/m')}, and 2W/ΔV² = ${fmtSI(2 * R.info.energy / (Vp - Vq) ** 2, 'F/m')}`;
+    return { main: e / (span || 1), label: 'max potential error, of the largest potential difference', C: cs.charged ? NaN : sideQ / (Vp - Vq), Cex: cs.charged ? NaN : cs.ex.cap * cs.width,
+      extra: `${fmtV(e)} at worst. ${capTxt}. ${cs.charged ? 'A charged layer gives a parabola, which the cells follow to second order.' : cs.onFaces ? 'Every layer boundary falls on a cell face, so the straight-line potential is reproduced exactly: what is left is round-off.' : '<span class="badge warn">off-grid layer</span> A layer boundary cuts through cells, which then mix the two materials: refine the grid or snap the layer to a cell face.'}` };
+  }
+  let e = 0; const dV = cs.Va - cs.Vb;
+  for (let c = 0; c < R.A.n; c++) { if (!free(c)) continue; const r = Math.hypot((c % nx + 0.5) * dx - cs.cx, (Math.floor(c / nx) + 0.5) * dy - cs.cy);
+    if (r > cs.a && r < cs.b) e = Math.max(e, Math.abs(R.phi[c] - (cs.Vb + dV * Math.log(cs.b / r) / Math.log(cs.b / cs.a)))); }
+  const qi = R.Q[R.X.conds.findIndex(k => k.s === cs.inner)], qo = R.Q[R.X.conds.findIndex(k => k.s === cs.outer)], C = qi / dV;
+  return { main: Math.abs(C / cs.Cex - 1), label: 'capacitance error', C, Cex: cs.Cex,
+    extra: `C = ${fmtSI(C, 'F/m')} vs exact ${fmtSI(cs.Cex, 'F/m')} per metre of cable. Potential within ${(100 * e / Math.abs(dV)).toPrecision(2)}% of ΔV everywhere between the conductors. Charge ${fmtSI(qi, 'C/m')} on the inner conductor, ${fmtSI(qo, 'C/m')} on the outer (equal and opposite: every field line runs from one to the other).${S.elec.smooth === false ? ' <span class="badge warn">staircase</span> The conductors are whole cells here: tick smooth conductors for their true outlines.' : ''}` };
+}
+function drawElec(x0, y0, wpx, hpx) {
+  const R = elec, { nx, ny, dx, dy } = R.A.g, vals = elecValues(), L = elecLut(), [lo, hi] = erange, inv = 255 / (hi - lo), mat = S.view === 'mat';
+  off.width = nx; off.height = ny;
+  const img = offCtx.createImageData(nx, ny), px = img.data;
+  for (let r2 = 0; r2 < ny; r2++) {
+    const j = ny - 1 - r2;
+    for (let i = 0; i < nx; i++) {
+      const c = j * nx + i, o = 4 * (r2 * nx + i), s = R.A.owner[c];
+      if (mat || !Number.isFinite(vals[c])) {
+        const col = s >= 0 ? MAT[S.shapes[s].mat].col : '#1a1a1a', k = mat ? 1 : 0.55;
+        px[o] = parseInt(col.slice(1, 3), 16) * k; px[o + 1] = parseInt(col.slice(3, 5), 16) * k; px[o + 2] = parseInt(col.slice(5, 7), 16) * k; px[o + 3] = 255; continue;
+      }
+      const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv)));
+      px[o] = L[3 * q]; px[o + 1] = L[3 * q + 1]; px[o + 2] = L[3 * q + 2]; px[o + 3] = 255;
+    }
+  }
+  offCtx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = S.smooth;
+  ctx.drawImage(off, x0, y0, wpx, hpx);
+  // equipotentials and arrows of E = −∇φ (in the dielectrics and the medium; conductors have no field inside)
+  if (!mat && (S.iso || S.hflux)) drawIsoFlux(R.phi, nx, ny, dx, dy, c => Number.isFinite(R.ex[c]) ? 1 : 0, ...prange);
+}
+function drawElecSides() {
+  ctx.font = '600 11px system-ui';
+  for (let k = 0; k < 4; k++) {
+    const [P0, Q0] = sideEnds(k), [ax, ay] = toPx(...P0), [bx, by] = toPx(...Q0), sd = S.elec.sides[k], col = EBC[sd.t].col, sel = S.sel && S.sel.side === k;
+    if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
+    ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash(sd.t === 0 ? [8, 5] : []);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
+    if (sd.t === 0 || (elec && !elec.X.sideFree[k])) continue; // a metal shape covers the whole side: its label says enough
+    const txt = sd.t === 1 ? fmtV(sd.a) : `σ ${fmtSI(sd.a, 'C/m²')}`, mx = (ax + bx) / 2, my = (ay + by) / 2, n = [[1, 0], [-1, 0], [0, -1], [0, 1]][k];
+    ctx.fillStyle = col; ctx.textAlign = k === 0 ? 'left' : k === 1 ? 'right' : 'center';
+    ctx.fillText(txt, mx + n[0] * 8, my + n[1] * 10 + (k === 3 ? 0 : k === 2 ? 4 : 4));
+  }
+}
+function setElecSide(k, obj) { S.elec.sides[k] = obj; S.touched.edges = true; S.sel = { side: k }; solveElec(); renderAll(); saveHash(); }
+
 // ---------------------------------------------------------------- drawing
 const off = document.createElement('canvas'), offCtx = off.getContext('2d');
 const rgbOf = (L, v, [lo, hi]) => { const q = Math.max(0, Math.min(255, Math.round((v - lo) / (hi - lo) * 255))); return `rgb(${L[3 * q]},${L[3 * q + 1]},${L[3 * q + 2]})`; };
@@ -1242,7 +1462,8 @@ function draw() {
   ctx.fillStyle = CHROME.ink2; ctx.font = '11px system-ui'; ctx.textAlign = 'left';
   ctx.fillText(`${fmtLen(S.W)} × ${fmtLen(S.H)} · grid lines every ${fmtLen(step)}${S.physics === 'flow' && buoyOn() ? ' · gravity ↓ (warm rises)' : ''}`, x0, y0 - 8);
 
-  if (S.physics === 'flow' && fA && fu) drawFlow(x0, y0, wpx, hpx);
+  if (S.physics === 'elec') { if (elec) drawElec(x0, y0, wpx, hpx); }
+  else if (S.physics === 'flow' && fA && fu) drawFlow(x0, y0, wpx, hpx);
   else if (cur && cur.nb > 0) {
     if (showSolidField()) drawSolid();
     else {
@@ -1272,12 +1493,12 @@ function draw() {
     }
   }
   // edges, coloured by the condition of the current physics (in air flow obstacle edges are walls)
-  const COLS = S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : HBC;
+  const COLS = S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : HBC;
   S.shapes.forEach((sh, s) => {
     sh.pts.forEach((p, e) => {
       const q = sh.pts[(e + 1) % sh.pts.length], sel = S.sel && S.sel.s === s && S.sel.e === e;
       const [ax, ay] = toPx(...p), [bx, by] = toPx(...q);
-      const bc = S.physics === 'solid' ? sh.edges[e].m : S.physics === 'flow' ? { t: 0 } : sh.edges[e];
+      const bc = S.physics === 'solid' ? sh.edges[e].m : S.physics === 'flow' ? { t: 0 } : S.physics === 'elec' ? { t: isCond(sh) ? 1 : 0 } : sh.edges[e];
       if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
       ctx.strokeStyle = COLS[bc.t].col; ctx.lineWidth = sel ? 4 : bc.t ? 3 : 1.5;
       if (showSolidField()) ctx.setLineDash([5, 4]); // undeformed outline
@@ -1292,6 +1513,7 @@ function draw() {
     }
   });
   if (S.physics === 'flow') drawSides();
+  if (S.physics === 'elec') drawElecSides();
   drawHover();
   if (S.draft) {
     const pts = S.draft.preview || S.draft.pts;
@@ -1320,7 +1542,9 @@ function draw() {
 // ---------------------------------------------------------------- 3D view (extruded section)
 let v3 = null, is3D = false, dirty3D = true, last3D = 0;
 const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const elecFmt = () => S.elec.view === 'phi' ? fmtV : fmtEf;
 function legendInfo() {
+  if (S.physics === 'elec') return elec && S.view === 'field' ? { lut: elecLut(), lo: erange[0], hi: erange[1], fmt: elecFmt(), title: $('elecView').selectedOptions[0].text } : null;
   if (S.physics === 'flow') return fA ? { lut: flowLut(), lo: frange[0], hi: frange[1], fmt: ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed), title: $('flowView').selectedOptions[0].text } : null;
   if (S.physics === 'solid') return showSolidField() ? { lut: curLut(), lo: srange[0], hi: srange[1], fmt: S.solid.view === 'disp' ? fmtLen : fmtPa, title: $('solidView').selectedOptions[0].text } : null;
   return S.view === 'field' ? { lut: DIVERGING, lo: range[0], hi: range[1], fmt: v => v.toPrecision(4) + ' °C', title: 'temperature' } : null;
@@ -1332,6 +1556,8 @@ function depthInfo() {
     text: '<b>Plane stress</b>: a <b>thin plate</b> loaded in its own plane (drawn thicker than it is, so you can see it). It is free to get a little thinner or thicker; the deformation is magnified like in 2D.' };
   if (S.physics === 'solid') return { depth: 1.8 * big, word: 'long, cannot stretch along z',
     text: '<b>Plane strain</b>: a <b>long body</b> held so it cannot stretch along its length (a dam, a tunnel lining, a long beam between walls). Every slice deforms the same way.' };
+  if (S.physics === 'elec') return { depth: 1.2 * big, word: 'long, every slice the same',
+    text: '<b>2D electrostatics</b> is the same in every slice along z: <b>long</b> electrodes, cables, strips and plates. The coloured slice on the back wall is the result; the metal conductors run the full depth; charges and capacitances are per metre of length.' };
   if (S.physics === 'flow') return { depth: 0.7 * big, word: 'every slice the same',
     text: '<b>2D flow</b> is the same in every slice along z: the middle of a <b>long channel</b>, or flow past a <b>long pipe or wing</b>. The coloured slice on the back wall is the result; the particles drift with the flow at every depth; obstacles run the full depth; the glass walls are the sides of the box.' };
   return { depth: 1.8 * big, word: 'long, every slice the same',
@@ -1346,6 +1572,13 @@ function scene3D() {
       color: c => {
         if (fA.solid[c] && S.flow.view !== 'temp') return hexRgb(MAT[S.shapes[fA.owner[c]].mat].col).map(v => v * 0.7);
         const q = Math.max(0, Math.min(255, Math.round((ffield[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
+      } });
+  } else if (S.physics === 'elec' && elec) {
+    const { nx, ny, dx, dy } = elec.A.g, vals = elecValues(), L = elecLut(), [lo, hi] = erange, inv = 255 / (hi - lo);
+    mesh = View3D.grid({ nx, ny, depth, face: -depth, node: (i, j) => [i * dx, j * dy], extrude: c => !Number.isFinite(elec.ex[c]),
+      color: c => {
+        if (!Number.isFinite(vals[c]) || S.view === 'mat') { const s = elec.A.owner[c]; return s >= 0 ? hexRgb(MAT[S.shapes[s].mat].col).map(v => v * 0.7) : [26, 26, 26]; }
+        const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
       } });
   } else if (S.physics === 'solid' && showSolidField()) {
     const { A, disp } = solid, { nx, dx, dy } = A.g, vals = solidValues(), f = defFactor(), L = curLut(), [lo, hi] = srange;
@@ -1368,11 +1601,11 @@ function scene3D() {
   for (const [x, y] of [[0, 0], [W3, 0], [W3, H3], [0, H3]]) seg([x, y, 0], [x, y, -depth], grey);
   const glass = { pos: [], col: [], nrm: [] };
   const gquad = (a, b, c, d, n, rgb) => { for (const v of [a, b, c, a, c, d]) { glass.pos.push(...v); glass.col.push(...rgb); glass.nrm.push(...n); } };
-  if (S.physics === 'flow') {
-    const corners = [[[0, 0], [0, H3]], [[W3, 0], [W3, H3]], [[0, 0], [W3, 0]], [[0, H3], [W3, H3]]], nn = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]];
-    S.flow.sides.forEach((sd, k) => {
+  if (S.physics === 'flow' || S.physics === 'elec') {
+    const corners = [[[0, 0], [0, H3]], [[W3, 0], [W3, H3]], [[0, 0], [W3, 0]], [[0, H3], [W3, H3]]], nn = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]], SL = S.physics === 'elec' ? EBC : FBC;
+    (S.physics === 'elec' ? S.elec.sides : S.flow.sides).forEach((sd, k) => {
       const [[ax, ay], [bx, by]] = corners[k], sel = S.sel && S.sel.side === k;
-      gquad([ax, ay, 0], [bx, by, 0], [bx, by, -depth], [ax, ay, -depth], nn[k], sel ? [1, 1, 1] : hexRgb(FBC[sd.t].col).map(v => v / 255));
+      gquad([ax, ay, 0], [bx, by, 0], [bx, by, -depth], [ax, ay, -depth], nn[k], sel ? [1, 1, 1] : hexRgb(SL[sd.t].col).map(v => v / 255));
       if (sel) { seg([ax, ay, zf], [bx, by, zf], white); seg([ax, ay, zb], [bx, by, zb], white); seg([ax, ay, 0], [ax, ay, -depth], white); seg([bx, by, 0], [bx, by, -depth], white); }
     });
   }
@@ -1399,7 +1632,7 @@ function scene3D() {
     labels.push({ p: [x, H3 * 0.86, 0], text: 'gravity', color: '#d28e05' });
   }
   if (sel) { const c = sel.pts.reduce((a, p) => [a[0] + p[0] / sel.pts.length, a[1] + p[1] / sel.pts.length], [0, 0]); labels.push({ p: [c[0], c[1], zf], text: describeHit(S.sel), color: '#ffffff' }); }
-  if (S.physics === 'flow' && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
+  if ((S.physics === 'flow' || S.physics === 'elec') && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
   return { bounds: { W: W3, H: H3, depth }, solid: mesh, glass: { pos: new Float32Array(glass.pos), col: new Float32Array(glass.col), nrm: new Float32Array(glass.nrm) }, lines, labels, legend: legendInfo(), caption: di.text };
 }
 // particles through the whole depth of the flow box: each keeps its own z and follows the current flow field (which is
@@ -1640,7 +1873,8 @@ function niceStep(raw) { const p = 10 ** Math.floor(Math.log10(raw)), f = raw / 
 function drawLegend() {
   const lb = $('legendBar'), c2 = lb.getContext('2d'), h = lb.height, w = lb.width, cr = cv.getBoundingClientRect();
   c2.clearRect(0, 0, w, h);
-  if (!S.shapes.length && S.physics !== 'flow') return;
+  if (!S.shapes.length && S.physics !== 'flow' && S.physics !== 'elec') return;
+  if (S.physics === 'elec' && !elec) return;
   const matLegend = S.physics !== 'flow' && (S.view === 'mat' || (S.physics === 'solid' && !solid));
   if (matLegend) {
     const used = [...new Set(S.shapes.map(s => s.mat))];
@@ -1648,17 +1882,17 @@ function drawLegend() {
     used.forEach((m, i) => { const y = 18 + i * 18, x = cr.width - 12; ctx.fillStyle = MAT[m].col; ctx.fillRect(x - 12, y - 9, 12, 12); ctx.fillStyle = CHROME.ink; ctx.fillText(MAT[m].name + (S.physics === 'solid' && MAT[m].fluid ? ' (not solid)' : ''), x - 18, y + 1); });
     return;
   }
-  const fl = S.physics === 'flow';
-  const L = fl ? flowLut() : curLut(), rg = fl ? frange : S.physics === 'solid' ? srange : range;
+  const fl = S.physics === 'flow', el = S.physics === 'elec';
+  const L = fl ? flowLut() : el ? elecLut() : curLut(), rg = fl ? frange : el ? erange : S.physics === 'solid' ? srange : range;
   for (let y = 0; y < h; y++) { const q = Math.round(255 * (1 - y / (h - 1))); c2.fillStyle = `rgb(${L[3 * q]},${L[3 * q + 1]},${L[3 * q + 2]})`; c2.fillRect(0, y, w, 1); }
   const r = lb.getBoundingClientRect();
   ctx.fillStyle = CHROME.ink2; ctx.font = '11px system-ui'; ctx.textAlign = 'right';
   const lx = r.left - cr.left - 4;
-  const fmt = fl ? ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed)
+  const fmt = el ? elecFmt() : fl ? ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed)
     : S.physics === 'solid' ? (S.solid.view === 'disp' ? fmtLen : fmtPa) : v => v.toPrecision(4) + ' °C';
   for (let k = 0; k <= 4; k++) { const v = rg[1] - (rg[1] - rg[0]) * k / 4, y = r.top - cr.top + r.height * k / 4; ctx.fillText(fmt(v), lx, y + 4); }
   ctx.fillStyle = CHROME.ink;
-  ctx.fillText(fl ? $('flowView').selectedOptions[0].text : S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
+  ctx.fillText(el ? $('elecView').selectedOptions[0].text : fl ? $('flowView').selectedOptions[0].text : S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
 }
 
 // ---------------------------------------------------------------- charts
@@ -1770,7 +2004,7 @@ function drawPlot() {
     drawChart(el, { series, ylabel: 'drag c_D, lift c_L', hover: chartHover.probeChart, empty: 'Run to see the forces' });
     return;
   }
-  if (S.physics === 'solid') {
+  if (S.physics === 'solid' || S.physics === 'elec') {
     const f = S.probes.length ? fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)) : null, key = viewKey();
     drawXY(el, { series: f ? [{ name: 'probes', color: SERIES[0], dots: true, pts: S.probes.map((p, k) => [k + 1, f[key][k]]).filter(([, y]) => Number.isFinite(y)) }] : [], xlabel: 'probe number', ylabel: KEY_LABEL[key] });
     return;
@@ -1860,6 +2094,18 @@ function renderStatus() {
       `max divergence ${fmtE(fget(5))} 1/s`, `change rate ${fmtE(steady)} (→ 0 when steady)`, ...heatStatus()].map(s => `<span>${s}</span>`).join('');
     return;
   }
+  if (S.physics === 'elec') {
+    if (!elec) { $('status').innerHTML = ''; return; }
+    const i = elec.info;
+    if (!i.anch) { $('status').innerHTML = '<span><b style="color:var(--crit)">not solved</b>: nothing fixes the potential. Set a side to a fixed potential or draw a metal shape (a conductor).</span>'; return; }
+    const qs = elec.X.conds.slice(0, 4).map((c, k) => `shape ${c.s + 1} (${fmtV(c.V)}): <b>${fmtSI(elec.Q[k], 'C/m')}</b>`);
+    const sq = S.elec.sides.map((sd, k) => sd.t === 1 && elec.X.sideFree[k] ? `${SIDE_NAMES[k]} side: ${fmtSI(i.sideQ[k], 'C/m')}` : '').filter(Boolean);
+    $('status').innerHTML = [i.ok ? `solved: <b>${i.nunk}</b> unknowns, ${i.cg} CG iterations (residual ${i.res.toExponential(1)})` : '<b style="color:var(--crit)">the solve did not converge</b>',
+      `charges per metre: ${[...qs, ...sq].join(' · ') || 'none'}`, i.free ? `free charge ${fmtSI(i.free, 'C/m')}` : '',
+      `charge balance (Gauss) mismatch ${i.bal.toExponential(1)}`, `field energy ${fmtSI(i.energy, 'J/m')}`,
+      Number.isFinite(elec.cap) ? `C = <b>${fmtSI(elec.cap, 'F/m')}</b>` : '', `strongest field ${fmtEf(elec.emax)}`].filter(Boolean).map(s => `<span>${s}</span>`).join('');
+    return;
+  }
   if (S.physics === 'solid') {
     if (!solid) { $('status').innerHTML = ''; return; }
     const i = solid.info, F = Math.hypot(i.fx, i.fy), bal = Math.hypot(i.rx + i.fx, i.ry + i.fy) / Math.max(F, 1e-30);
@@ -1882,7 +2128,7 @@ function renderStatus() {
 let flashTimer;
 function flash(msg) { $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
 function setHint() {
-  $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
+  $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' || S.physics === 'elec' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
     select: `Click to select · drag a shape to move it · right-click anything for options · Ctrl+Z undoes.`, rect: 'Drag to draw a rectangle. Right-click or Esc cancels.',
     circle: 'Drag from the centre to draw a circle. Right-click or Esc cancels.', poly: 'Click corners; click the first corner, press Enter or right-click to close. Esc cancels.',
     probe: 'Click to place a probe (up to 6). Click a probe to remove it.',
@@ -1907,8 +2153,24 @@ function flowGuide() {
   else next = { step: 'check', txt: 'Compare with the reference in Check. Try a finer grid and watch the difference shrink.', act: null };
   return { st, next };
 }
+function elecGuide() {
+  const sd = S.elec.sides, conds = S.shapes.filter(isCond);
+  const levels = new Set([...conds.map(s => s.V || 0), ...sd.filter((s, k) => s.t === 1 && (!elec || elec.X.sideFree[k])).map(s => s.a)]);
+  const anchored = !!(elec ? elec.info.anch : conds.length || sd.some(s => s.t === 1)), driven = levels.size >= 2 || freeCharge();
+  const st = { shape: true, material: !S.shapes.length || S.touched.material, edges: anchored && driven, run: !!(elec && elec.info.ok && driven), check: !!(elec && elec.case && elec.info.ok) };
+  let next;
+  if (!st.material) next = { step: 'material', txt: 'Click a shape to choose its material: metals are conductors held at a potential, everything else is a dielectric with its own permittivity ε_r.', act: ['Choose material', () => { setTool('select'); S.sel = { s: 0 }; S.touched.material = true; renderAll(); }] };
+  else if (!anchored) next = { step: 'edges', txt: 'Fix the potential somewhere: pick Fixed potential and click a side of the box, or draw a metal shape (a conductor).', act: ['Fixed potential', () => armBrush(1)] };
+  else if (!driven) next = { step: 'edges', txt: conds.length ? 'Everything sits at one potential, so there is no field: select a metal shape and give it another potential (or set a side to one).' : 'Everything sits at one potential, so there is no field: give one side another potential, or a dielectric a charge density.',
+    act: conds.length ? ['Select the conductor', () => { setTool('select'); S.sel = { s: S.shapes.indexOf(conds[conds.length - 1]) }; renderAll(); focusInspector('s_V'); }] : ['Fixed potential', () => { armBrush(1); S.brush.a = 100; renderBrush(); }] };
+  else if (!st.run) next = { step: 'run', txt: 'The field could not be solved: check that some potential is fixed.', act: null };
+  else if (!elec.case) next = { step: 'check', txt: 'No textbook solution matches this setup: press Estimate the grid error in Check for an error band on the capacitance, charges and fields, or open an example marked "exact".', act: ['Estimate the grid error', runEstimate] };
+  else next = { step: 'check', txt: 'Compare with the exact answer in Check, then run a convergence study as the grid refines.', act: ['Convergence study', runStudy] };
+  return { st, next };
+}
 function guideState() {
   if (S.physics === 'flow') return flowGuide();
+  if (S.physics === 'elec') return elecGuide();
   const heat = S.physics === 'heat', hasShape = S.shapes.length > 0;
   const loaded = S.shapes.some(s => s.edges.some(e => e.m.t >= 3)) || S.solid.gravity || S.solid.thermal !== 'none';
   const supported = S.shapes.some(s => s.edges.some(e => e.m.t === 1 || e.m.t === 2));
@@ -1936,24 +2198,25 @@ function guideState() {
 function renderGuide() {
   const { st, next } = guideState();
   document.querySelectorAll('#steps button').forEach(b => { b.classList.toggle('done', !!st[b.dataset.step]); b.classList.toggle('cur', next.step === b.dataset.step); });
-  $('runStepName').textContent = S.physics === 'solid' ? 'Solve' : 'Run';
+  $('runStepName').textContent = S.physics === 'solid' || S.physics === 'elec' ? 'Solve' : 'Run';
   if ($('nextTxt').textContent !== next.txt) {
     $('nextTxt').textContent = next.txt;
     $('nextAct').innerHTML = '';
     if (next.act) { const b = document.createElement('button'); b.className = 'primary'; b.textContent = next.act[0]; b.onclick = next.act[1]; $('nextAct').appendChild(b); }
   }
-  $('empty').style.display = S.shapes.length || S.physics === 'flow' ? 'none' : 'grid';
+  $('empty').style.display = S.shapes.length || S.physics === 'flow' || S.physics === 'elec' ? 'none' : 'grid';
 }
 document.querySelectorAll('#steps button').forEach(b => b.onclick = () => {
   ({ shape: () => setTool('rect'), material: () => { setTool('select'); if (S.shapes.length) { S.sel = { s: 0 }; renderSel(); } }, edges: () => armBrush(1),
-    run: () => { if (S.physics !== 'solid') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
+    run: () => { if (S.physics !== 'solid' && S.physics !== 'elec') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
 });
 
 // ---------------------------------------------------------------- brush (edge condition palette)
-const bcList = () => S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : HBC;
+const bcList = () => S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : HBC;
 function renderBrush() {
   const L = bcList();
-  $('brush').firstElementChild.textContent = S.physics === 'flow' ? 'Box sides: pick a condition, then click a side of the box (obstacles are always walls)' : 'Edge conditions: pick one, then click edges to apply it';
+  $('brush').firstElementChild.textContent = S.physics === 'flow' ? 'Box sides: pick a condition, then click a side of the box (obstacles are always walls)'
+    : S.physics === 'elec' ? 'Box sides: pick a condition, then click a side of the box (metal shapes hold their own potential)' : 'Edge conditions: pick one, then click edges to apply it';
   $('brushChips').innerHTML = L.map((b, i) => `<button class="chip ${S.brush && S.brush.t === i ? 'on' : ''}" data-b="${i}" title="Paint: ${b.name}"><i style="background:${b.col}"></i>${b.name}</button>`).join(' ');
   $('brushChips').querySelectorAll('[data-b]').forEach(el => el.onclick = () => armBrush(+el.dataset.b));
   const p = $('brushParams');
@@ -1970,6 +2233,7 @@ function armBrush(t) {
   renderBrush(); setHint();
 }
 function paintSide(k) {
+  if (S.physics === 'elec') { setElecSide(k, { t: S.brush.t, a: S.brush.a }); return; }
   const o = S.flow.sides[k], air = t => t === 1 || t === 2, same = air(o.t) === air(S.brush.t) && o.t !== 4 && S.brush.t !== 4;
   S.flow.sides[k] = { t: S.brush.t, a: S.brush.a, T: same ? o.T ?? (air(S.brush.t) ? 20 : null) : air(S.brush.t) ? 20 : null };
   pairPeriodic(k);
@@ -1988,10 +2252,21 @@ function paintEdge(s, e) {
 function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); syncFlowControls(); dirty3D = true; }
 function bcForm(list, e, idp) {
   const v = ([key, n, unit, title]) => `<label class="row">${n} <span><input type="number" step="any" id="${idp}${key}" value="${e[key]}" title="${title}"> ${unit}</span></label>`;
-  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : S.physics === 'flow' ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
+  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : S.physics === 'flow' || S.physics === 'elec' ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
 }
 function renderSel() {
   const b = $('selBody'), sel = S.sel;
+  if (sel && sel.side != null && S.physics === 'elec') {
+    const k = sel.side, sd = S.elec.sides[k], Lr = k < 2 ? S.H : S.W;
+    b.className = 'small';
+    b.innerHTML = `<div class="muted">The ${SIDE_NAMES[k]} side of the box, length ${fmtLen(Lr)}</div>` + bcForm(EBC, sd, 'g_') + `<div class="muted">${[
+      'Insulating: no field crosses it (the normal component of D is zero). Use it for a symmetry line, or for a side far from everything.',
+      'Held at this potential, like a metal wall or an electrode right along the side. A grounded wall is 0 V.',
+      'A fixed charge per square metre spread over the side: by Gauss, the field just inside is σ/ε (into the box for positive σ).'][sd.t]}${elec && sd.t === 1 && elec.X.sideFree[k] ? ` It carries ${fmtSI(elec.info.sideQ[k], 'C/m')} per metre of depth.` : ''}</div>`;
+    $('g_t').onchange = () => { const t = +$('g_t').value; setElecSide(k, t === sd.t ? { ...sd } : EBC[t].def()); };
+    if ($('g_a')) $('g_a').onchange = () => setElecSide(k, { ...sd, a: +$('g_a').value });
+    return;
+  }
   if (sel && sel.side != null && S.physics === 'flow') {
     const k = sel.side, sd = S.flow.sides[k];
     const U = sd.t === 1 || sd.t === 3 ? Math.abs(sd.a) : 0, Lr = k < 2 ? S.H : S.W;
@@ -2029,11 +2304,15 @@ function renderSel() {
     $('bcAll').onclick = () => { sh.edges = sh.edges.map(old => solidMode ? { ...old, m: { ...ed.m } } : { ...cloneEdge(ed), m: { ...old.m } }); S.touched.edges = true; apply(true); };
   } else {
     const m = MAT[sh.mat];
-    const props = S.physics === 'flow' ? (m.fluid ? 'Fluid: flows like the rest of the box.' : 'Obstacle: the fluid flows around it and sticks to its surface (no-slip).') : S.physics === 'solid' ? (m.fluid ? 'A fluid: it is left out of the deformation solve.' : `E = ${fmtPa(m.E)}, ν = ${m.nu}, thermal expansion ${(m.at * 1e6).toFixed(1)}×10⁻⁶/K, ρ = ${m.rho} kg/m³`)
+    const props = S.physics === 'elec' ? (m.cond ? `Conductor: charge moves freely in the metal, so the whole shape sits at one potential and its charge gathers on the surface.${elec && elec.info.ok ? ` It carries <b>${fmtSI(elec.Q[elec.X.conds.findIndex(c => c.s === sel.s)], 'C/m')}</b> per metre of depth.` : ''}`
+        : `Dielectric: ε_r = ${m.er}. Its molecules line up against the field (polarisation), so the field inside is weaker for the same charge.`)
+      : S.physics === 'flow' ? (m.fluid ? 'Fluid: flows like the rest of the box.' : 'Obstacle: the fluid flows around it and sticks to its surface (no-slip).') : S.physics === 'solid' ? (m.fluid ? 'A fluid: it is left out of the deformation solve.' : `E = ${fmtPa(m.E)}, ν = ${m.nu}, thermal expansion ${(m.at * 1e6).toFixed(1)}×10⁻⁶/K, ρ = ${m.rho} kg/m³`)
       : `k = ${m.k} W/mK at 300 K${m.bk ? ` (${m.bk > 0 ? 'rises' : 'falls'} ${(100 * Math.abs(m.bk)).toPrecision(2)}% per K${S.kT ? ', used' : ': tick “k varies with T” to use it'})` : ' (no data on how it changes with T: kept constant)'}, ρ = ${m.rho} kg/m³, c = ${m.c} J/kgK, α = ${alphaOf(sh.mat).toExponential(2)} m²/s`;
     b.innerHTML = `<div class="muted">Shape ${sel.s + 1}: ${sh.pts.length} edges</div>
       <label class="row">Material <select id="s_mat">${matOptions(sh.mat)}</select></label><div id="s_matCard" style="margin:2px 0 6px">${matCard(sh.mat)}</div>
       <div class="muted">${props}</div>
+      ${S.physics === 'elec' ? (m.cond ? `<label class="row">Potential <span><input type="number" step="any" id="s_V" value="${sh.V || 0}"> V</span></label>`
+        : `<label class="row">Free charge density <span><input type="number" step="any" id="s_rq" value="${sh.rq || 0}"> C/m³</span></label><div class="muted">Charge fixed in the material (trapped ions, a space charge). 0 for an ordinary insulator.</div>`) : ''}
       <div class="only-heat"><label class="row">Initial temperature <span><input type="number" step="any" id="s_T0" value="${sh.T0}"> °C</span></label>
       <label class="row">Heat source <span><input type="number" step="any" id="s_q" value="${sh.q || 0}"> W/m³</span></label></div>
       ${S.physics === 'flow' && S.flow.heat && !m.fluid ? `<label class="row">Inside <select id="s_cond"><option value="0" ${sh.cond ? '' : 'selected'}>holds its temperature</option><option value="1" ${sh.cond ? 'selected' : ''}>conducts heat (${m.name})</option></select></label>` +
@@ -2046,6 +2325,8 @@ function renderSel() {
       <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button id="s_front">Bring to front</button><button id="s_del">Delete shape</button></div>`;
     $('s_mat').onchange = () => { sh.mat = $('s_mat').value; S.touched.material = true; apply(true); };
     $('s_q').onchange = () => { sh.q = +$('s_q').value; apply(true); };
+    if ($('s_V')) $('s_V').onchange = () => { sh.V = +$('s_V').value; S.touched.edges = true; apply(true); };
+    if ($('s_rq')) $('s_rq').onchange = () => { sh.rq = +$('s_rq').value; apply(true); };
     $('s_T0').onchange = () => { sh.T0 = +$('s_T0').value; apply(false); };
     if ($('s_Ts')) $('s_Ts').onchange = () => { sh.T0 = +$('s_Ts').value; apply(!sh.cond); saveHash(); };
     if ($('s_cond')) $('s_cond').onchange = () => { sh.cond = $('s_cond').value === '1'; apply(false); saveHash(); };
@@ -2069,6 +2350,10 @@ const VIEW_TXT = {
   u: 'Colours show <b>u</b>, the velocity along x: negative where the air flows backwards, as in a recirculation bubble.',
   v: 'Colours show <b>v</b>, the velocity along y.',
   temp: 'Colours show the <b>air temperature</b>: heat is carried with the flow and conducts across it.',
+  e_phi: 'Colours show the <b>electric potential φ</b> (volts). Each conductor has one colour throughout; the field points downhill, from high potential to low, across the equipotentials (tick them to see the lines).',
+  e_emag: 'Colours show the <b>field strength |E|</b>, how steeply the potential falls (V/m): strong where conductors are close together or sharp, weak inside a good dielectric.',
+  e_ex: 'Colours show <b>Ex</b>, the field along x: positive pushes a positive charge to the right.',
+  e_ey: 'Colours show <b>Ey</b>, the field along y: positive pushes a positive charge upwards.',
 };
 function renderRead() {
   const b = $('readBody'); if (!b) return;
@@ -2100,6 +2385,20 @@ function renderRead() {
       if (pk && pk.g.kind === 'div') L.push('The grid error estimate shows this peak <b>keeps growing</b> as the grid refines: it sits at a sharp inside corner or a point load, where the exact stress is infinite. Real corners are slightly rounded; read stresses a little away from it.');
     }
     L.push(`Largest displacement <b>${fmtLen(dmax)}</b>${dmax ? `, drawn ×${fmtE(defFactor())} so it is visible` : ''}: small next to the part, as linear elasticity assumes.`);
+  } else if (S.physics === 'elec') {
+    if (!elec || !elec.info.ok) { b.innerHTML = '<span class="muted">Fix a potential (a side of the box or a metal shape) and give something another potential to see what the field means.</span>'; return; }
+    L.push(VIEW_TXT['e_' + S.elec.view] || '');
+    if (elec.emaxAt >= 0) {
+      const s = elec.A.owner[elec.emaxAt], where = s >= 0 ? MAT[S.shapes[s].mat].name.toLowerCase() : mediumNow().name, r = elec.emax / BREAKDOWN_AIR;
+      L.push(`Strongest field <b>${fmtEf(elec.emax)}</b> at ${at(elec.A, elec.emaxAt)}, in the ${where}. ${where === 'air' ? (r < 0.3 ? 'Far below the ≈ 3 MV/m (3 kV/mm) at which dry air breaks down and sparks.' : r < 1 ? `${(100 * r).toPrecision(2)}% of the ≈ 3 MV/m at which dry air sparks: a thin margin.` : '<span class="badge warn">would spark</span> Above the ≈ 3 MV/m at which dry air breaks down: a real gap this size would arc over.') : ''}${nearCondCorner(elec.A, elec.emaxAt) ? ' The field crowds at sharp corners and edges of conductors, where the exact field is infinite: read values a little away from them.' : ''}`);
+    }
+    const pk = estimate && estimate.key === estKey() && estimate.rows.find(r => r.peak);
+    if (pk && pk.g.kind === 'div') L.push('The grid error estimate shows the peak field <b>keeps growing</b> as the grid refines: it sits at a sharp corner, where the exact field is infinite. Capacitances and charges still converge.');
+    if (Number.isFinite(elec.cap)) { const [lo, hi] = elec.groups, dV = hi.V - lo.V;
+      L.push(`Capacitance <b>C = Q/ΔV = ${fmtSI(elec.cap, 'F/m')}</b> per metre of depth: ${fmtSI(hi.Q, 'C/m')} sits on the ${fmtV(hi.V)} side (${hi.items.join(', ')}) and the same, negative, on the ${fmtV(lo.V)} side. The field stores ½CΔV² = ${fmtSI(0.5 * elec.cap * dV * dV, 'J/m')}.`); }
+    else if (elec.groups.length > 2) L.push(`${elec.groups.length} different potentials: each conductor's charge is in the status bar (a capacitance needs exactly two).`);
+    const diel = S.shapes.filter(sh => !isCond(sh) && MAT[sh.mat].er > 1.5);
+    if (diel.length) { const m = MAT[diel[0].mat]; L.push(`In the ${m.name.toLowerCase()} (ε_r = ${m.er}) the field is weaker: its molecules line up against the field, so the same charge makes less field, and a capacitor filled with it holds ${m.er}× the charge.`); }
   } else {
     if (!flow) { b.innerHTML = '<span class="muted">Set an inflow or a moving wall to see what the flow means.</span>'; return; }
     L.push(VIEW_TXT[S.flow.view] || '');
@@ -2113,12 +2412,21 @@ function renderRead() {
     L.push(`Fastest air <b>${fmtSpeed(fget(7))}</b>; ${fget(6) * Math.max(S.W, S.H) / driverSpeed() ** 2 < 1e-4 ? 'the flow has settled' : 'still changing: run on (or press Steady state) for the settled flow'}.`);
   }
   L.push(estimate && estimate.key === estKey() ? 'How far to trust the numbers: see the grid error estimate in Check.'
+    : S.physics === 'elec' ? `How far to trust the numbers: ${elec.case ? 'the Check panel compares with the exact answer' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that the charges add up to zero (Gauss's law).`
     : S.physics !== 'flow' ? ((S.physics === 'heat' ? caseInfo : solid && solid.case && solid.case.kind !== 'hint') ? 'How far to trust the numbers: the Check panel compares with the exact answer.' : 'How far to trust the numbers: press <b>Estimate the grid error</b> in Check.')
     : `How far to trust the numbers: ${flowCase && flowCase.kind !== 'hint' ? 'the Check panel compares with reference results' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that air in equals air out.`);
   b.innerHTML = L.filter(Boolean).map(x => `<p style="margin:4px 0">${x}</p>`).join('');
 }
 function renderCheck() {
   const b = $('valBody');
+  if (S.physics === 'elec') {
+    const cs = elec && elec.case, e = elec && elec.err;
+    if (!elec || !elec.info.ok) { if (!jobBusy()) $('studyBody').innerHTML = ''; b.innerHTML = '<div class="small muted">Nothing solved yet: fix a potential somewhere (a side or a metal shape).</div>'; return; }
+    if (!cs) { b.innerHTML = '<div class="small muted">No exact solution matches this setup. The charge balance (Gauss\'s law: conductors, sides and free charge add up to zero) is still checked in the status bar, and the grid error can still be estimated below. Examples marked <span class="badge ok">exact</span> compare with textbook answers.</div>'; estimateButton(); return; }
+    b.innerHTML = `<div class="small"><span class="badge ok">exact solution</span> ${cs.name}</div><div class="small muted" style="margin:4px 0">${cs.formula}</div>
+      <div class="big">${e.main < 1e-6 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>`;
+    studyButton(); return;
+  }
   if (S.physics === 'flow') {
     const cs = flowCase;
     if (cs && (cs.kind === 'hint' || cs.kind === 'tg' || cs.kind === 'pchannel')) { if (!jobBusy()) $('studyBody').innerHTML = ''; } // time-dependent exact cases: compared live
@@ -2262,9 +2570,9 @@ function flowJob(A, cs) {
 }
 
 async function runStudy() {
-  const heat = S.physics === 'heat';
+  const heat = S.physics === 'heat', el = S.physics === 'elec';
   if (jobBusy()) return;
-  if (heat ? !caseInfo || caseInfo.model : !(solid && solid.case && solid.case.kind !== 'hint')) return;
+  if (heat ? !caseInfo || caseInfo.model : el ? !(elec && elec.case && elec.info.ok) : !(solid && solid.case && solid.case.kind !== 'hint')) return;
   S.running = false; setPlay(); studying = true;
   const t = heat ? (get(0) > 0 ? get(0) : 0.02 * Math.min(S.W, S.H) ** 2 / caseInfo.alpha) : 0;
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N].filter(N => { const g = dims(N); return g.nx * g.ny <= 90000; });
@@ -2284,6 +2592,9 @@ async function runStudy() {
         const ex = exactField(caseInfo, A, t);
         const r = await runJob('heat', heatJob(A, caseInfo.steadyOnly, caseInfo.steadyOnly ? 0 : t, 1e-7 * (ex.dT || 1)), onp);
         st.rows.push({ N, n: r.nb, ...errorsOf(r.T, ex.T, A) });
+      } else if (el) {
+        const R = await elecSolveJob(A, onp), e = elecError(elec.case, R);
+        st.rows.push({ N, n: R.info.nunk, max: e.main });
       } else {
         let Tf = null;
         if (solid.case.kind === 'tstrip') Tf = (await runJob('heat', heatJob(A, true), onp)).T;
@@ -2298,8 +2609,10 @@ async function runStudy() {
     return null;
   }
   studying = false; study = st;
-  const k = solid && solid.case && solid.case.kind;
+  const k = el ? elec.case.kind : solid && solid.case && solid.case.kind;
   $('studyBody').innerHTML = table() + `<div class="small muted">${heat ? 'Order ≈ 2: the error drops about 4× each time the cells halve in size (second-order finite volumes).'
+    : k === 'plates' ? (elec.case.charged ? 'Order ≈ 2: a charged layer bends the potential into a parabola, which the cells follow to second order.' : 'Exact on every grid (layer boundaries on cell faces): in each layer the potential is a straight line, which finite volumes reproduce exactly. What is left is round-off.')
+    : k === 'coax' ? (S.elec.smooth === false ? 'Staircase conductors: the error shrinks only slowly and unevenly, because each grid cuts the circles into different steps. Tick smooth conductors for second order.' : 'About second order: the conductors\' true outlines are used where they cut between cell centres (Shortley–Weller), not a staircase. The order wobbles a little because every grid cuts the circles differently.')
     : k === 'patch' ? 'Uniform stress is reproduced exactly on every grid (the "patch test"): what is left is round-off.'
     : k === 'bending' ? 'Order ≈ 2: the elements bend exactly; the small error comes from applying the smooth end moment face by face.'
     : k === 'bimetal' ? 'Exact on every grid: away from the free ends the bimetal formula is the exact plane-stress solution and the elements bend exactly, so what is left is the solver tolerance.'
@@ -2314,7 +2627,7 @@ async function runStudy() {
 // band of the user's grid (N). Validated in the self-test and core/tests/grid_estimate.rs on cases
 // whose answer is known (copper plate, L-bracket corner; heated box, heated channel, cavity).
 const gci = WSJobs.gci;
-const estKey = () => JSON.stringify(stateObj()) + '|' + (S.physics === 'flow' ? '' : get(0) + '|' + steadied);
+const estKey = () => JSON.stringify(stateObj()) + '|' + (S.physics === 'flow' || S.physics === 'elec' ? '' : get(0) + '|' + steadied);
 const flowEstimable = () => !(flowCase && ['hint', 'tg', 'pchannel'].includes(flowCase.kind));
 function estimateButton(append) {
   if (estimate && estimate.key !== estKey()) estimate = null;
@@ -2360,6 +2673,16 @@ async function estimateQuantities(A, onp, cs) {
     q.push({ name: 'largest displacement', unit: 'm', v: dm });
     S.probes.forEach((p, k) => q.push({ name: `von Mises stress at P${k + 1}`, unit: 'Pa', v: interpCells(A, vm, p.x, p.y, c => Number.isFinite(vm[c])) }));
     q.push({ name: 'peak von Mises stress', unit: 'Pa', v: R.vmax, peak: true });
+  } else if (S.physics === 'elec') {
+    const R = await elecSolveJob(A, onp);
+    if (!R.info.ok) { q.failed = 'the potential is not fixed anywhere'; return q; }
+    const free = c => Number.isFinite(R.ex[c]), any = c => Number.isFinite(R.phi[c]);
+    if (Number.isFinite(R.cap)) q.push({ name: 'capacitance per metre of depth', unit: 'F/m', v: R.cap });
+    R.X.conds.slice(0, 3).forEach((c, k) => q.push({ name: `charge on shape ${c.s + 1} (${fmtV(c.V)})`, unit: 'C/m', v: R.Q[k] }));
+    S.probes.forEach((p, k) => { const c = cellAt(A, p.x, p.y);
+      q.push({ name: `potential at P${k + 1}`, unit: 'V', v: interpCells(A, R.phi, p.x, p.y, any) }, { name: `field strength at P${k + 1}`, unit: 'V/m', v: free(c) ? interpCells(A, R.emag, p.x, p.y, free) : NaN, why: 'inside a conductor' }); });
+    q.push({ name: 'field energy', unit: 'J/m', v: R.info.energy }, { name: 'strongest field (cell centres)', unit: 'V/m', v: R.emax, peak: true });
+    return q;
   } else return flowQuantities(A, await runJob('flow', flowJob(A, cs), onp), cs);
   return q;
 }
@@ -2423,6 +2746,7 @@ function fmtQ(v, unit, digits = 6) {
   const a = Math.abs(v);
   if (unit === '') return v.toPrecision(digits);
   if (unit === 'W/m') return v.toPrecision(digits) + ' W/m';
+  if (['V', 'V/m', 'F/m', 'C/m', 'J/m'].includes(unit)) return fmtSI(v, unit, digits);
   if (unit === 'm/s') { const [d, u] = a >= 1 ? [1, 'm/s'] : a >= 0.01 ? [0.01, 'cm/s'] : [1e-3, 'mm/s']; return (v / d).toPrecision(digits) + ' ' + u; }
   if (unit === 'Pa') { const [d, u] = a >= 1e9 ? [1e9, 'GPa'] : a >= 1e6 ? [1e6, 'MPa'] : a >= 1e3 ? [1e3, 'kPa'] : a >= 1 || a === 0 ? [1, 'Pa'] : [1e-3, 'mPa']; return (v / d).toPrecision(digits) + ' ' + u; }
   const [d, u] = a >= 1 ? [1, 'm'] : a >= 1e-3 ? [1e-3, 'mm'] : a >= 1e-6 ? [1e-6, 'µm'] : [1e-9, 'nm']; return (v / d).toPrecision(digits) + ' ' + u;
@@ -2447,7 +2771,7 @@ function estimateHtml(es) {
 }
 async function runEstimate() {
   if (jobBusy()) return;
-  if (S.physics === 'flow' ? !flow || !flowEstimable() : !cur || !cur.nb) return;
+  if (S.physics === 'flow' ? !flow || !flowEstimable() : S.physics === 'elec' ? !(elec && elec.info.ok) : !cur || !cur.nb) return;
   if (S.physics === 'heat' && !steadied && !(get(0) > 0)) { flash('Run first (or press Steady state): the estimate is for the moment shown.'); return; }
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N];
   if (Ns.some(N => { const g = dims(N); return g.nx * g.ny > (S.physics === 'flow' ? 160000 : 90000); })) { flash('The finer grid would be too large: pick a coarser grid first.'); return; }
@@ -2482,6 +2806,7 @@ function renderProbes() {
   $('probeList').innerHTML = S.probes.length ? S.probes.map((p, k) => {
     let val = '';
     if (solidMode && solid) { const c = cellAt(solid.A, p.x, p.y), s = solid.stress; val = Number.isFinite(s[4 * c]) ? `: von Mises ${fmtPa(s[4 * c + 3])}, σx ${fmtPa(s[4 * c])}, σy ${fmtPa(s[4 * c + 1])}` : ': outside the solid'; }
+    if (S.physics === 'elec' && elec) { const c = cellAt(elec.A, p.x, p.y); val = `: φ ${fmtV(elec.phi[c])}${Number.isFinite(elec.emag[c]) ? `, |E| ${fmtEf(elec.emag[c])}` : ' (inside a conductor)'}`; }
     if (S.physics === 'flow' && fu) { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; val = Number.isFinite(u) ? `: speed ${fmtSpeed(Math.hypot(u, v))} (u ${fmtSpeed(u)}, v ${fmtSpeed(v)})` : ': inside an obstacle'; }
     return `<div class="probe-row"><span class="dot" style="background:${SERIES[k]}"></span><span>P${k + 1} at (${fmtLen(p.x)}, ${fmtLen(p.y)})${val}</span><button data-rm="${k}" style="margin-left:auto">remove</button></div>`;
   }).join('') : 'Use the Probe tool to place up to 6 probes.';
@@ -2519,6 +2844,12 @@ function fieldsAt(xs, ys) {
       let ux = 0, uy = 0; for (const [a, b] of [[i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]]) { ux += d[nd(a, b)] / 4; uy += d[nd(a, b) + 1] / 4; } return Math.hypot(ux, uy); });
     const F = { sigma_x_Pa: comp(0), sigma_y_Pa: comp(1), tau_xy_Pa: comp(2), von_Mises_Pa: comp(3), displacement_m: disp };
     for (const [key, a] of Object.entries(F)) { const o = col(key); for (let i = 0; i < n; i++) o[i] = interpCells(A, a, xs[i], ys[i], c => Number.isFinite(st[4 * c])); }
+  } else if (S.physics === 'elec') {
+    if (!elec) return null;
+    const R = elec, A = R.A, any = c => Number.isFinite(R.phi[c]), free = c => Number.isFinite(R.ex[c]);
+    for (const [key, a, ok] of [['phi_V', R.phi, any], ['E_V_m', R.emag, free], ['Ex_V_m', R.ex, free], ['Ey_V_m', R.ey, free]]) {
+      const o = col(key); for (let i = 0; i < n; i++) o[i] = ok(cellAt(A, xs[i], ys[i])) || key === 'phi_V' ? interpCells(A, a, xs[i], ys[i], ok) : NaN;
+    }
   } else {
     if (!flow || !fu) return null;
     const rho = fluidNow().rho, P = flowCells(2), Wz = flowCells(3), T = S.flow.heat ? flowCells(7) : null, fluid = c => !fA.solid[c];
@@ -2535,7 +2866,7 @@ function fieldsAt(xs, ys) {
 // samples along line k: distance s from its start, the point, and every quantity
 let lineMemo = null;
 // changes whenever the result on screen does
-const resultStamp = () => S.physics === 'heat' ? `h${get(0)}|${steadied}|${field && field.length}` : S.physics === 'flow' ? `f${fget(0)}|${fget(2)}|${flow}` : `s${solidStamp}`;
+const resultStamp = () => S.physics === 'heat' ? `h${get(0)}|${steadied}|${field && field.length}` : S.physics === 'elec' ? `e${elecStamp}` : S.physics === 'flow' ? `f${fget(0)}|${fget(2)}|${flow}` : `s${solidStamp}`;
 function lineData(k, n = 101) {
   const l = S.lines[k]; if (!l) return null;
   const key = JSON.stringify([k, l, n, S.physics, resultStamp(), S.flow.heat]);
@@ -2550,16 +2881,19 @@ function lineSample(l, n) {
 // the key of the quantity on screen (what a line plot shows)
 function viewKey() {
   if (S.physics === 'heat') return 'T_C';
+  if (S.physics === 'elec') return { phi: 'phi_V', emag: 'E_V_m', ex: 'Ex_V_m', ey: 'Ey_V_m' }[S.elec.view] || 'phi_V';
   if (S.physics === 'solid') return { vm: 'von_Mises_Pa', sx: 'sigma_x_Pa', sy: 'sigma_y_Pa', txy: 'tau_xy_Pa', disp: 'displacement_m' }[S.solid.view] || 'von_Mises_Pa';
   return { speed: 'speed_m_s', u: 'u_m_s', v: 'v_m_s', p: 'p_Pa', vort: 'vorticity_1_s', temp: 'T_C' }[S.flow.view] || 'speed_m_s';
 }
 const KEY_LABEL = { T_C: 'T (°C)', von_Mises_Pa: 'von Mises (Pa)', sigma_x_Pa: 'σx (Pa)', sigma_y_Pa: 'σy (Pa)', tau_xy_Pa: 'τxy (Pa)', displacement_m: 'displacement (m)',
+  phi_V: 'potential φ (V)', E_V_m: '|E| (V/m)', Ex_V_m: 'Ex (V/m)', Ey_V_m: 'Ey (V/m)',
   speed_m_s: 'speed (m/s)', u_m_s: 'u (m/s)', v_m_s: 'v (m/s)', p_Pa: 'pressure (Pa)', vorticity_1_s: 'vorticity (1/s)' };
 // what the plot menu offers in this physics
 function plotChoices() {
   const c = [];
-  if (S.physics !== 'solid' && S.probes.length) c.push(['time', 'probes over time']);
-  if (S.physics === 'solid' && S.probes.length) c.push(['time', 'probe values']);
+  const stat = S.physics === 'solid' || S.physics === 'elec';
+  if (!stat && S.probes.length) c.push(['time', 'probes over time']);
+  if (stat && S.probes.length) c.push(['time', 'probe values']);
   (S.lines || []).forEach((_, k) => c.push([`line:${k}`, `along line L${k + 1}`]));
   if (S.physics === 'flow' && S.shapes.some(isObstacle)) c.push(['force', 'drag and lift over time']);
   return c;
@@ -2577,7 +2911,7 @@ function csvRows() {
     rows.push(['t_s', ...fs.flatMap(b => [`body${b.s + 1}_drag_N_m`, `body${b.s + 1}_lift_N_m`, `body${b.s + 1}_cD`, `body${b.s + 1}_cL`])]);
     const qs = fs.map(b => 0.5 * fluidNow().rho * b.U * b.U * b.D);
     fhist.t.forEach((t, i) => rows.push([t, ...fs.flatMap((b, k) => { const d = (fhist.fd[k] || [])[i], l = (fhist.fl[k] || [])[i]; return [d, l, d / qs[k], l / qs[k]]; })]));
-  } else if (S.physics === 'solid') {
+  } else if (S.physics === 'solid' || S.physics === 'elec') {
     const f = fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)); if (!f) return null;
     const keys = Object.keys(f); rows.push(['probe', 'x_m', 'y_m', ...keys]);
     S.probes.forEach((p, k) => rows.push([`P${k + 1}`, p.x, p.y, ...keys.map(key => f[key][k])]));
@@ -2595,8 +2929,8 @@ const csvText = () => { const r = csvRows(); return r && r.map(row => row.map(v 
 function removeProbe(k) { S.probes.splice(k, 1); hist.probes.splice(k, 1); fhist.probes.splice(k, 1); if (fhist.pq) fhist.pq.splice(k, 1); renderProbes(); saveHash(); }
 { // the material library: every number with its source
   const refs = Object.keys(SRC), n = k => refs.indexOf(k) + 1;
-  $('matTable').innerHTML = `<table><tr><th>material</th><th>k W/mK</th><th>ρ kg/m³</th><th>c J/kgK</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th><th>yield MPa</th><th>src</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k];
-    return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : +(m.E / 1e9).toPrecision(4)}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : +(m.at * 1e6).toPrecision(3)}</td><td>${m.fy ? m.fy / 1e6 : m.fluid ? '–' : 'brittle'}</td><td>[${n(m.th)}]${m.me ? `[${n(m.me)}]` : ''}</td></tr>`; }).join('')}</table>
+  $('matTable').innerHTML = `<table><tr><th>material</th><th>k W/mK</th><th>ρ kg/m³</th><th>c J/kgK</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th><th>yield MPa</th><th>ε_r</th><th>src</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k];
+    return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : +(m.E / 1e9).toPrecision(4)}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : +(m.at * 1e6).toPrecision(3)}</td><td>${m.fy ? m.fy / 1e6 : m.fluid ? '–' : 'brittle'}</td><td>${m.cond ? 'metal' : m.er}</td><td>[${n(m.th)}]${m.me ? `[${n(m.me)}]` : ''}${m.es ? `[${n(m.es)}]` : ''}</td></tr>`; }).join('')}</table>
     <p class="small" style="margin-top:6px">Box fluids for air flow (300 K):</p><table><tr><th>fluid</th><th>ν m²/s</th><th>ρ kg/m³</th><th>k W/mK</th><th>c_p J/kgK</th><th>α m²/s</th><th>β 1/K</th><th>src</th></tr>${Object.values(FLUIDS).map(f => `<tr><td>${f.name}</td><td>${f.nu.toExponential(3)}</td><td>${f.rho}</td><td>${f.k}</td><td>${f.cp}</td><td>${f.alpha.toExponential(3)}</td><td>${f.beta ? f.beta.toExponential(2) : '1/T'}</td><td>[${n(f.src)}]</td></tr>`).join('')}</table>
     <ol class="small muted" style="padding-left:18px;margin-top:6px">${refs.map(k => `<li>${SRC[k]}</li>`).join('')}</ol>`;
   $('fluid').innerHTML = Object.entries(FLUIDS).map(([k, f]) => `<option value="${k}">${f.name} (ν = ${fmtNu(f.nu)} m²/s)</option>`).join('');
@@ -2615,14 +2949,14 @@ const clampPt = ([x, y]) => [Math.min(S.W, Math.max(0, x)), Math.min(S.H, Math.m
 function evtPt(e) { const r = cv.getBoundingClientRect(); return { px: e.clientX - r.left, py: e.clientY - r.top }; }
 function addShape(pts) {
   if (pts.length < 3 || Math.abs(signedArea(pts)) < 1e-12) return;
-  S.shapes.push({ pts, mat: $('newMat').value, T0: +$('newT0').value, q: 0, edges: pts.map(newEdge) });
+  S.shapes.push({ pts, mat: $('newMat').value, T0: +$('newT0').value, q: 0, V: 0, rq: 0, edges: pts.map(newEdge) });
   S.sel = { s: S.shapes.length - 1 };
   apply(false);
 }
 function finishPoly() { if (S.draft && S.draft.kind === 'poly' && S.draft.pts.length >= 3) addShape(S.draft.pts); S.draft = null; }
 function pick(px, py) {
   let best = 9, hit = null;
-  if (S.physics === 'flow') { // box sides first; obstacle edges select their shape
+  if (S.physics === 'flow' || S.physics === 'elec') { // box sides first; obstacle edges select their shape
     for (let k = 0; k < 4; k++) { const [P0, Q0] = sideEnds(k), d = segDist(px, py, toPx(...P0), toPx(...Q0)); if (d < best) { best = d; hit = { side: k }; } }
     if (hit) return hit;
     const [x, y] = fromPx(px, py);
@@ -2649,6 +2983,7 @@ cv.addEventListener('pointerdown', e => {
     const hit = pick(px, py);
     if (S.brush && hit && hit.side != null) { paintSide(hit.side); return; }
     if (S.brush && S.physics === 'flow' && hit) flash('Obstacle edges are always walls: paint the sides of the box.');
+    if (S.brush && S.physics === 'elec' && hit) flash('Shapes set their own potential (metals) or permittivity: paint the sides of the box.');
     if (S.brush && hit && hit.e != null) { paintEdge(hit.s, hit.e); return; }
     S.sel = hit; if (hit && hit.e == null) S.touched.material = true;
     if (!S.brush && hit && hit.s != null) {
@@ -2693,15 +3028,16 @@ cv.addEventListener('pointermove', e => {
     let val = '';
     if (own >= 0) {
       if (S.physics === 'solid' && solid) { const s = solid.stress; val = Number.isFinite(s[4 * c]) ? `von Mises ${fmtPa(s[4 * c + 3])} · σx ${fmtPa(s[4 * c])} · σy ${fmtPa(s[4 * c + 1])} · ` : ''; }
-      else if (S.physics !== 'flow') val = fmtT(field[c]) + ' · ';
+      else if (S.physics !== 'flow' && S.physics !== 'elec') val = fmtT(field[c]) + ' · ';
     }
+    if (S.physics === 'elec' && elec) { const ce = cellAt(elec.A, w[0], w[1]); val = `φ ${fmtV(elec.phi[ce])}${Number.isFinite(elec.emag[ce]) ? ` · |E| ${fmtEf(elec.emag[ce])}` : ' (conductor)'} · `; }
     if (S.physics === 'flow' && fu && fluidAt(w[0], w[1])) {
       const [u, v] = velAt(w[0], w[1]), pc = cellAt(fA, w[0], w[1]);
       val = (S.flow.view === 'temp' ? fmtT(ffield[pc]) + ' · ' : '') + `speed ${fmtSpeed(Math.hypot(u, v))} · (${fmtSpeed(u)}, ${fmtSpeed(v)}) · `;
       void pc;
     }
     hv.style.display = 'block'; hv.style.left = (px + 14) + 'px'; hv.style.top = (py + 14) + 'px';
-    const line = S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
+    const line = S.physics === 'elec' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : mediumNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
     const name = S.hover ? describeHit(S.hover) : '';
     hv.innerHTML = (name ? `<b>${name}</b><br><span class="muted">${hoverHelp(S.hover)}</span><br>` : '') + line;
   } else {
@@ -2773,10 +3109,11 @@ window.addEventListener('keydown', e => {
 function describeHit(h) {
   if (!h) return '';
   if (h.probe != null) return `Probe P${h.probe + 1}`;
+  if (h.side != null && S.physics === 'elec') { const sd = S.elec.sides[h.side]; return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${EBC[sd.t].name}${sd.t === 1 ? ' ' + fmtV(sd.a) : ''}`; }
   if (h.side != null) return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${FBC[S.flow.sides[h.side].t].name}`;
   const sh = S.shapes[h.s]; if (!sh) return '';
   if (h.e != null) { const list = S.physics === 'solid' ? MBC : HBC, bc = S.physics === 'solid' ? sh.edges[h.e].m : sh.edges[h.e]; return `Edge ${h.e + 1} of shape ${h.s + 1} · ${list[bc.t].name}`; }
-  return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : ''}`;
+  return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : S.physics === 'elec' ? (isCond(sh) ? ` (conductor, ${fmtV(sh.V || 0)})` : ` (dielectric, ε_r ${MAT[sh.mat].er})`) : ''}`;
 }
 function hoverHelp(h) {
   if (!h) return '';
@@ -2812,6 +3149,10 @@ function menuFor(hit, px, py) {
   const w = fromPx(px, py), items = [];
   if (hit && hit.probe != null) {
     items.push({ head: describeHit(hit) }, { label: 'Remove this probe', act: () => removeProbe(hit.probe), danger: true });
+  } else if (hit && hit.side != null && S.physics === 'elec') {
+    const k = hit.side, sd = S.elec.sides[k];
+    items.push({ head: describeHit(hit) }, ...EBC.map((b, i) => ({ label: b.name, sw: b.col, cur: sd.t === i, act: () => setElecSide(k, sd.t === i ? { ...sd } : b.def()) })),
+      'sep', { label: 'Edit its values in the Inspector…', act: () => focusInspector(EBC[sd.t].p ? 'g_a' : 'g_t') });
   } else if (hit && hit.side != null) {
     const k = hit.side, sd = S.flow.sides[k];
     items.push({ head: describeHit(hit) }, ...FBC.map((b, i) => ({ label: b.name, sw: b.col, cur: sd.t === i, act: () => setFlowSide(k, { ...b.def(), T: sd.T ?? (i === 1 ? 20 : null) }) })),
@@ -2826,7 +3167,8 @@ function menuFor(hit, px, py) {
   } else if (hit && hit.s != null) {
     const s = hit.s, sh = S.shapes[s];
     const tempItem = S.physics === 'heat' ? [{ label: 'Initial temperature…', act: () => focusInspector('s_T0') }]
-      : S.physics === 'flow' && S.flow.heat && isObstacle(sh) ? [{ label: 'Surface temperature…', act: () => focusInspector('s_Ts') }] : [];
+      : S.physics === 'flow' && S.flow.heat && isObstacle(sh) ? [{ label: 'Surface temperature…', act: () => focusInspector('s_Ts') }]
+      : S.physics === 'elec' ? [isCond(sh) ? { label: 'Potential…', act: () => focusInspector('s_V') } : { label: 'Free charge density…', act: () => focusInspector('s_rq') }] : [];
     items.push({ head: describeHit(hit) },
       { label: 'Material', sub: Object.entries(MAT).map(([k, m]) => ({ label: m.name, sw: m.col, cur: sh.mat === k, act: () => { sh.mat = k; S.touched.material = true; S.sel = { s }; apply(true); } })) },
       ...tempItem, 'sep',
@@ -2859,7 +3201,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest || !e.targ
 // ---------------------------------------------------------------- undo / redo (whole setups, as in share links)
 let undoStack = [], redoStack = [], restoring = false;
 // what counts as an edit: not the tab, speed or view choices
-const editKey = st => JSON.stringify({ ...st, ph: 0, sp: 0, so: { ...st.so, view: 0, scale: 0 }, fl: { ...st.fl, view: 0, tracers: 0 } });
+const editKey = st => JSON.stringify({ ...st, ph: 0, sp: 0, so: { ...st.so, view: 0, scale: 0 }, fl: { ...st.fl, view: 0, tracers: 0 }, el: { ...st.el, view: 0 } });
 function recordUndo(st) {
   if (restoring) return;
   const top = undoStack[undoStack.length - 1];
@@ -2890,6 +3232,8 @@ document.querySelectorAll('input[name=view]').forEach(r => r.onchange = () => { 
 // ---------------------------------------------------------------- physics switch
 function setTabs() {
   document.body.className = S.physics;
+  $('isoTxt').textContent = S.physics === 'elec' ? 'equipotentials' : 'isotherms';
+  $('fluxTxt').textContent = S.physics === 'elec' ? 'field arrows' : 'heat flux';
   document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', b.dataset.phys === S.physics));
 }
 function setPhysics(p) {
@@ -2898,17 +3242,17 @@ function setPhysics(p) {
   if (p !== was) { S.running = false; flowFF = false; setPlay(); }
   if (p !== was) cancelJob();
   S.brush = null; cv.classList.remove('brush'); study = null; $('studyBody').innerHTML = '';
-  if (S.sel && S.sel.side != null && p !== 'flow') S.sel = null;
+  if (S.sel && S.sel.side != null && p !== was) S.sel = null;
   if (p === 'flow' && (flowDirty || !flow)) setupFlow(false);
   if (p === 'flow' && was !== 'flow') autoSpeed(S.preset);
-  solveSolid(); syncFlowControls(); renderAll(); setHint(); saveHash();
+  solveSolid(); solveElec(); syncFlowControls(); syncElecControls(); renderAll(); setHint(); saveHash();
   requestAnimationFrame(layout);
 }
 document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.onclick = () => setPhysics(b.dataset.phys));
 
 // ---------------------------------------------------------------- run controls (heat)
 function setPlay() { $('playBtn').textContent = S.running ? 'Pause' : 'Run'; }
-function toggleRun() { if (studying || S.physics === 'solid') return; S.running = !S.running; if (!S.running) flowFF = false; lastFrame = performance.now(); setPlay(); }
+function toggleRun() { if (studying || S.physics === 'solid' || S.physics === 'elec') return; S.running = !S.running; if (!S.running) flowFF = false; lastFrame = performance.now(); setPlay(); }
 $('playBtn').onclick = toggleRun;
 $('stepBtn').onclick = () => { if (studying) return; if (S.physics === 'flow') advanceFlow(0.1); else advance(0.1); renderVal(); renderGuide(); };
 $('resetBtn').onclick = () => { S.running = false; flowFF = false; setPlay(); apply(false); };
@@ -2956,9 +3300,14 @@ $('tracers').onchange = () => { S.flow.tracers = $('tracers').checked; };
 $('smoothOut').onchange = () => { S.flow.smooth = $('smoothOut').checked; setupFlow(false); renderAll(); saveHash(); };
 $('csvBtn').onclick = () => {
   const txt = csvText(); if (!txt) { flash('Nothing to export yet: place a probe or a line and run.'); return; }
-  const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : 'worldsim-probes';
+  const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : S.physics === 'elec' ? 'worldsim-field-probes' : 'worldsim-probes';
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/csv' })); a.download = name + '.csv'; a.click();
 };
+// electric field controls
+function syncElecControls() { $('elecView').value = S.elec.view; $('medium').value = S.elec.medium; $('smoothEl').checked = S.elec.smooth !== false; }
+$('elecView').onchange = () => { S.elec.view = $('elecView').value; elecRange(); dirty3D = true; renderVal(); saveHash(); };
+$('medium').onchange = () => { S.elec.medium = $('medium').value; apply(true); };
+$('smoothEl').onchange = () => { S.elec.smooth = $('smoothEl').checked; apply(true); };
 // deformation controls
 const solidChanged = () => { solveSolid(); renderAll(); saveHash(); };
 $('solidView').onchange = () => { S.solid.view = $('solidView').value; solidRange(); saveHash(); };
@@ -3102,6 +3451,14 @@ const EXAMPLES = [
     make: () => ({ W: 0.004, H: 0.001, N: 40, shapes: [], probes: [{ x: 0.002, y: 0.0005 }], flow: { view: 'u', sides: [{ t: 5, a: 0 }, { t: 5, a: 0 }, { t: 0, a: 0 }, { t: 3, a: 0.01 }] } }) },
   { id: 'taylorgreen', phys: 'flow', badge: 'exact', title: 'Taylor–Green vortices', desc: 'A box of air that repeats forever (all sides periodic), started as a grid of eddies. Viscosity decays them exactly as the Navier–Stokes solution says.',
     make: () => ({ W: 0.1, H: 0.1, N: 40, shapes: [], probes: [{ x: 0.025, y: 0.05 }], flow: { view: 'vort', init: 'tg', tgA: +(100 * FLUIDS.air.nu / 0.1).toPrecision(3), sides: [{ t: 5, a: 0 }, { t: 5, a: 0 }, { t: 5, a: 0 }, { t: 5, a: 0 }] } }) },
+  { id: 'plates', phys: 'elec', badge: 'exact', title: 'Parallel-plate capacitor with glass', desc: 'Plates 1 cm apart at 0 and 100 V, the lower 4 mm filled with glass: the field jumps 7× across the interface. Potential and capacitance vs the exact layered solution.',
+    make: () => ({ W: 0.02, H: 0.01, N: 80, shapes: [{ pts: rect(0.02, 0.004), mat: 'glass', T0: 20, edges: [E(0), E(0), E(0), E(0)] }], probes: [{ x: 0.01, y: 0.002 }, { x: 0.01, y: 0.007 }], elec: { view: 'phi', sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 1, a: 0 }, { t: 1, a: 100 }] } }) },
+  { id: 'coax', phys: 'elec', badge: 'exact', title: 'Coaxial cable', desc: 'A copper core at 100 V inside a grounded copper sheath, insulated with borosilicate glass: capacitance per metre and the logarithmic potential vs the exact solution.',
+    make: () => { const c = 0.025, circ = (R, n) => Array.from({ length: n }, (_, k) => [c + R * Math.cos(2 * Math.PI * k / n), c + R * Math.sin(2 * Math.PI * k / n)]), sh = (pts, mat, V) => ({ pts, mat, T0: 20, V, edges: pts.map(() => E(0)) });
+      return { W: 0.05, H: 0.05, N: 80, shapes: [sh(rect(0.05, 0.05), 'copper', 0), sh(circ(0.02, 240), 'pyrex', 0), sh(circ(0.005, 120), 'copper', 100)], probes: [{ x: 0.035, y: 0.025 }], elec: { view: 'phi' } }; } },
+  { id: 'microstrip', phys: 'elec', badge: null, title: 'Microstrip line', desc: 'A copper strip on an alumina circuit board over a ground plane: the field crowds under the strip and at its corners. No exact answer: estimate the grid error of its capacitance.',
+    make: () => ({ W: 0.03, H: 0.015, N: 120, shapes: [{ pts: rect(0.03, 0.003), mat: 'alumina', T0: 20, edges: [E(0), E(0), E(0), E(0)] }, { pts: [[0.0135, 0.003], [0.0165, 0.003], [0.0165, 0.0035], [0.0135, 0.0035]], mat: 'copper', T0: 20, V: 1, edges: [E(0), E(0), E(0), E(0)] }],
+      probes: [{ x: 0.015, y: 0.0015 }, { x: 0.015, y: 0.006 }], elec: { view: 'emag', sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 1, a: 0 }, { t: 0, a: 0 }] } }) },
   { id: 'step', phys: 'flow', badge: null, title: 'Backward-facing step', desc: 'Flow over a sudden step separates and forms a recirculation bubble behind it; its length grows with Re.',
     make: () => ({ W: 0.3, H: 0.04, N: 240, shapes: [{ pts: [[0, 0], [0.05, 0], [0.05, 0.02], [0, 0.02]], mat: 'steel', T0: 20, edges: [E(0), E(0), E(0), E(0)] }], probes: [{ x: 0.08, y: 0.005 }], flow: { view: 'u', sides: [{ t: 1, a: 0.03 }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
 ];
@@ -3113,11 +3470,12 @@ function preset(id) {
   Object.assign(S, { W: p.W, H: p.H, N: p.N || 80, shapes: p.shapes, probes: p.probes, lines: p.lines || [], plot: p.plot || 'time', sel: null, draft: null, running: false, preset: id, brush: null, physics: ex.phys });
   S.solid = { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20, ...(p.solid || {}) };
   S.flow = { ...defaultFlow(), ...(p.flow || {}) };
+  S.elec = { ...defaultElec(), ...(p.elec || {}) };
   S.touched = { material: id !== 'blank', edges: id !== 'blank', fluid: id !== 'blank' };
   S.fit = !!p.fit; $('fitRange').checked = S.fit;
   S.kT = !!p.kT; $('ktChk').checked = S.kT;
   flowFF = false;
-  syncRes(); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls();
+  syncRes(); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls();
   cv.classList.remove('brush');
   apply(false);
   if (p.steady) { W.ws_sim_steady(sim); field = readField(sim, cur); steadied = true; updateRange(); solveSolid(); renderAll(); }
@@ -3135,7 +3493,7 @@ function autoSpeed(name) {
 }
 function openExamples() {
   const card = e => `<button class="ex" data-ex="${e.id}"><b>${e.title}</b><span class="small muted">${e.desc}</span>
-    <span class="tags"><span class="tag ${e.phys}">${{ heat: 'Heat', solid: 'Deformation', flow: 'Air flow' }[e.phys]}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : e.phys === 'flow' ? 'reference data' : 'reference formula'}</span>` : '<span class="tag">explore</span>'}</span></button>`;
+    <span class="tags"><span class="tag ${e.phys}">${physName(e.phys)}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : e.phys === 'flow' ? 'reference data' : 'reference formula'}</span>` : '<span class="tag">explore</span>'}</span></button>`;
   $('exGrid').innerHTML = EXAMPLES.map(card).join('') + `<button class="ex" data-ex="blank"><b>Empty canvas</b><span class="small muted">Draw your own part.</span></button>`;
   $('exGrid').querySelectorAll('[data-ex]').forEach(b => b.onclick = () => { $('exDlg').close(); preset(b.dataset.ex); });
   if (!$('exDlg').open) $('exDlg').showModal();
@@ -3152,8 +3510,8 @@ function syncRes() {
   r.value = String(S.N);
 }
 function stateObj() {
-  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
+  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow, el: S.elec,
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.rq ? { r: s.rq } : {}), e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
 }
 function saveHash() {
   const st = stateObj();
@@ -3168,12 +3526,13 @@ function loadState(st) {
   {
     S.kT = !!st.kT; $('ktChk').checked = S.kT;
     if (st.ov) { S.iso = !!st.ov[0]; S.hflux = !!st.ov[1]; $('isoChk').checked = S.iso; $('fluxChk').checked = S.hflux; }
-    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
+    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, V: s.V || 0, rq: s.r || 0, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
+    S.elec = { ...defaultElec(), ...(st.el || {}) };
     S.touched = { material: true, edges: true, fluid: true };
-    S.physics = ['solid', 'flow'].includes(st.ph) ? st.ph : 'heat'; setTabs();
-    syncRes(); layout(); syncSolidControls(); syncFlowControls(); apply(false); setSpeed(st.sp || 10);
+    S.physics = ['solid', 'flow', 'elec'].includes(st.ph) ? st.ph : 'heat'; setTabs();
+    syncRes(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); apply(false); setSpeed(st.sp || 10);
   }
 }
 // ---------------------------------------------------------------- saved projects
@@ -3181,7 +3540,7 @@ function loadState(st) {
 const PROJ_KEY = 'worldsim.projects.v1';
 function listProjects() { try { const a = JSON.parse(localStorage.getItem(PROJ_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } }
 function storeProjects(a) { try { localStorage.setItem(PROJ_KEY, JSON.stringify(a)); return true; } catch { flash('Could not save: the browser storage is full or turned off. Download a file instead.'); return false; } }
-const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow' }[ph] || ph);
+const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field' }[ph] || ph);
 function defaultProjName() { const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
 function saveProject(name) {
   name = (name || '').trim() || defaultProjName();
@@ -3246,7 +3605,7 @@ if (+q.get('t') > 0 && cur && cur.nb && S.physics === 'heat') {
   for (const f of [0.25, 0.5, 0.75, 1]) { W.ws_sim_advance(sim, f * +q.get('t'), 1e7); field = readField(sim, cur); sample(); }
   updateRange(); renderVal(); renderGuide();
 }
-if (['solid', 'flow'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
+if (['solid', 'flow', 'elec'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
 if (q.get('line')) { const v = q.get('line').split(',').map(Number); if (v.length === 4 && v.every(Number.isFinite)) S.lines = [{ a: [v[0], v[1]], b: [v[2], v[3]] }]; }
 if (q.get('plot')) S.plot = q.get('plot');
 if (+q.get('t') > 0 && S.physics === 'flow') flowAdvanceTo(+q.get('t'));
@@ -3267,6 +3626,7 @@ window.WorldSim = {
   lineData, csvText, csvRows, bodyForces, plotChoices, plotNow, addLine, removeLine, MAT, FLUIDS, SRC, flowCheck: () => flowCheck(),
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
   overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast, advanceFlow,
+  elec: () => elec, solveElec, setElecSide, EBC, EPS0, elecArrays: () => cur && elecArrays(cur),
   flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },
   flowState: () => {
     let tspan = NaN;
