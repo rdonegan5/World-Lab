@@ -639,6 +639,98 @@ pub extern "C" fn ws_eps0() -> f64 {
 }
 
 // ---------------------------------------------------------------------------
+// Magnetostatics (static, 2D: A_z). One call solves; the result lives behind a handle.
+// ---------------------------------------------------------------------------
+
+use crate::magneto::{self, Magneto, MagnetoResult};
+
+/// Solve −∇·(ν∇A) = J + ∇×(νB_r), ν = 1/(μ₀μ_r). Per-cell arrays (n = nx·ny): `mur` relative permeability,
+/// `jz` current density along z (A/m², + = out of the page), `brx`, `bry` remanent flux density of a permanent
+/// magnet (T; 0 elsewhere). `st`, `sa`: the four box sides (left, right, bottom, top): 0 the field crosses at
+/// right angles (∂A/∂n = 0), 1 A fixed at a (Wb/m: the field runs along the side), 2 tangential H = a (A/m).
+///
+/// # Safety
+/// Pointers must reference arrays of the sizes above.
+#[no_mangle]
+pub unsafe extern "C" fn ws_mg_solve(nx: u32, ny: u32, dx: f64, dy: f64, mur: *const f64, jz: *const f64, brx: *const f64, bry: *const f64, st: *const f64, sa: *const f64) -> *mut MagnetoResult {
+    let (nx, ny) = (nx as usize, ny as usize);
+    let n = nx * ny;
+    let mut m = Magneto::new(nx, ny, dx, dy);
+    let (mur, jz, brx, bry) = (sl(mur, n), sl(jz, n), sl(brx, n), sl(bry, n));
+    for c in 0..n {
+        m.set(c, mur[c], jz[c], [brx[c], bry[c]]);
+    }
+    let (t, a) = (sl(st, 4), sl(sa, 4));
+    for k in 0..4 {
+        m.p.side[k] = magneto::side_of(t[k] as u32, if a[k].is_finite() { a[k] } else { 0.0 });
+    }
+    Box::into_raw(Box::new(m.solve()))
+}
+
+/// # Safety
+/// `h` must come from `ws_mg_solve` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn ws_mg_free(h: *mut MagnetoResult) {
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
+}
+
+/// Per-cell field into `out` (nx·ny values): 0 vector potential A_z (Wb/m; its contours are field lines),
+/// 1 Bx, 2 By, 3 |B| (T), 4 Hx, 5 Hy, 6 |H| (A/m), 7 the magnets' equivalent current density (A/m²).
+///
+/// # Safety
+/// `h` a live handle, `out` nx·ny values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_mg_field(h: *mut MagnetoResult, what: u32, out: *mut f64) {
+    let r = &*h;
+    let o = std::slice::from_raw_parts_mut(out, r.sol.u.len());
+    for (c, v) in o.iter_mut().enumerate() {
+        let (b, hh) = (r.b[c], r.h[c]);
+        *v = match what {
+            0 => r.sol.u[c],
+            1 => b[0],
+            2 => b[1],
+            3 => b[0].hypot(b[1]),
+            4 => hh[0],
+            5 => hh[1],
+            6 => hh[0].hypot(hh[1]),
+            7 => r.jm[c],
+            _ => f64::NAN,
+        };
+    }
+}
+
+/// 0 ok (1/0), 1 CG iterations, 2 relative residual, 3 energy ½∫ν|∇A|² (J/m), 4 Ampère balance round the box
+/// (relative), 5 unknowns, 6 anchored (1 = some side fixes A), 7 net current through the box (A), 8..11 the
+/// current carried by each side, left, right, bottom, top (A per metre of depth: ∫H_t along it).
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_mg_get(h: *mut MagnetoResult, what: u32) -> f64 {
+    let r = &*h;
+    match what {
+        0 => r.sol.ok as u32 as f64,
+        1 => r.sol.iters as f64,
+        2 => r.sol.res,
+        3 => r.energy,
+        4 => r.balance,
+        5 => r.sol.unknowns as f64,
+        6 => r.sol.anchored as u32 as f64,
+        7 => r.current,
+        8..=11 => r.sol.side_out[what as usize - 8],
+        _ => f64::NAN,
+    }
+}
+
+/// Vacuum permeability μ₀ (H/m), so the page uses the same constant as the solver.
+#[no_mangle]
+pub extern "C" fn ws_mu0() -> f64 {
+    magneto::MU0
+}
+
+// ---------------------------------------------------------------------------
 // Groundwater (steady, or transient from the unpumped steady state). One call solves; the result lives
 // behind a handle.
 // ---------------------------------------------------------------------------

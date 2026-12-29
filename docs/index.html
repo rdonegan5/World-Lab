@@ -10,7 +10,7 @@
   color-scheme: dark;
   --page: #0b0b0b; --surface: #191919; --surface-2: #222; --surface-3: #2a2a2a; --ink: #efefef; --ink-2: #9c9c9c;
   --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --accent: #338ced;
-  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05; --gw: #2fa4c7; --circ: #e24d8b;
+  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05; --mag: #c45ad6; --gw: #2fa4c7; --circ: #e24d8b;
   --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   /* the feedback tab (feedback.js, slotted in the header) takes its look from these */
@@ -122,13 +122,14 @@ details p, details li { color: #cfcfcf; }
 .probe-row .dot { width: 10px; height: 10px; border-radius: 50%; }
 kbd { border: 1px solid var(--axis); border-radius: 4px; padding: 0 4px; font-size: 11px; }
 code { font-size: 12px; }
-.only-heat, .only-solid, .only-flow, .only-elec, .only-gw, .only-run { display: none; }
-body.heat .only-heat, body.solid .only-solid, body.flow .only-flow, body.elec .only-elec, body.gw .only-gw, body.heat .only-run, body.flow .only-run { display: revert; }
-body.heat .bar.only-heat, body.solid .bar.only-solid, body.flow .bar.only-flow, body.elec .bar.only-elec, body.gw .bar.only-gw, body.heat .bar.only-run, body.flow .bar.only-run { display: flex; }
+.only-heat, .only-solid, .only-flow, .only-elec, .only-mag, .only-gw, .only-run { display: none; }
+body.heat .only-heat, body.solid .only-solid, body.flow .only-flow, body.elec .only-elec, body.mag .only-mag, body.gw .only-gw, body.heat .only-run, body.flow .only-run { display: revert; }
+body.heat .bar.only-heat, body.solid .bar.only-solid, body.flow .bar.only-flow, body.elec .bar.only-elec, body.mag .bar.only-mag, body.gw .bar.only-gw, body.heat .bar.only-run, body.flow .bar.only-run { display: flex; }
 body.gw #newMat { display: none; }
 body.heat canvas.chart.only-run, body.flow canvas.chart.only-run { display: block; }
 .tag.flow { border-color: var(--air); color: var(--air); }
 .tag.elec { border-color: var(--elec); color: var(--elec); }
+.tag.mag { border-color: var(--mag); color: var(--mag); }
 .tag.gw { border-color: var(--gw); color: var(--gw); }
 .tag.circ { border-color: var(--circ); color: var(--circ); }
 /* circuits tab: its own editor in place of the grid page */
@@ -173,6 +174,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     <button data-phys="solid" title="Deformation: stresses and displacements under loads"><span class="dot" style="background:var(--solid)"></span>Deformation</button>
     <button data-phys="flow" title="Air flow: incompressible flow around the shapes, with tracer particles"><span class="dot" style="background:var(--air)"></span>Air flow</button>
     <button data-phys="elec" title="Electric field: potentials, fields and charges around metal conductors and dielectrics (electrostatics)"><span class="dot" style="background:var(--elec)"></span>Electric field</button>
+    <button data-phys="mag" title="Magnetism: the magnetic field of currents, coils and permanent magnets, guided by iron (magnetostatics)"><span class="dot" style="background:var(--mag)"></span>Magnetism</button>
     <button data-phys="gw" title="Groundwater: heads, wells and the flow through soils (Darcy), steady or a pumping test"><span class="dot" style="background:var(--gw)"></span>Groundwater</button>
     <button data-phys="circ" title="Circuits: resistors, capacitors, coils, sources, diodes and switches; DC, transient and AC (modified nodal analysis, as SPICE)"><span class="dot" style="background:var(--circ)"></span>Circuits</button>
   </div>
@@ -275,6 +277,13 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <span class="sep"></span>
         <label class="small">box filled with <select id="medium"><option value="air">air (ε_r = 1.0006)</option><option value="vacuum">vacuum (ε_r = 1)</option></select></label>
         <span class="small muted">metal shapes are conductors; others are dielectrics</span>
+      </div>
+      <div class="bar only-mag">
+        <label class="small">show <select id="magView">
+          <option value="bmag">flux density |B|</option><option value="A">vector potential A (field lines)</option><option value="bx">Bx (field along x)</option><option value="by">By (field along y)</option><option value="hmag">field strength |H|</option></select></label>
+        <span class="sep"></span>
+        <label class="small">box filled with <select id="magMedium"><option value="air">air (μ_r = 1.0000004)</option><option value="vacuum">vacuum (μ_r = 1)</option></select></label>
+        <span class="small muted">give metal shapes a current; iron guides the field; magnets have their own</span>
       </div>
       <div class="bar only-gw">
         <label class="small">show <select id="gwView">
@@ -418,6 +427,23 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </details>
       <details><summary>Sharp corners and sparks</summary>
         <p>The field crowds at the corners and edges of conductors; at a perfectly sharp corner it is infinite, so its peak keeps growing as the grid refines (the grid error estimate says so). Charges and capacitances still converge. Dry air breaks down at about 3 MV/m (3 kV per millimetre) in a uniform field: above that a real gap sparks over.</p>
+      </details>
+      </div>
+      <div class="only-mag">
+      <details open><summary>What is being solved</summary>
+        <p>Magnetostatics: steady currents and magnets, and the magnetic field they make. Every slice along z is the same, so currents run straight along z (into or out of the page) and the field lies in the plane. The unknown is the vector potential A (Wb/m, along z), with <code>B = ∇×A</code>, and Ampère's law <code>∇×H = J</code> with <code>H = (B − B_r)/(μ₀μ_r)</code> becomes <code>−∇·(ν∇A) = J + ∇×(νB_r)</code>, ν = 1/(μ₀μ_r). <b>Metal</b> shapes can carry a current (set it in the Inspector, in amperes: + comes out of the page); it spreads evenly over the shape. <b>Iron and steel</b> have a large relative permeability μ_r and pull the field into themselves. A <b>permanent magnet</b> (NdFeB) carries its own remanent flux density B_r in a direction you set. Each side of the box either has the field running along it (A held: a flux line, like a far-away boundary or a superconducting wall), lets the field cross it at right angles (a symmetry plane, or the face of ideal iron), or carries a uniform applied field. Everything is per metre of depth.</p>
+      </details>
+      <details><summary>Field lines are contours of A</summary>
+        <p>In 2D, the lines of constant A are exactly the field lines, and the difference of A between two points is the magnetic flux per metre of depth that crosses any curve joining them (Wb/m). Tick <b>field lines</b> to draw them at equal steps of A: where they crowd the field is strong, and each gap carries the same flux. The arrows show B.</p>
+      </details>
+      <details><summary>The same solver as the electric field</summary>
+        <p>A obeys the same kind of equation as the electric potential, with the reluctivity ν = 1/μ in place of the permittivity and the current density in place of the charge: the same finite volumes, harmonic means of ν across material boundaries (so the tangential H stays continuous while B bends into iron), conjugate gradients with a multigrid preconditioner. A magnet acts through the current sheet on its outline (Amperian currents), which the cells next to the outline share.</p>
+      </details>
+      <details><summary>Checks: Ampère, inductance and energy</summary>
+        <p>The current crossing the box sides plus the currents inside must add up to zero (Ampère's law round the box), which the status bar checks. The field stores <code>W = ½∫B·H</code> per metre of depth, and with one current I flowing out and back the inductance per metre is <code>L = 2W/I²</code>. The checks: a flat solenoid (two current sheets: B = μ₀μ_r·NI per unit length between them, exactly), a long straight wire (<code>B = μ₀I/(2πr)</code>), a coaxial cable or toroid (B by Ampère on circles, and its inductance), an iron rod and an iron shield in a uniform field, and a round permanent magnet (<code>B = B_r/(μ_r + 1)</code> inside).</p>
+      </details>
+      <details><summary>Iron saturates</summary>
+        <p>The permeabilities are low-field values and are held constant (a linear model). Real iron saturates: above roughly 1.5–2 T its μ_r falls steeply, so the true field in heavily driven iron is lower than shown. The Reading-the-result panel warns when iron is pushed that far.</p>
       </details>
       </div>
       <div class="only-gw">

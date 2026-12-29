@@ -55,6 +55,19 @@
     } finally { W.ws_es_free(h); }
   }
 
+  // Magnetostatics (shared elliptic solver, vector potential A_z). J: { g, mur, jz, brx, bry, st, sa }: per-cell relative
+  // permeability, current density (A/m²), magnet remanence (T), the box sides.
+  function magneto(W, J, progress) {
+    const { nx, ny, dx, dy } = J.g, n = nx * ny, M = mem(W);
+    progress(0, 'solving');
+    const h = W.ws_mg_solve(nx, ny, dx, dy, ...['mur', 'jz', 'brx', 'bry', 'st', 'sa'].map(k => M.put(J[k])));
+    M.release();
+    try {
+      const fld = k => M.take(n, p => W.ws_mg_field(h, k, p));
+      return { A: fld(0), bx: fld(1), by: fld(2), bmag: fld(3), hx: fld(4), hy: fld(5), hmag: fld(6), info: Array.from({ length: 12 }, (_, i) => W.ws_mg_get(h, i)) };
+    } finally { W.ws_mg_free(h); }
+  }
+
   // Groundwater (shared elliptic solver): the steady head with the wells pumping and, when J.times has output times,
   // the transient run from the unpumped steady state. J: { g, tr, st, rch, hv, hid, wall, bt, ba, wells: [cell, Q, rw]…,
   // times, sub, nf: number of fixed-head bodies, nw: number of wells }. Heads per output time come back as one array.
@@ -173,5 +186,5 @@
     return { f: cross.length >= 3 ? (cross.length - 1) / (cross[cross.length - 1] - cross[0]) : NaN, periods: cross.length - 1, amp, mean };
   }
 
-  G.WSJobs = { heat, solid, electro, groundwater, flow, gci, shedding };
+  G.WSJobs = { heat, solid, electro, magneto, groundwater, flow, gci, shedding };
 })(typeof self !== 'undefined' ? self : globalThis);

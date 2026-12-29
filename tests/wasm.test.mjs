@@ -380,6 +380,30 @@ test('electrostatics: layered capacitor exact, coax second order, charges balanc
   assert.ok(e80 < 3e-3 && e160 < 1e-3, `coax C errors ${e80} ${e160}`);
 });
 
+test('magnetostatics: flat solenoid exact, wire by Ampère, coax inductance, Ampère balance (shared elliptic solver)', () => {
+  const mu0 = W.ws_mu0();
+  assert.ok(Math.abs(mu0 / (4e-7 * Math.PI) - 1) < 1e-9);
+  const run = (g, X) => J.magneto(W, { g, ...X }, () => {});
+  // current slabs ±J (4 cells thick) with an iron core (μ_r 500) between: B = μ₀μ_r·J·t exactly
+  const nx = 40, ny = 4, dx = 0.001, n = nx * ny, mur = new Float64Array(n).fill(1), jz = new Float64Array(n), z = new Float64Array(n);
+  for (let c = 0; c < n; c++) { const i = c % nx; if (i >= 8 && i < 12) jz[c] = 2e6; else if (i >= 28 && i < 32) jz[c] = -2e6; else if (i >= 12 && i < 28) mur[c] = 500; }
+  const R = run({ nx, ny, dx, dy: dx }, { mur, jz, brx: z, bry: z, st: Float64Array.from([1, 0, 0, 0]), sa: new Float64Array(4) });
+  assert.equal(R.info[0], 1);
+  assert.ok(Math.abs(R.by[nx + 20] / (mu0 * 500 * 2e6 * 0.004) - 1) < 1e-10, `B ${R.by[nx + 20]}`);
+  assert.ok(Math.abs(R.hy[nx + 20] / 8000 - 1) < 1e-9 && Math.abs(R.by[nx + 3]) < 1e-12 && R.info[4] < 1e-10);
+  // coax: +100 A in r < 4 mm, −100 A in 12 mm < r < 15 mm (uniform over the cells each covers)
+  const N = 120, L = 0.0345, d = L / N, m = N * N, mu = new Float64Array(m).fill(1), jj = new Float64Array(m), zz = new Float64Array(m);
+  const r = c => Math.hypot((c % N + 0.5) * d - L / 2, (Math.floor(c / N) + 0.5) * d - L / 2);
+  const inner = [], outer = []; for (let c = 0; c < m; c++) { const q = r(c); if (q < 0.004) inner.push(c); else if (q >= 0.012 && q < 0.015) outer.push(c); }
+  inner.forEach(c => jj[c] = 100 / (inner.length * d * d)); outer.forEach(c => jj[c] = -100 / (outer.length * d * d));
+  const C = run({ nx: N, ny: N, dx: d, dy: d }, { mur: mu, jz: jj, brx: zz, bry: zz, st: Float64Array.from([1, 1, 1, 1]), sa: new Float64Array(4) });
+  assert.ok(C.info[0] === 1 && C.info[4] < 1e-9 && Math.abs(C.info[7]) < 1e-9);
+  let e = 0; for (let c = 0; c < m; c++) { const q = r(c); if (q > 0.0052 && q < 0.0108) e = Math.max(e, Math.abs(C.bmag[c] * 2 * Math.PI * q / (mu0 * 100) - 1)); }
+  assert.ok(e < 0.02, `coax B error ${e}`);
+  const [a, b, c] = [0.004, 0.012, 0.015], Lex = mu0 / (2 * Math.PI) * (0.25 + Math.log(b / a) + c ** 4 * Math.log(c / b) / (c * c - b * b) ** 2 - (3 * c * c - b * b) / (4 * (c * c - b * b)));
+  assert.ok(Math.abs(2 * C.info[3] / 1e4 / Lex - 1) < 0.01, `L ${2 * C.info[3] / 1e4} vs ${Lex}`);
+});
+
 test('groundwater: Thiem steady well, Theis drawdown, layers in series, water balance (shared elliptic solver)', () => {
   const run = (g, X) => J.groundwater(W, { g, ...X }, () => {});
   // layers in series between two fixed heads: exact

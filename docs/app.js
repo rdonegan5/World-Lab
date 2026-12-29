@@ -22,24 +22,28 @@ const SRC = {
   CB: 'Callister & Rethwisch, Materials Science and Engineering: An Introduction (Wiley), Appendix B: room-temperature E (B.2), Poisson ratio (B.3), yield strength (B.4), thermal expansion (B.6)',
   WH: 'Wood Handbook, USDA Forest Products Laboratory, FPL-GTR-190 (2010), ch. 5: along the grain, oak; an isotropic approximation of an anisotropic material',
   ER: 'Relative permittivity (static / low frequency, room temperature), typical values: CRC Handbook of Chemistry and Physics, "Permittivity (dielectric constant) of inorganic solids" and "of liquids" (silicon 11.7, alumina 9.8, water 78.4 at 25 °C, air 1.00059); Corning 7740 data sheet (Pyrex 4.6); soda-lime plate glass ≈ 7; dry concrete ≈ 4.5 and dry oak ≈ 2.5 rise steeply with moisture. Metals are treated as perfect conductors',
+  MU: 'Relative permeability μ_r (low field, room temperature), typical values: the table in Wikipedia, "Permeability (electromagnetism)", compiled from handbooks (iron 99.8% pure 5000, carbon steel 100, austenitic stainless 1.003–1.05, nickel-free brass ≈ 1, copper 0.999994, aluminium 1.000022, water 0.999992, air 1.00000037, wood 1.00000043); non-magnetic solids are taken as 1. Iron and steel saturate near 1.5–2 T, above which their μ_r falls steeply',
+  NB: 'Sintered NdFeB magnets, typical (grade N38): Arnold Magnetic Technologies, "Neodymium Iron Boron magnets" catalogue and physical-property sheet: B_r ≈ 1.2 T, recoil permeability ≈ 1.05, density 7.5 g/cm³, thermal conductivity ≈ 9 W/mK, specific heat ≈ 440 J/kgK, Young\'s modulus ≈ 160 GPa, expansion ≈ 5×10⁻⁶/K along the magnetisation; brittle',
   SI: 'Hopcroft, Nix & Kenny, "What is the Young\'s modulus of silicon?", J. MEMS 19 (2010) 229: 130–188 GPa by direction, isotropic average used; expansion: Okada & Tokumaru, J. Appl. Phys. 56 (1984) 314',
 };
 const MAT = {
-  copper:    { name: 'Copper', grp: 'Metals', k: 401, bk: -1.83e-4, rho: 8933, c: 385, atab: 117, E: 115e9, nu: 0.34, at: 17.0e-6, fy: 69e6, fyNote: 'C11000, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#b87333' },
-  aluminium: { name: 'Aluminium', grp: 'Metals', k: 237, bk: -8.4e-5, rho: 2702, c: 903, atab: 97.1, E: 69e9, nu: 0.33, at: 23.6e-6, fy: 34e6, fyNote: 'pure, annealed (1100-O)', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#a8b2bd' },
-  al2024:    { name: 'Aluminium 2024-T6', grp: 'Metals', k: 177, bk: 1.7e-4, rho: 2770, c: 875, atab: 73.0, E: 72.4e9, nu: 0.33, at: 22.9e-6, fy: 345e6, fyNote: '2024-T3/T6, heat treated', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#c2c9d1' },
-  brass:     { name: 'Brass (70Cu-30Zn)', grp: 'Metals', k: 110, bk: 1.15e-3, rho: 8530, c: 380, atab: 33.9, E: 110e9, nu: 0.35, at: 19.9e-6, fy: 75e6, fyNote: 'cartridge brass C26000, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#c9a227' },
-  steel:     { name: 'Carbon steel', grp: 'Metals', k: 63.9, bk: -7.9e-4, rho: 7832, c: 434, atab: 18.8, E: 207e9, nu: 0.30, at: 11.7e-6, fy: 210e6, fyNote: 'plain carbon steel 1020, hot rolled (thermal data: AISI 1010)', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#6d7781' },
-  stainless: { name: 'Stainless steel 304', grp: 'Metals', k: 14.9, bk: 1.1e-3, rho: 7900, c: 477, atab: 3.95, E: 193e9, nu: 0.30, at: 17.2e-6, fy: 205e6, fyNote: '304, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#8d99a3' },
-  ti64:      { name: 'Titanium Ti-6Al-4V', grp: 'Metals', k: 7.1, bk: 0, rho: 4420, c: 610, atab: 2.63, E: 114e9, nu: 0.34, at: 8.6e-6, fy: 830e6, fyNote: 'Ti-6Al-4V, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', col: '#9a9fb5' },
-  silicon:   { name: 'Silicon', grp: 'Non-metals', k: 148, bk: -1.94e-3, rho: 2330, c: 712, atab: 89.2, E: 160e9, nu: 0.22, at: 2.6e-6, brittle: true, th: 'A1', me: 'SI', er: 11.7, es: 'ER', col: '#5b6b8c' },
-  alumina:   { name: 'Alumina (Al₂O₃)', grp: 'Non-metals', k: 36.0, bk: 0, rho: 3970, c: 765, atab: 11.9, E: 380e9, nu: 0.22, at: 7.4e-6, brittle: true, th: 'A2', me: 'CB', er: 9.8, es: 'ER', col: '#e8e2d0' },
-  glass:     { name: 'Glass (plate)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2500, c: 750, atab: 0.75, E: 69e9, nu: 0.23, at: 9.0e-6, brittle: true, th: 'A3', me: 'CB', er: 7.0, es: 'ER', col: '#9fd3d9' },
-  pyrex:     { name: 'Borosilicate glass (Pyrex)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2225, c: 835, atab: 0.754, E: 70e9, nu: 0.20, at: 3.3e-6, brittle: true, th: 'A3', me: 'CB', er: 4.6, es: 'ER', col: '#b9e2e0' },
-  concrete:  { name: 'Concrete', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2300, c: 880, atab: 0.69, E: 30e9, nu: 0.2, at: 10e-6, brittle: true, th: 'A3', me: 'CB', er: 4.5, es: 'ER', col: '#a9a39a' },
-  wood:      { name: 'Wood (oak)', grp: 'Non-metals', k: 0.17, bk: 0, rho: 545, c: 2385, atab: 0.13, E: 11e9, nu: 0.35, at: 5e-6, brittle: true, th: 'A3', me: 'WH', er: 2.5, es: 'ER', col: '#a0703c' },
-  water:     { name: 'Water (still)', grp: 'Fluids (still: conduction only)', k: 0.613, bk: 1.8e-3, rho: 997, c: 4179, atab: 0.147, E: 0, nu: 0, at: 0, fluid: true, th: 'A6', er: 78.4, es: 'ER', col: '#3d7fd1' },
-  air:       { name: 'Air (still)', grp: 'Fluids (still: conduction only)', k: 0.0263, bk: 2.85e-3, rho: 1.161, c: 1007, atab: 22.5, E: 0, nu: 0, at: 0, fluid: true, th: 'A4', er: 1.00059, es: 'ER', col: '#d6e6f2' },
+  copper:    { name: 'Copper', grp: 'Metals', k: 401, bk: -1.83e-4, rho: 8933, c: 385, atab: 117, E: 115e9, nu: 0.34, at: 17.0e-6, fy: 69e6, fyNote: 'C11000, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 0.999994, ms: 'MU', col: '#b87333' },
+  aluminium: { name: 'Aluminium', grp: 'Metals', k: 237, bk: -8.4e-5, rho: 2702, c: 903, atab: 97.1, E: 69e9, nu: 0.33, at: 23.6e-6, fy: 34e6, fyNote: 'pure, annealed (1100-O)', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 1.000022, ms: 'MU', col: '#a8b2bd' },
+  al2024:    { name: 'Aluminium 2024-T6', grp: 'Metals', k: 177, bk: 1.7e-4, rho: 2770, c: 875, atab: 73.0, E: 72.4e9, nu: 0.33, at: 22.9e-6, fy: 345e6, fyNote: '2024-T3/T6, heat treated', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 1.000022, ms: 'MU', col: '#c2c9d1' },
+  brass:     { name: 'Brass (70Cu-30Zn)', grp: 'Metals', k: 110, bk: 1.15e-3, rho: 8530, c: 380, atab: 33.9, E: 110e9, nu: 0.35, at: 19.9e-6, fy: 75e6, fyNote: 'cartridge brass C26000, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 1, ms: 'MU', col: '#c9a227' },
+  steel:     { name: 'Carbon steel', grp: 'Metals', k: 63.9, bk: -7.9e-4, rho: 7832, c: 434, atab: 18.8, E: 207e9, nu: 0.30, at: 11.7e-6, fy: 210e6, fyNote: 'plain carbon steel 1020, hot rolled (thermal data: AISI 1010)', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 100, ms: 'MU', col: '#6d7781' },
+  stainless: { name: 'Stainless steel 304', grp: 'Metals', k: 14.9, bk: 1.1e-3, rho: 7900, c: 477, atab: 3.95, E: 193e9, nu: 0.30, at: 17.2e-6, fy: 205e6, fyNote: '304, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 1.02, ms: 'MU', col: '#8d99a3' },
+  ti64:      { name: 'Titanium Ti-6Al-4V', grp: 'Metals', k: 7.1, bk: 0, rho: 4420, c: 610, atab: 2.63, E: 114e9, nu: 0.34, at: 8.6e-6, fy: 830e6, fyNote: 'Ti-6Al-4V, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 1.00005, ms: 'MU', col: '#9a9fb5' },
+  iron:      { name: 'Iron (pure, soft)', grp: 'Metals', k: 80.2, bk: -1.06e-3, rho: 7870, c: 447, atab: 23.1, E: 207e9, nu: 0.29, at: 11.8e-6, fy: 130e6, fyNote: 'commercially pure iron, annealed', th: 'A1', me: 'CB', cond: true, es: 'ER', mu: 5000, ms: 'MU', col: '#5a5f66' },
+  ndfeb:     { name: 'NdFeB magnet (N38)', grp: 'Magnets', k: 9, bk: 0, rho: 7500, c: 440, atab: 2.73, E: 160e9, nu: 0.24, at: 5e-6, brittle: true, th: 'NB', me: 'NB', cond: true, es: 'ER', mu: 1.05, br: 1.2, ms: 'NB', col: '#7a4f9a' },
+  silicon:   { name: 'Silicon', grp: 'Non-metals', k: 148, bk: -1.94e-3, rho: 2330, c: 712, atab: 89.2, E: 160e9, nu: 0.22, at: 2.6e-6, brittle: true, th: 'A1', me: 'SI', er: 11.7, es: 'ER', mu: 1, ms: 'MU', col: '#5b6b8c' },
+  alumina:   { name: 'Alumina (Al₂O₃)', grp: 'Non-metals', k: 36.0, bk: 0, rho: 3970, c: 765, atab: 11.9, E: 380e9, nu: 0.22, at: 7.4e-6, brittle: true, th: 'A2', me: 'CB', er: 9.8, es: 'ER', mu: 1, ms: 'MU', col: '#e8e2d0' },
+  glass:     { name: 'Glass (plate)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2500, c: 750, atab: 0.75, E: 69e9, nu: 0.23, at: 9.0e-6, brittle: true, th: 'A3', me: 'CB', er: 7.0, es: 'ER', mu: 1, ms: 'MU', col: '#9fd3d9' },
+  pyrex:     { name: 'Borosilicate glass (Pyrex)', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2225, c: 835, atab: 0.754, E: 70e9, nu: 0.20, at: 3.3e-6, brittle: true, th: 'A3', me: 'CB', er: 4.6, es: 'ER', mu: 1, ms: 'MU', col: '#b9e2e0' },
+  concrete:  { name: 'Concrete', grp: 'Non-metals', k: 1.4, bk: 0, rho: 2300, c: 880, atab: 0.69, E: 30e9, nu: 0.2, at: 10e-6, brittle: true, th: 'A3', me: 'CB', er: 4.5, es: 'ER', mu: 1, ms: 'MU', col: '#a9a39a' },
+  wood:      { name: 'Wood (oak)', grp: 'Non-metals', k: 0.17, bk: 0, rho: 545, c: 2385, atab: 0.13, E: 11e9, nu: 0.35, at: 5e-6, brittle: true, th: 'A3', me: 'WH', er: 2.5, es: 'ER', mu: 1.00000043, ms: 'MU', col: '#a0703c' },
+  water:     { name: 'Water (still)', grp: 'Fluids (still: conduction only)', k: 0.613, bk: 1.8e-3, rho: 997, c: 4179, atab: 0.147, E: 0, nu: 0, at: 0, fluid: true, th: 'A6', er: 78.4, es: 'ER', mu: 0.999992, ms: 'MU', col: '#3d7fd1' },
+  air:       { name: 'Air (still)', grp: 'Fluids (still: conduction only)', k: 0.0263, bk: 2.85e-3, rho: 1.161, c: 1007, atab: 22.5, E: 0, nu: 0, at: 0, fluid: true, th: 'A4', er: 1.00059, es: 'ER', mu: 1.00000037, ms: 'MU', col: '#d6e6f2' },
 };
 // <select> options grouped as in the library
 const matOptions = sel => [...new Set(Object.values(MAT).map(m => m.grp))].map(g => `<optgroup label="${g}">${Object.entries(MAT).filter(([, m]) => m.grp === g).map(([k, m]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${m.name}</option>`).join('')}</optgroup>`).join('');
@@ -49,7 +53,9 @@ function matCard(k) {
   const th = `heat: k ${m.k} W/mK, ρ ${m.rho} kg/m³, c ${m.c} J/kgK (α = ${(a * 1e6).toPrecision(3)}×10⁻⁶ m²/s)${m.bk ? `, k changes ${(m.bk * 100).toPrecision(2)}%/K` : ''}`;
   const me = m.fluid ? 'not a solid: left out of deformation; in air flow it is part of the fluid' : `deformation: E ${+(m.E / 1e9).toPrecision(4)} GPa, ν ${m.nu}, expansion ${+(m.at * 1e6).toPrecision(3)}×10⁻⁶/K, ${m.fy ? `yield ${m.fy / 1e6} MPa (${m.fyNote})` : 'brittle: no yield point'}`;
   const el = m.cond ? 'electric field: a conductor (metal), held at one potential' : `electric field: ε_r ${m.er}`;
-  return `<div class="small"><b>${m.name}</b> · ${th}; ${me}; ${el}.</div><div class="small muted">Sources: ${SRC[m.th]}${m.me ? '; ' + SRC[m.me] : ''}${m.es ? '; ' + SRC[m.es] : ''}.</div>`;
+  const mg = m.br ? `magnetism: a permanent magnet, B_r ${m.br} T, μ_r ${m.mu}` : `magnetism: μ_r ${m.mu ?? 1}${m.cond ? ', can carry a current' : ''}`;
+  const src = [...new Set([m.th, m.me, m.es, m.ms].filter(Boolean))].map(k => SRC[k]).join('; ');
+  return `<div class="small"><b>${m.name}</b> · ${th}; ${me}; ${el}; ${mg}.</div><div class="small muted">Sources: ${src}.</div>`;
 }
 const alphaOf = m => MAT[m].k / (MAT[m].rho * MAT[m].c);
 const T_REF = 26.85; // °C at which k is quoted (300 K)
@@ -133,6 +139,8 @@ const S = {
 // side.T: inflow temperature, or a wall's fixed temperature (null = insulated); used when heat is on
 const defaultFlow = () => ({ fluid: 'air', view: 'speed', tracers: true, heat: false, buoy: false, sides: [{ t: 1, a: 0.05, T: 20 }, { t: 2, a: 0 }, { t: 4, a: 0 }, { t: 4, a: 0 }] });
 S.flow = defaultFlow();
+// the physics whose domain is the whole box (its sides carry the conditions; shapes sit inside)
+const boxPhys = () => S.physics === 'flow' || S.physics === 'elec' || S.physics === 'mag' || S.physics === 'gw';
 const newEdge = () => ({ t: 3, a: 10, b: 20, c: 0, m: { t: 0, a: 0, b: 0 } });
 const cloneEdge = e => ({ t: e.t, a: e.a, b: e.b, c: e.c || 0, m: { ...e.m } });
 
@@ -250,7 +258,7 @@ function apply(keep) {
   caseInfo = detectHeatCase();
   const restarted = !(keep && same) || (tBefore > 0 && get(0) === 0);
   if (restarted) { steadied = false; study = null; if (!jobBusy()) $('studyBody').innerHTML = ''; resetHistory(); } else E0 = get(6) - get(7);
-  solveSolid(); solveElec(); solveGw();
+  solveSolid(); solveElec(); solveMag(); solveGw();
   if (S.physics === 'flow') setupFlow(keep); else flowDirty = true;
   updateRange();
   renderAll(); saveHash();
@@ -1445,6 +1453,273 @@ function drawElecSides() {
 }
 function setElecSide(k, obj) { S.elec.sides[k] = obj; S.touched.edges = true; S.sel = { side: k }; solveElec(); renderAll(); saveHash(); }
 
+// ---------------------------------------------------------------- magnetostatics
+// −∇·(ν∇A) = J + ∇×(νB_r), ν = 1/(μ₀μ_r), for the z-component of the vector potential A (Wb/m); B = ∇×A lies in the
+// slice and lines of constant A are field lines. Like the electric field, the box is the domain, filled with air or vacuum.
+// Metal shapes can carry a current along z (spread evenly over the shape), iron and steel have a large μ_r, NdFeB shapes
+// are permanent magnets with a remanence B_r in the direction set in the Inspector. Solved by the core's shared elliptic
+// solver; geometry reaches it as plain per-cell arrays (magArrays), like electrostatics.
+// Side codes on the page: 0 the field runs along the side (A held at a), 1 the field crosses at right angles (∂A/∂n = 0),
+// 2 a uniform applied field B₀ along the side (A held at that field's value there).
+const MGBC = [
+  { name: 'Field along the side', col: '#c45ad6', p: [['a', 'A', 'Wb/m', 'Vector potential held on this side (0 on every such side keeps the field in the box). Two sides at different A let that much flux per metre through between them']], def: () => ({ t: 0, a: 0 }) },
+  { name: 'Field crosses', col: '#9c9c9c', def: () => ({ t: 1, a: 0 }) },
+  { name: 'Applied field', col: '#00a888', p: [['a', 'B₀', 'T', 'Uniform field along this side: up (+y) on the left and right sides, to the right (+x) on the bottom and top. Give the opposite side the same B₀']], def: () => ({ t: 2, a: 0.01 }) },
+];
+// shape outlines in the Magnetism tab: what each shape does to the field
+const MAGEDGE = [{ name: 'no current', col: '#9c9c9c' }, { name: 'carries a current', col: '#e76624' }, { name: 'permanent magnet', col: '#c45ad6' }, { name: 'iron (guides the field)', col: '#8fb8d8' }];
+const MAGMEDIA = { air: { name: 'air', mu: 1.00000037 }, vacuum: { name: 'vacuum', mu: 1 } };
+const defaultMag = () => ({ view: 'bmag', medium: 'air', sides: [0, 1, 2, 3].map(() => ({ t: 0, a: 0 })) });
+S.mag = defaultMag();
+const MU0 = W.ws_mu0();
+const muOf = k => MAT[k].mu ?? 1;
+const isMagnet = sh => !!MAT[sh.mat].br;
+const carries = sh => !!MAT[sh.mat].cond && !isMagnet(sh); // metals can carry a current
+const magMedium = () => MAGMEDIA[S.mag.medium] || MAGMEDIA.air;
+const fmtB = v => fmtSI(v, 'T'), fmtA = v => fmtSI(v, 'Wb/m'), fmtI = v => fmtSI(v, 'A');
+let mag = null, mrange = [0, 1], arange = [0, 1], magStamp = 0;
+// A on side k of a uniform field B₀ running along it: left/right B₀ points +y, A = −B₀(x − W/2); bottom/top +x, A = B₀(y − H/2)
+const appliedA = (k, b0) => [b0 * S.W / 2, -b0 * S.W / 2, -b0 * S.H / 2, b0 * S.H / 2][k];
+function magSides() {
+  const st = new Float64Array(4), sa = new Float64Array(4);
+  S.mag.sides.forEach((sd, k) => { if (sd.t === 1) return; st[k] = 1; sa[k] = sd.t === 0 ? sd.a || 0 : appliedA(k, sd.a || 0); });
+  return { st, sa };
+}
+function magArrays(A) {
+  const n = A.n, mur = new Float64Array(n), jz = new Float64Array(n), brx = new Float64Array(n), bry = new Float64Array(n), cnt = new Map(), area = A.g.dx * A.g.dy, med = magMedium().mu;
+  for (let c = 0; c < n; c++) { const s = A.owner[c]; if (s >= 0) cnt.set(s, (cnt.get(s) || 0) + 1); }
+  const coils = [], magnets = [];
+  S.shapes.forEach((sh, s) => { if (carries(sh) && sh.I) coils.push({ s, I: sh.I, cells: cnt.get(s) || 0 }); if (isMagnet(sh)) magnets.push({ s, cells: cnt.get(s) || 0 }); });
+  for (let c = 0; c < n; c++) {
+    const s = A.owner[c], sh = s >= 0 ? S.shapes[s] : null;
+    mur[c] = sh ? muOf(sh.mat) : med;
+    if (sh && carries(sh) && sh.I) jz[c] = sh.I / (cnt.get(s) * area); // the whole current, however the grid cuts the shape
+    if (sh && isMagnet(sh)) { const t = (sh.md ?? 90) * Math.PI / 180, br = MAT[sh.mat].br; brx[c] = br * Math.cos(t); bry[c] = br * Math.sin(t); }
+  }
+  return { mur, jz, brx, bry, coils, magnets, ...magSides() };
+}
+const magJob = (A, X) => ({ g: A.g, mur: X.mur, jz: X.jz, brx: X.brx, bry: X.bry, st: X.st, sa: X.sa });
+function magResult(A, X, out) {
+  const g = out.info, info = { ok: g[0] === 1, cg: g[1], res: g[2], energy: g[3], bal: g[4], nunk: g[5], anch: g[6] === 1, net: g[7], sideI: g.slice(8, 12) };
+  const R = { A, X, Az: out.A, bx: out.bx, by: out.by, bmag: out.bmag, hx: out.hx, hy: out.hy, hmag: out.hmag, info };
+  let bm = 0, bc = -1; for (let c = 0; c < A.n; c++) if (R.bmag[c] > bm) { bm = R.bmag[c]; bc = c; }
+  R.bmax = bm; R.bmaxAt = bc; R.L = magInductance(R);
+  return R;
+}
+function runMag(A) { const X = magArrays(A); return magResult(A, X, WSJobs.magneto(W, magJob(A, X), () => {})); }
+async function magSolveJob(A, onp) { const X = magArrays(A); return magResult(A, X, await runJob('magneto', magJob(A, X), onp)); }
+// inductance per metre of depth: one current I going out and coming back, no magnets, no applied field, every flux-line side at one A
+function magInductance(R) {
+  const cs = R.X.coils, up = cs.filter(c => c.I > 0).reduce((a, c) => a + c.I, 0), down = cs.filter(c => c.I < 0).reduce((a, c) => a + c.I, 0);
+  const sd = S.mag.sides, along = new Set(sd.filter(s => s.t === 0).map(s => s.a || 0));
+  if (!R.info.ok || !(up > 0) || Math.abs(up + down) > 1e-9 * up || R.X.magnets.length || sd.some(s => s.t === 2 && s.a) || along.size > 1) return NaN;
+  return 2 * R.info.energy / (up * up);
+}
+function solveMag() {
+  if (S.physics !== 'mag' || !cur) return;
+  mag = runMag(cur); magStamp++;
+  mag.case = detectMagCase();
+  mag.err = mag.case && mag.info.ok ? magError(mag.case, mag) : null;
+  magRange();
+}
+const magValues = (R = mag) => ({ bmag: R.bmag, A: R.Az, bx: R.bx, by: R.by, hmag: R.hmag }[S.mag.view] || R.bmag);
+const SEQ_MAG = lut(['#1a0a20', '#3a1347', '#5e1f72', '#87309a', '#ad48be', '#cc72d9', '#e8b0f0', '#fbeafd']); // |B|, |H| (one hue, dark → light)
+const magLut = () => S.mag.view === 'bmag' || S.mag.view === 'hmag' ? SEQ_MAG : DIVERGING;
+const magFmt = () => ({ A: fmtA, hmag: v => fmtSI(v, 'A/m') }[S.mag.view] || fmtB);
+function magRange() {
+  if (!mag) return;
+  let lo = Infinity, hi = -Infinity;
+  for (const v of mag.Az) if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!(hi - lo > 1e-15 * Math.max(1e-12, Math.abs(hi)))) { const m = Number.isFinite(lo) ? lo : 0, d = Math.max(1e-12, Math.abs(m) * 1e-6); lo = m - d; hi = m + d; }
+  arange = [lo, hi];
+  if (S.mag.view === 'A') mrange = arange;
+  else { // a sharp iron corner makes B infinite in theory: stretch the colours over 99% of the cells
+    const a = percentileAbs(magValues(), 0.99) || 1e-12;
+    mrange = S.mag.view === 'bmag' || S.mag.view === 'hmag' ? [0, a] : [-a, a];
+  }
+}
+// where a shape's own cells are: the owned cell closest to their mean (for a ring: a cell on the ring)
+function shapeSpot(A, s) {
+  const { nx, dx, dy } = A.g; let sx = 0, sy = 0, k = 0;
+  for (let c = 0; c < A.n; c++) if (A.owner[c] === s) { sx += (c % nx + 0.5) * dx; sy += (Math.floor(c / nx) + 0.5) * dy; k++; }
+  if (!k) return null;
+  const mx = sx / k, my = sy / k; let best = Infinity, at = null;
+  for (let c = 0; c < A.n; c++) if (A.owner[c] === s) { const x = (c % nx + 0.5) * dx, y = (Math.floor(c / nx) + 0.5) * dy, d = Math.hypot(x - mx, y - my); if (d < best) { best = d; at = [x, y]; } }
+  return at;
+}
+// exact |B| of a coax (or a toroid's cross-section): +I in r < a, −I back in b < r < c, uniform; the same as core/src/magneto.rs
+function coaxB(r, a, b, c, I) { const k = MU0 * I / (2 * Math.PI); return r < a ? k * r / (a * a) : r < b ? k / r : r < c ? k / r * (c * c - r * r) / (c * c - b * b) : 0; }
+const coaxL = (a, b, c) => { const c2 = c * c, b2 = b * b; return MU0 / (2 * Math.PI) * (0.25 + Math.log(b / a) + c2 * c2 * Math.log(c / b) / (c2 - b2) ** 2 - (3 * c2 - b2) / (4 * (c2 - b2))); };
+const shieldFactor = (mu, a, b) => a > 0 ? 4 * mu * b * b / ((mu + 1) ** 2 * b * b - (mu - 1) ** 2 * a * a) : 2 * mu / (mu + 1);
+const nonMag = sh => Math.abs(muOf(sh.mat) - 1) < 1e-3 && !isMagnet(sh);
+function detectMagCase() {
+  const sd = S.mag.sides, shapes = S.shapes, mags = shapes.filter(isMagnet), curs = shapes.filter(sh => carries(sh) && sh.I), tol = 1e-5 * Math.max(S.W, S.H);
+  const sv = magSides(), applied = sd.filter(s => s.t === 2 && s.a);
+  // bands right across the box, the two sides they touch letting the field cross: Ampère in 1D
+  for (const ax of ['x', 'y']) {
+    const across = ax === 'x' ? [2, 3] : [0, 1], ends = ax === 'x' ? [0, 1] : [2, 3], L = ax === 'x' ? S.W : S.H, span = ax === 'x' ? S.H : S.W;
+    if (mags.length || sd[across[0]].t !== 1 || sd[across[1]].t !== 1 || (sd[ends[0]].t === 1 && sd[ends[1]].t === 1)) continue;
+    const bands = shapes.map(sh => { const xs = sh.pts.map(v => v[0]), ys = sh.pts.map(v => v[1]), [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      return ax === 'x' ? (isBox(sh, x0, 0, x1, S.H) ? [x0, x1] : null) : (isBox(sh, 0, y0, S.W, y1) ? [y0, y1] : null); });
+    if (bands.some(b => !b)) continue;
+    const cuts = [...new Set([0, L, ...bands.flat()].map(v => Math.min(L, Math.max(0, v))))].sort((a, b) => a - b), layers = [];
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const a = cuts[k], b = cuts[k + 1]; if (b - a <= 1e-12 * L) continue;
+      const m = 0.5 * (a + b); let s = -1; for (let i = bands.length - 1; i >= 0; i--) if (bands[i][0] < m && m < bands[i][1]) { s = i; break; }
+      layers.push({ a, b, s, mu: s >= 0 ? muOf(shapes[s].mat) : magMedium().mu, name: s >= 0 ? MAT[shapes[s].mat].name.toLowerCase() : magMedium().name });
+    }
+    // each shape's current over the thickness it shows (later shapes sit on top)
+    const thick = new Map(); layers.forEach(l => { if (l.s >= 0) thick.set(l.s, (thick.get(l.s) || 0) + l.b - l.a); });
+    layers.forEach(l => { const sh = l.s >= 0 ? shapes[l.s] : null; l.J = sh && carries(sh) && sh.I ? sh.I / (thick.get(l.s) * span) : 0; });
+    // H along the bands: H_t(s) = H0 + σK(s), K = ∫J ds, σ = +1 for vertical bands (B_y), −1 for horizontal ones (B_x)
+    const sg = ax === 'x' ? 1 : -1; let K = 0, iM = 0, iMK = 0;
+    layers.forEach(l => { const t = l.b - l.a; l.K0 = K; iM += MU0 * l.mu * t; iMK += MU0 * l.mu * (K * t + l.J * t * t / 2); K += l.J * t; });
+    const A0 = sv.sa[ends[0]], A1 = sv.sa[ends[1]];
+    const H0 = sd[ends[0]].t === 1 ? 0 : sd[ends[1]].t === 1 ? -sg * K : (-sg * (A1 - A0) - iMK) / iM;
+    const Bt = s => { const l = layers.find(q => s >= q.a - 1e-15 && s <= q.b + 1e-15) || layers[layers.length - 1]; return MU0 * l.mu * (H0 + sg * (l.K0 + l.J * (s - l.a))); };
+    const peak = Math.max(...layers.flatMap(l => [Math.abs(Bt(l.a + 1e-12 * L)), Math.abs(Bt(l.b - 1e-12 * L))]));
+    if (!(peak > 0)) continue; // no field at all
+    const g = dims(S.N), h = ax === 'x' ? g.dx : g.dy, onFaces = layers.every(l => Math.abs(l.a / h - Math.round(l.a / h)) < 1e-6);
+    const sheets = curs.length > 0;
+    return { kind: 'sheets', badge: 'exact', ax, layers, Bt, peak, onFaces, H0, comp: ax === 'x' ? 'B_y' : 'B_x',
+      name: sheets ? 'Current sheets (a flat solenoid)' : 'Layers in a uniform field',
+      formula: `Every shape is a band right across the box and the ${SIDE_NAMES[across[0]]} and ${SIDE_NAMES[across[1]]} sides let the field cross, so the bands act as infinitely long: Ampère's law in one dimension. ${layers.length} layer${layers.length > 1 ? 's' : ''} (${layers.map(l => `${l.name}, μ_r ${+l.mu.toPrecision(6)}${l.J ? `, J ${fmtSI(l.J, 'A/m²')}` : ''}`).join('; ')}): across a current sheet H along the bands changes by the current per unit length (H = nI, as in a long solenoid), between sheets it stays the same, and B = μ₀μ_r·H, so the field is μ_r times stronger in iron. ${sheets ? `Here B = ${fmtB(Math.max(...layers.filter(l => !l.J).map(l => Math.abs(Bt(0.5 * (l.a + l.b)))), 0))} at most between the sheets.` : ''}` };
+  }
+  if (mags.length > 1 || (mags.length && curs.length)) return null;
+  // one round magnet, nothing else: uniform inside, B_r/(μ_r + 1)
+  if (mags.length === 1 && shapes.length === 1 && !applied.length) {
+    const sh = mags[0], ci = circleOf(sh), m = MAT[sh.mat];
+    if (ci && ci.cx - ci.R > tol && ci.cy - ci.R > tol && ci.cx + ci.R < S.W - tol && ci.cy + ci.R < S.H - tol && new Set(sd.filter(s => s.t === 0).map(s => s.a || 0)).size <= 1) {
+      const dmin = Math.min(ci.cx, ci.cy, S.W - ci.cx, S.H - ci.cy), Bin = m.br / (m.mu + 1), t = (sh.md ?? 90) * Math.PI / 180;
+      return { kind: 'magnet', badge: 'exact', ci, Bin, dir: [Math.cos(t), Math.sin(t)], box: (ci.R / dmin) ** 2,
+        name: 'Round permanent magnet', formula: `A long round ${m.name} magnet (radius ${fmtLen(ci.R)}, B_r = ${m.br} T, recoil μ_r = ${m.mu}) magnetised across its axis, at ${(sh.md ?? 90)}°: in empty space the field inside is uniform, along B_r, of size <b>B_r/(μ_r + 1) = ${fmtB(Bin)}</b>; H inside points the other way (the demagnetising field). Outside it is the field of a line dipole. The box sides disturb it by about (R/d)² = ${(100 * (ci.R / dmin) ** 2).toPrecision(2)}% (d the distance to the nearest side): sides the field runs along squeeze it, sides it crosses pull it out, and the two nearly cancel when one pair is of each kind.` };
+    }
+  }
+  if (mags.length) return null;
+  const along = sd.filter(s => s.t === 0), oneA = new Set(along.map(s => s.a || 0)).size <= 1;
+  // a uniform applied field across an iron rod or tube
+  const ap = [[0, 1, [0, 1]], [2, 3, [1, 0]]].find(([p, q]) => sd[p].t === 2 && sd[q].t === 2 && sd[p].a && sd[p].a === sd[q].a && sd[p ^ 2].t === 1 && sd[q ^ 2].t === 1);
+  if (ap && !curs.length && (shapes.length === 1 || shapes.length === 2)) {
+    const [p, , dir] = ap, B0 = sd[p].a, o = circleOf(shapes[0]), i = shapes[1] ? circleOf(shapes[1]) : null, mu = muOf(shapes[0].mat);
+    if (o && mu > 1 + 1e-3 && (!shapes[1] || (i && nonMag(shapes[1]) && near(i.cx, o.cx, tol) && near(i.cy, o.cy, tol) && i.R < o.R)) && o.cx - o.R > tol && o.cy - o.R > tol && o.cx + o.R < S.W - tol && o.cy + o.R < S.H - tol) {
+      const a = i ? i.R : 0, b = o.R, f = shieldFactor(mu, a, b), dmin = Math.min(o.cx, o.cy, S.W - o.cx, S.H - o.cy);
+      return { kind: 'shield', badge: 'exact', cx: o.cx, cy: o.cy, a, b, mu, B0, dir, f, box: (b / dmin) ** 2, mat: MAT[shapes[0].mat].name.toLowerCase(),
+        name: a ? 'Magnetic shield (an iron tube in a uniform field)' : 'Iron rod in a uniform field',
+        formula: a ? `A long tube of ${MAT[shapes[0].mat].name.toLowerCase()} (μ_r ${mu}, radii ${fmtLen(a)} and ${fmtLen(b)}) across a uniform field B₀ = ${fmtB(B0)}: the iron carries the flux round the hole, and inside it the field is uniform and weaker, <b>B₀·4μ_r b²/((μ_r+1)²b² − (μ_r−1)²a²) = ${fmtB(f * B0)}</b> (a shielding factor of ${(1 / f).toPrecision(3)}). The box disturbs the applied field by about (b/d)² = ${(100 * (b / dmin) ** 2).toPrecision(2)}% at most.`
+          : `A long rod of ${MAT[shapes[0].mat].name.toLowerCase()} (μ_r ${mu}, radius ${fmtLen(b)}) across a uniform field B₀ = ${fmtB(B0)}: the field inside is uniform and stronger, <b>B₀·2μ_r/(μ_r + 1) = ${fmtB(f * B0)}</b>: the rod gathers flux from around it. The box disturbs this by about (b/d)² = ${(100 * (b / dmin) ** 2).toPrecision(2)}% at most.` };
+    }
+  }
+  if (applied.length || !oneA || shapes.some(sh => !nonMag(sh)) || Math.abs(magMedium().mu - 1) > 1e-3) return null;
+  // a long straight wire in the middle of a box whose sides the field runs along
+  if (shapes.length === 1 && curs.length === 1 && sd.every(s => s.t === 0)) {
+    const ci = circleOf(shapes[0]);
+    if (ci && ci.cx - ci.R > tol && ci.cy - ci.R > tol && ci.cx + ci.R < S.W - tol && ci.cy + ci.R < S.H - tol) {
+      const I = shapes[0].I, dmin = Math.min(ci.cx, ci.cy, S.W - ci.cx, S.H - ci.cy), r0 = 2 * ci.R, r1 = 0.3 * dmin;
+      if (r1 > r0) return { kind: 'wire', badge: 'exact', ci, I, r0, r1,
+        name: 'Long straight wire', formula: `A ${MAT[shapes[0].mat].name.toLowerCase()} wire of radius ${fmtLen(ci.R)} carrying ${fmtI(I)} ${I > 0 ? 'out of' : 'into'} the page: by Ampère's law on a circle round it, <b>B = μ₀I/(2πr)</b>, circling ${I > 0 ? 'anticlockwise' : 'clockwise'} (right-hand rule). Compared from twice the radius (${fmtLen(r0)}) out to ${fmtLen(r1)}, 30% of the way to the nearest side: farther out the sides, where the field is held to run along them, bend it.` };
+    }
+  }
+  // coax: an outer disc carrying −I, a disc with no current on it, an inner disc carrying +I, all centred
+  if (shapes.length === 3 && curs.length === 2) {
+    const [o, d, i] = shapes, co = circleOf(o), cd = circleOf(d), ci = circleOf(i);
+    if (co && cd && ci && carries(o) && carries(i) && o.I && i.I === -o.I && !(carries(d) && d.I) && near(co.cx, ci.cx, tol) && near(co.cy, ci.cy, tol) && near(cd.cx, ci.cx, tol) && near(cd.cy, ci.cy, tol)
+      && ci.R < cd.R && cd.R < co.R && co.cx - co.R > -tol && co.cy - co.R > -tol && co.cx + co.R < S.W + tol && co.cy + co.R < S.H + tol) {
+      const a = ci.R, b = cd.R, c = co.R;
+      return { kind: 'coax', badge: 'exact', a, b, c, cx: ci.cx, cy: ci.cy, I: i.I, Lex: coaxL(a, b, c),
+        name: 'Coaxial cable (or a toroid in cross-section)', formula: `${fmtI(Math.abs(i.I))} ${i.I > 0 ? 'out of' : 'into'} the page in the core (r < a = ${fmtLen(a)}) and back in the sheath (b = ${fmtLen(b)} < r < c = ${fmtLen(c)}): Ampère on circles gives B = μ₀Ir/(2πa²) in the core, <b>μ₀I/(2πr)</b> in the gap (as inside a toroid with NI = I), falling to zero across the sheath, and nothing outside. The stored energy ½LI² gives the inductance per metre, L = μ₀/2π [¼ + ln(b/a) + c⁴ln(c/b)/(c²−b²)² − (3c²−b²)/(4(c²−b²))] = <b>${fmtSI(coaxL(a, b, c), 'H/m')}</b>.` };
+    }
+  }
+  return null;
+}
+function magError(cs, R) {
+  const { nx, dx, dy } = R.A.g, xy = c => [(c % nx + 0.5) * dx, (Math.floor(c / nx) + 0.5) * dy];
+  if (cs.kind === 'sheets') {
+    let e = 0, ex = 0;
+    for (let c = 0; c < R.A.n; c++) { const [x, y] = xy(c), s = cs.ax === 'x' ? x : y, bt = cs.ax === 'x' ? R.by[c] : R.bx[c], bn = cs.ax === 'x' ? R.bx[c] : R.by[c];
+      e = Math.max(e, Math.abs(bt - cs.Bt(s)), Math.abs(bn)); ex = Math.max(ex, Math.abs(cs.Bt(s))); }
+    return { main: e / (ex || 1), label: `max error in ${cs.comp}, of the largest field`,
+      extra: `${fmtB(e)} at worst, against ${fmtB(ex)} at most. ${cs.onFaces ? 'Every band edge falls on a cell face, so the straight-line H across each current sheet is reproduced exactly: what is left is round-off.' : '<span class="badge warn">off-grid band</span> A band edge cuts through cells, which then mix two materials or carry part of a sheet: refine the grid or snap the band to a cell face.'}` };
+  }
+  if (cs.kind === 'wire') {
+    let e = 0, ring = 0, nr = 0; const rm = 0.5 * (cs.r0 + cs.r1), k = MU0 * cs.I / (2 * Math.PI);
+    for (let c = 0; c < R.A.n; c++) { const [x, y] = xy(c), px = x - cs.ci.cx, py = y - cs.ci.cy, r = Math.hypot(px, py);
+      if (r > cs.r0 && r < cs.r1) e = Math.max(e, Math.abs(R.bmag[c] / Math.abs(k / r) - 1));
+      if (Math.abs(r - rm) < 0.5 * dx) { ring += (-R.bx[c] * py + R.by[c] * px) / r / (k / r); nr++; } }
+    return { main: e, label: `max |B| error between ${fmtLen(cs.r0)} and ${fmtLen(cs.r1)} from the axis`,
+      extra: `Ampère: the tangential field averaged round the circle r = ${fmtLen(rm)} is ${nr ? (100 * (ring / nr - 1)).toPrecision(2) : '–'}% off μ₀I/(2πr) (it does not depend on the box). B there is ${fmtB(Math.abs(k / rm))}. The wire's edge is a staircase of cells carrying the exact total current: it disturbs the field only within a cell or two of it.` };
+  }
+  if (cs.kind === 'coax') {
+    let e = 0; const g0 = cs.a + 0.15 * (cs.b - cs.a), g1 = cs.b - 0.15 * (cs.b - cs.a);
+    for (let c = 0; c < R.A.n; c++) { const [x, y] = xy(c), r = Math.hypot(x - cs.cx, y - cs.cy); if (r > g0 && r < g1) e = Math.max(e, Math.abs(R.bmag[c] / coaxB(r, cs.a, cs.b, cs.c, Math.abs(cs.I)) - 1)); }
+    const L = 2 * R.info.energy / (cs.I * cs.I);
+    return { main: Math.abs(L / cs.Lex - 1), label: 'inductance error', L, Lex: cs.Lex,
+      extra: `L = 2W/I² = ${fmtSI(L, 'H/m')} vs exact ${fmtSI(cs.Lex, 'H/m')} per metre of cable. |B| in the gap (away from the conductors' staircase edges) within ${(100 * e).toPrecision(2)}% of μ₀I/(2πr). Net current ${fmtI(R.info.net)}: the field outside the sheath is zero.` };
+  }
+  // shield, rod, magnet: the mean field along the expected direction over the middle
+  const cx = cs.kind === 'magnet' ? cs.ci.cx : cs.cx, cy = cs.kind === 'magnet' ? cs.ci.cy : cs.cy, rr = cs.kind === 'magnet' ? 0.5 * cs.ci.R : 0.5 * (cs.a || cs.b), dir = cs.dir;
+  let s = 0, n = 0, sp = 0;
+  for (let c = 0; c < R.A.n; c++) { const [x, y] = xy(c); if (Math.hypot(x - cx, y - cy) < rr) { const b = R.bx[c] * dir[0] + R.by[c] * dir[1]; s += b; sp = Math.max(sp, Math.abs(R.bx[c] * dir[1] - R.by[c] * dir[0])); n++; } }
+  const Bex = cs.kind === 'magnet' ? cs.Bin : cs.f * cs.B0, Bm = n ? s / n : NaN;
+  return { main: Math.abs(Bm / Bex - 1), label: `error in the field ${cs.kind === 'magnet' ? 'inside the magnet' : cs.a ? 'inside the shield' : 'inside the rod'}`,
+    extra: `Mean ${fmtB(Bm)} vs exact ${fmtB(Bex)} over the middle (r < ${fmtLen(rr)}, ${n} cells); the part across it is at most ${fmtB(sp)}. The round outline is a staircase of cells, and the box adds its own (R/d)² ≈ ${(100 * cs.box).toPrecision(2)}%, which does not shrink with the grid.` };
+}
+function drawMag(x0, y0, wpx, hpx) {
+  const R = mag, { nx, ny, dx, dy } = R.A.g, vals = magValues(), L = magLut(), [lo, hi] = mrange, inv = 255 / (hi - lo), mat = S.view === 'mat';
+  off.width = nx; off.height = ny;
+  const img = offCtx.createImageData(nx, ny), px = img.data;
+  for (let r2 = 0; r2 < ny; r2++) {
+    const j = ny - 1 - r2;
+    for (let i = 0; i < nx; i++) {
+      const c = j * nx + i, o = 4 * (r2 * nx + i), s = R.A.owner[c];
+      if (mat || !Number.isFinite(vals[c])) {
+        const col = s >= 0 ? MAT[S.shapes[s].mat].col : '#1a1a1a', k = mat ? 1 : 0.55;
+        px[o] = parseInt(col.slice(1, 3), 16) * k; px[o + 1] = parseInt(col.slice(3, 5), 16) * k; px[o + 2] = parseInt(col.slice(5, 7), 16) * k; px[o + 3] = 255; continue;
+      }
+      const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv)));
+      px[o] = L[3 * q]; px[o + 1] = L[3 * q + 1]; px[o + 2] = L[3 * q + 2]; px[o + 3] = 255;
+    }
+  }
+  offCtx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = S.smooth;
+  ctx.drawImage(off, x0, y0, wpx, hpx);
+  // field lines (contours of A, equal flux between neighbours) and arrows of B
+  if (!mat && (S.iso || S.hflux)) drawIsoFlux(R.Az, nx, ny, dx, dy, () => 1, ...arange, c => [R.bx[c], R.by[c]]);
+}
+// the box sides, and on each shape what drives the field: ⊙ current out of the page, ⊗ into it, an arrow for a magnet
+function drawMagSides() {
+  ctx.font = '600 11px system-ui';
+  for (let k = 0; k < 4; k++) {
+    const [P0, Q0] = sideEnds(k), [ax, ay] = toPx(...P0), [bx, by] = toPx(...Q0), sd = S.mag.sides[k], col = MGBC[sd.t].col, sel = S.sel && S.sel.side === k;
+    if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
+    ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash(sd.t === 1 ? [8, 5] : []);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
+    const txt = sd.t === 0 ? (sd.a ? `A ${fmtA(sd.a)}` : '') : sd.t === 2 ? `B₀ ${fmtB(sd.a)} ${k < 2 ? (sd.a >= 0 ? '↑' : '↓') : (sd.a >= 0 ? '→' : '←')}` : '';
+    if (!txt) continue;
+    const mx = (ax + bx) / 2, my = (ay + by) / 2, n = [[1, 0], [-1, 0], [0, -1], [0, 1]][k];
+    ctx.fillStyle = col; ctx.textAlign = k === 0 ? 'left' : k === 1 ? 'right' : 'center';
+    ctx.fillText(txt, mx + n[0] * 8, my + n[1] * 10 + (k === 3 ? 0 : 4));
+  }
+  if (!mag) return;
+  S.shapes.forEach((sh, s) => {
+    const drive = carries(sh) && sh.I, mg = isMagnet(sh); if (!drive && !mg) return;
+    const at = shapeSpot(mag.A, s); if (!at) return;
+    const [x, y] = toPx(...at);
+    ctx.lineWidth = 2; ctx.strokeStyle = '#111'; ctx.fillStyle = '#fff';
+    if (drive) {
+      ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.beginPath();
+      if (sh.I > 0) { ctx.arc(x, y, 2, 0, 7); ctx.fillStyle = '#fff'; ctx.fill(); } else { ctx.moveTo(x - 4, y - 4); ctx.lineTo(x + 4, y + 4); ctx.moveTo(x + 4, y - 4); ctx.lineTo(x - 4, y + 4); ctx.stroke(); }
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(fmtI(sh.I), x + 10, y + 4);
+    } else {
+      const t = (sh.md ?? 90) * Math.PI / 180, ux = Math.cos(t), uy = -Math.sin(t), l = 14;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(x - l * ux, y - l * uy); ctx.lineTo(x + l * ux, y + l * uy);
+      ctx.moveTo(x + l * ux - 6 * (ux - 0.6 * uy), y + l * uy - 6 * (uy + 0.6 * ux)); ctx.lineTo(x + l * ux, y + l * uy); ctx.lineTo(x + l * ux - 6 * (ux + 0.6 * uy), y + l * uy - 6 * (uy - 0.6 * ux)); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText('N', x + (l + 8) * ux, y + (l + 8) * uy + 4);
+    }
+  });
+}
+function setMagSide(k, obj) { S.mag.sides[k] = obj; S.touched.edges = true; S.sel = { side: k }; solveMag(); renderAll(); saveHash(); }
+
 // ---------------------------------------------------------------- groundwater
 // A confined aquifer seen from above: S ∂h/∂t = ∇·(T∇h) + R − ΣQ (Darcy's law with conservation of water), head h in m.
 // Like the electric field, the box is the domain: it is filled with the soil chosen in the bar, b metres thick, so
@@ -1833,6 +2108,7 @@ function draw() {
   ctx.fillText(`${fmtLen(S.W)} × ${fmtLen(S.H)} · grid lines every ${fmtLen(step)}${S.physics === 'flow' && buoyOn() ? ' · gravity ↓ (warm rises)' : ''}`, x0, y0 - 8);
 
   if (S.physics === 'elec') { if (elec) drawElec(x0, y0, wpx, hpx); }
+  else if (S.physics === 'mag') { if (mag) drawMag(x0, y0, wpx, hpx); }
   else if (S.physics === 'gw') { if (gw) drawGw(x0, y0, wpx, hpx); }
   else if (S.physics === 'flow' && fA && fu) drawFlow(x0, y0, wpx, hpx);
   else if (cur && cur.nb > 0) {
@@ -1864,12 +2140,12 @@ function draw() {
     }
   }
   // edges, coloured by the condition of the current physics (in air flow obstacle edges are walls)
-  const COLS = S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : S.physics === 'gw' ? GBC : HBC;
+  const COLS = S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : S.physics === 'mag' ? MAGEDGE : S.physics === 'gw' ? GBC : HBC;
   S.shapes.forEach((sh, s) => {
     sh.pts.forEach((p, e) => {
       const q = sh.pts[(e + 1) % sh.pts.length], sel = S.sel && S.sel.s === s && S.sel.e === e;
       const [ax, ay] = toPx(...p), [bx, by] = toPx(...q);
-      const bc = S.physics === 'solid' ? sh.edges[e].m : S.physics === 'flow' ? { t: 0 } : S.physics === 'elec' ? { t: isCond(sh) ? 1 : 0 } : S.physics === 'gw' ? { t: isLake(sh) ? 1 : 0 } : sh.edges[e];
+      const bc = S.physics === 'solid' ? sh.edges[e].m : S.physics === 'flow' ? { t: 0 } : S.physics === 'elec' ? { t: isCond(sh) ? 1 : 0 } : S.physics === 'mag' ? { t: isMagnet(sh) ? 2 : carries(sh) && sh.I ? 1 : muOf(sh.mat) > 10 ? 3 : 0 } : S.physics === 'gw' ? { t: isLake(sh) ? 1 : 0 } : sh.edges[e];
       if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
       ctx.strokeStyle = COLS[bc.t].col; ctx.lineWidth = sel ? 4 : bc.t ? 3 : 1.5;
       if (showSolidField()) ctx.setLineDash([5, 4]); // undeformed outline
@@ -1885,6 +2161,7 @@ function draw() {
   });
   if (S.physics === 'flow') drawSides();
   if (S.physics === 'elec') drawElecSides();
+  if (S.physics === 'mag') drawMagSides();
   if (S.physics === 'gw') { drawGwSides(); drawWells(); }
   drawHover();
   if (S.draft) {
@@ -1918,6 +2195,7 @@ const elecFmt = () => S.elec.view === 'phi' ? fmtV : fmtEf;
 function legendInfo() {
   if (S.physics === 'gw') return gw && S.view === 'field' ? { lut: gwLut(), lo: grange[0], hi: grange[1], fmt: S.gw.view === 'speed' ? fmtVel : v => `${v.toPrecision(4)} m`, title: $('gwView').selectedOptions[0].text } : null;
   if (S.physics === 'elec') return elec && S.view === 'field' ? { lut: elecLut(), lo: erange[0], hi: erange[1], fmt: elecFmt(), title: $('elecView').selectedOptions[0].text } : null;
+  if (S.physics === 'mag') return mag && S.view === 'field' ? { lut: magLut(), lo: mrange[0], hi: mrange[1], fmt: magFmt(), title: $('magView').selectedOptions[0].text } : null;
   if (S.physics === 'flow') return fA ? { lut: flowLut(), lo: frange[0], hi: frange[1], fmt: ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed), title: $('flowView').selectedOptions[0].text } : null;
   if (S.physics === 'solid') return showSolidField() ? { lut: curLut(), lo: srange[0], hi: srange[1], fmt: S.solid.view === 'disp' ? fmtLen : fmtPa, title: $('solidView').selectedOptions[0].text } : null;
   return S.view === 'field' ? { lut: DIVERGING, lo: range[0], hi: range[1], fmt: v => v.toPrecision(4) + ' °C', title: 'temperature' } : null;
@@ -1931,6 +2209,8 @@ function depthInfo() {
     text: '<b>Plane strain</b>: a <b>long body</b> held so it cannot stretch along its length (a dam, a tunnel lining, a long beam between walls). Every slice deforms the same way.' };
   if (S.physics === 'elec') return { depth: 1.2 * big, word: 'long, every slice the same',
     text: '<b>2D electrostatics</b> is the same in every slice along z: <b>long</b> electrodes, cables, strips and plates. The coloured slice on the back wall is the result; the metal conductors run the full depth; charges and capacitances are per metre of length.' };
+  if (S.physics === 'mag') return { depth: 1.2 * big, word: 'long, every slice the same',
+    text: '<b>2D magnetostatics</b> is the same in every slice along z: <b>long</b> wires, cables, coils seen end-on, iron cores and bar magnets. Currents run along z; the field lies in the slice. Energies and inductances are per metre of length.' };
   if (S.physics === 'gw') return { depth: 0.08 * big, word: `aquifer ${S.gw.b} m thick (drawn thicker)`,
     text: `<b>Groundwater</b> in a confined aquifer seen from above: a layer of soil ${S.gw.b} m thick between impermeable beds, with the same head through its thickness (Dupuit). The coloured slice is the result; lakes and barriers run through the whole layer; wells are screened over all of it.` };
   if (S.physics === 'flow') return { depth: 0.7 * big, word: 'every slice the same',
@@ -1953,6 +2233,13 @@ function scene3D() {
     mesh = View3D.grid({ nx, ny, depth, face: -depth, node: (i, j) => [i * dx, j * dy], extrude: c => !Number.isFinite(elec.ex[c]),
       color: c => {
         if (!Number.isFinite(vals[c]) || S.view === 'mat') { const s = elec.A.owner[c]; return s >= 0 ? hexRgb(MAT[S.shapes[s].mat].col).map(v => v * 0.7) : [26, 26, 26]; }
+        const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
+      } });
+  } else if (S.physics === 'mag' && mag) {
+    const { nx, ny, dx, dy } = mag.A.g, vals = magValues(), L = magLut(), [lo, hi] = mrange, inv = 255 / (hi - lo);
+    mesh = View3D.grid({ nx, ny, depth, face: -depth, node: (i, j) => [i * dx, j * dy], extrude: c => mag.A.owner[c] >= 0 && !MAT[S.shapes[mag.A.owner[c]].mat].fluid,
+      color: c => {
+        if (!Number.isFinite(vals[c]) || S.view === 'mat') { const s = mag.A.owner[c]; return s >= 0 ? hexRgb(MAT[S.shapes[s].mat].col).map(v => v * 0.7) : [26, 26, 26]; }
         const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
       } });
   } else if (S.physics === 'gw' && gw && gwShown()) {
@@ -1983,9 +2270,9 @@ function scene3D() {
   for (const [x, y] of [[0, 0], [W3, 0], [W3, H3], [0, H3]]) seg([x, y, 0], [x, y, -depth], grey);
   const glass = { pos: [], col: [], nrm: [] };
   const gquad = (a, b, c, d, n, rgb) => { for (const v of [a, b, c, a, c, d]) { glass.pos.push(...v); glass.col.push(...rgb); glass.nrm.push(...n); } };
-  if (S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw') {
-    const corners = [[[0, 0], [0, H3]], [[W3, 0], [W3, H3]], [[0, 0], [W3, 0]], [[0, H3], [W3, H3]]], nn = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]], SL = S.physics === 'elec' ? EBC : S.physics === 'gw' ? GBC : FBC;
-    (S.physics === 'elec' ? S.elec.sides : S.physics === 'gw' ? S.gw.sides : S.flow.sides).forEach((sd, k) => {
+  if (boxPhys()) {
+    const corners = [[[0, 0], [0, H3]], [[W3, 0], [W3, H3]], [[0, 0], [W3, 0]], [[0, H3], [W3, H3]]], nn = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]], SL = S.physics === 'elec' ? EBC : S.physics === 'mag' ? MGBC : S.physics === 'gw' ? GBC : FBC;
+    (S.physics === 'elec' ? S.elec.sides : S.physics === 'mag' ? S.mag.sides : S.physics === 'gw' ? S.gw.sides : S.flow.sides).forEach((sd, k) => {
       const [[ax, ay], [bx, by]] = corners[k], sel = S.sel && S.sel.side === k;
       gquad([ax, ay, 0], [bx, by, 0], [bx, by, -depth], [ax, ay, -depth], nn[k], sel ? [1, 1, 1] : hexRgb(SL[sd.t].col).map(v => v / 255));
       if (sel) { seg([ax, ay, zf], [bx, by, zf], white); seg([ax, ay, zb], [bx, by, zb], white); seg([ax, ay, 0], [ax, ay, -depth], white); seg([bx, by, 0], [bx, by, -depth], white); }
@@ -2015,7 +2302,7 @@ function scene3D() {
     labels.push({ p: [x, H3 * 0.86, 0], text: 'gravity', color: '#d28e05' });
   }
   if (sel) { const c = sel.pts.reduce((a, p) => [a[0] + p[0] / sel.pts.length, a[1] + p[1] / sel.pts.length], [0, 0]); labels.push({ p: [c[0], c[1], zf], text: describeHit(S.sel), color: '#ffffff' }); }
-  if ((S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw') && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
+  if (boxPhys() && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
   return { bounds: { W: W3, H: H3, depth }, solid: mesh, glass: { pos: new Float32Array(glass.pos), col: new Float32Array(glass.col), nrm: new Float32Array(glass.nrm) }, lines, labels, legend: legendInfo(), caption: di.text };
 }
 // particles through the whole depth of the flow box: each keeps its own z and follows the current flow field (which is
@@ -2132,32 +2419,50 @@ const flowLut = () => S.flow.view === 'speed' ? SEQ_AIR : DIVERGING; // temperat
 // Isotherms (marching squares through the cell centres, at round temperature steps) and conduction heat-flux
 // arrows q = −k∇T on a coarse grid. T: cell temperatures; kOf(c): conductivity of cell c, or 0 where no heat
 // is computed (outside the shapes, obstacles that hold their temperature).
-function drawIsoFlux(T, nx, ny, dx, dy, kOf, lo, hi) {
+// contour segments of T (marching squares between cell centres, in cell units) at nice levels strictly inside (lo, hi);
+// cached on the array itself, the range and the cells that count, so an unchanged field is not traced again every frame
+let isoCache = null;
+function isoSegments(T, nx, ny, ok, lo, hi) {
+  const n = nx * ny, mask = new Uint8Array(n);
+  for (let c = 0; c < n; c++) mask[c] = ok(c) ? 1 : 0;
+  const C = isoCache;
+  if (C && C.T === T && C.lo === lo && C.hi === hi && C.nx === nx && C.ny === ny && C.mask.every((v, c) => v === mask[c])) return C;
+  // levels strictly inside the range: one at exactly the lowest or highest set value only traces round-off
+  const st = niceStep((hi - lo) / 10), eps = 1e-6 * (hi - lo), first = Math.ceil((lo + eps) / st) * st, out = [];
+  const P = [[0, 0], [1, 0], [1, 1], [0, 1]], t = [0, 0, 0, 0];
+  let levels = 0;
+  for (let v = first; v < hi - eps; v += st) {
+    levels++;
+    for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+      const c0 = j * nx + i, c = [c0, c0 + 1, c0 + nx + 1, c0 + nx];
+      if (!(mask[c[0]] && mask[c[1]] && mask[c[2]] && mask[c[3]])) continue;
+      let neg = 0; for (let e = 0; e < 4; e++) { t[e] = T[c[e]] - v; if (t[e] < 0) neg++; }
+      if (neg === 0 || neg === 4) continue;
+      // corners (i,j) (i+1,j) (i+1,j+1) (i,j+1); crossing points on the four sides of the square
+      const pts = [];
+      for (let e = 0; e < 4; e++) {
+        const a = t[e], b = t[(e + 1) % 4];
+        if ((a < 0) !== (b < 0)) { const f = a / (a - b), A = P[e], B = P[(e + 1) % 4]; pts.push(i + A[0] + f * (B[0] - A[0]), j + A[1] + f * (B[1] - A[1])); }
+      }
+      if (pts.length >= 4) out.push(pts[0], pts[1], pts[2], pts[3]);
+      if (pts.length === 8) out.push(pts[4], pts[5], pts[6], pts[7]);
+    }
+  }
+  isoCache = { T, lo, hi, nx, ny, mask, levels, seg: Float32Array.from(out) };
+  return isoCache;
+}
+function drawIsoFlux(T, nx, ny, dx, dy, kOf, lo, hi, vecOf) { // vecOf(c): the arrow's vector instead of −k∇T (magnetism: B)
   if (!(hi > lo)) return { levels: 0, arrows: 0 };
   const ok = c => kOf(c) > 0 && Number.isFinite(T[c]);
   const X = i => toPx((i + 0.5) * dx, 0)[0], Y = j => toPx(0, (j + 0.5) * dy)[1];
   let levels = 0, arrows = 0;
   if (S.iso) {
-    // levels strictly inside the range: one at exactly the lowest or highest set temperature only traces round-off
-    const st = niceStep((hi - lo) / 10), eps = 1e-6 * (hi - lo), first = Math.ceil((lo + eps) / st) * st;
+    // the contour segments, in cell units, are traced once per field (the page redraws every frame) and only mapped to pixels here
+    const iso = isoSegments(T, nx, ny, ok, lo, hi), x0 = X(0), sx = X(1) - x0, y0 = Y(0), sy = Y(1) - y0, sg = iso.seg;
+    levels = iso.levels;
     ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(10,10,10,0.55)';
     ctx.beginPath();
-    for (let v = first; v < hi - eps; v += st) {
-      levels++;
-      for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
-        const c = [j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i];
-        if (!c.every(ok)) continue;
-        const t = c.map(k => T[k] - v);
-        // corners (i,j) (i+1,j) (i+1,j+1) (i,j+1); crossing points on the four sides of the square
-        const P = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], pts = [];
-        for (let e = 0; e < 4; e++) {
-          const a = t[e], b = t[(e + 1) % 4];
-          if ((a < 0) !== (b < 0)) { const f = a / (a - b), [ia, ja] = P[e], [ib, jb] = P[(e + 1) % 4]; pts.push([X(ia) + f * (X(ib) - X(ia)), Y(ja) + f * (Y(jb) - Y(ja))]); }
-        }
-        if (pts.length === 2) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); }
-        else if (pts.length === 4) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); ctx.moveTo(...pts[2]); ctx.lineTo(...pts[3]); }
-      }
-    }
+    for (let k = 0; k < sg.length; k += 4) { ctx.moveTo(x0 + sx * sg[k], y0 + sy * sg[k + 1]); ctx.lineTo(x0 + sx * sg[k + 2], y0 + sy * sg[k + 3]); }
     ctx.stroke();
   }
   if (S.hflux) {
@@ -2168,6 +2473,7 @@ function drawIsoFlux(T, nx, ny, dx, dy, kOf, lo, hi) {
       const c = j * nx + i; if (!ok(c)) continue;
       const g = (a, b, h) => ok(a) && ok(b) ? (T[b] - T[a]) / (2 * h) : ok(b) ? (T[b] - T[c]) / h : ok(a) ? (T[c] - T[a]) / h : 0;
       const gx = g(i > 0 ? c - 1 : -1, i + 1 < nx ? c + 1 : -1, dx), gy = g(j > 0 ? c - nx : -1, j + 1 < ny ? c + nx : -1, dy);
+      if (vecOf) { const v = vecOf(c); samp.push([i, j, v[0], v[1]]); continue; }
       const k = kOf(c); samp.push([i, j, -k * gx, -k * gy]);
     }
     const mags = samp.map(([, , a, b]) => Math.hypot(a, b)).sort((a, b) => a - b), ref = mags[Math.floor(0.95 * (mags.length - 1))] || 0;
@@ -2256,8 +2562,9 @@ function niceStep(raw) { const p = 10 ** Math.floor(Math.log10(raw)), f = raw / 
 function drawLegend() {
   const lb = $('legendBar'), c2 = lb.getContext('2d'), h = lb.height, w = lb.width, cr = cv.getBoundingClientRect();
   c2.clearRect(0, 0, w, h);
-  if (!S.shapes.length && S.physics !== 'flow' && S.physics !== 'elec' && S.physics !== 'gw') return;
+  if (!S.shapes.length && !boxPhys()) return;
   if (S.physics === 'elec' && !elec) return;
+  if (S.physics === 'mag' && !mag) return;
   if (S.physics === 'gw' && !gw) return;
   if (S.physics === 'gw' && S.view === 'mat') {
     const used = [...new Set([S.gw.soil, ...S.shapes.map(soilOf)])];
@@ -2272,17 +2579,17 @@ function drawLegend() {
     used.forEach((m, i) => { const y = 18 + i * 18, x = cr.width - 12; ctx.fillStyle = MAT[m].col; ctx.fillRect(x - 12, y - 9, 12, 12); ctx.fillStyle = CHROME.ink; ctx.fillText(MAT[m].name + (S.physics === 'solid' && MAT[m].fluid ? ' (not solid)' : ''), x - 18, y + 1); });
     return;
   }
-  const fl = S.physics === 'flow', el = S.physics === 'elec', gwp = S.physics === 'gw';
-  const L = fl ? flowLut() : el ? elecLut() : gwp ? gwLut() : curLut(), rg = fl ? frange : el ? erange : gwp ? grange : S.physics === 'solid' ? srange : range;
+  const fl = S.physics === 'flow', el = S.physics === 'elec', gwp = S.physics === 'gw', mg = S.physics === 'mag';
+  const L = fl ? flowLut() : el ? elecLut() : mg ? magLut() : gwp ? gwLut() : curLut(), rg = fl ? frange : el ? erange : mg ? mrange : gwp ? grange : S.physics === 'solid' ? srange : range;
   for (let y = 0; y < h; y++) { const q = Math.round(255 * (1 - y / (h - 1))); c2.fillStyle = `rgb(${L[3 * q]},${L[3 * q + 1]},${L[3 * q + 2]})`; c2.fillRect(0, y, w, 1); }
   const r = lb.getBoundingClientRect();
   ctx.fillStyle = CHROME.ink2; ctx.font = '11px system-ui'; ctx.textAlign = 'right';
   const lx = r.left - cr.left - 4;
-  const fmt = gwp ? (S.gw.view === 'speed' ? fmtVel : v => `${v.toPrecision(4)} m`) : el ? elecFmt() : fl ? ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed)
+  const fmt = gwp ? (S.gw.view === 'speed' ? fmtVel : v => `${v.toPrecision(4)} m`) : el ? elecFmt() : mg ? magFmt() : fl ? ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed)
     : S.physics === 'solid' ? (S.solid.view === 'disp' ? fmtLen : fmtPa) : v => v.toPrecision(4) + ' °C';
   for (let k = 0; k <= 4; k++) { const v = rg[1] - (rg[1] - rg[0]) * k / 4, y = r.top - cr.top + r.height * k / 4; ctx.fillText(fmt(v), lx, y + 4); }
   ctx.fillStyle = CHROME.ink;
-  ctx.fillText(gwp ? $('gwView').selectedOptions[0].text : el ? $('elecView').selectedOptions[0].text : fl ? $('flowView').selectedOptions[0].text : S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
+  ctx.fillText(gwp ? $('gwView').selectedOptions[0].text : el ? $('elecView').selectedOptions[0].text : mg ? $('magView').selectedOptions[0].text : fl ? $('flowView').selectedOptions[0].text : S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
 }
 
 // ---------------------------------------------------------------- charts
@@ -2399,7 +2706,7 @@ function drawPlot() {
     drawXY(el, { series, xlabel: 'log₁₀ time since pumping began (s)', ylabel: 'drawdown s (m)' });
     return;
   }
-  if (S.physics === 'solid' || S.physics === 'elec' || S.physics === 'gw') {
+  if (S.physics === 'solid' || S.physics === 'elec' || S.physics === 'mag' || S.physics === 'gw') {
     const f = S.probes.length ? fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)) : null, key = viewKey();
     drawXY(el, { series: f ? [{ name: 'probes', color: SERIES[0], dots: true, pts: S.probes.map((p, k) => [k + 1, f[key][k]]).filter(([, y]) => Number.isFinite(y)) }] : [], xlabel: 'probe number', ylabel: KEY_LABEL[key] });
     return;
@@ -2503,6 +2810,17 @@ function renderStatus() {
       Number.isFinite(elec.cap) ? `C = <b>${fmtSI(elec.cap, 'F/m')}</b>` : '', `strongest field ${fmtEf(elec.emax)}`].filter(Boolean).map(s => `<span>${s}</span>`).join('');
     return;
   }
+  if (S.physics === 'mag') {
+    if (!mag) { $('status').innerHTML = ''; return; }
+    const i = mag.info;
+    if (!i.anch) { $('status').innerHTML = '<span><b style="color:var(--crit)">not solved</b>: nothing fixes A. Set a side to "Field along the side" (or an applied field).</span>'; return; }
+    const cs = mag.X.coils.slice(0, 4).map(c => `shape ${c.s + 1}: <b>${fmtI(c.I)}</b>`);
+    $('status').innerHTML = [i.ok ? `solved: <b>${i.nunk}</b> unknowns, ${i.cg} CG iterations (residual ${i.res.toExponential(1)})` : '<b style="color:var(--crit)">the solve did not converge</b>',
+      `currents (+ out of the page): ${cs.join(' · ') || 'none'}`, mag.X.coils.length ? `net ${fmtI(i.net)}` : '', mag.X.magnets.length ? `${mag.X.magnets.length} magnet${mag.X.magnets.length > 1 ? 's' : ''}` : '',
+      `Ampère balance (currents vs H round the box) mismatch ${i.bal.toExponential(1)}`, `field energy ${fmtSI(i.energy, 'J/m')}`,
+      Number.isFinite(mag.L) ? `L = <b>${fmtSI(mag.L, 'H/m')}</b>` : '', `strongest field ${fmtB(mag.bmax)}`].filter(Boolean).map(s => `<span>${s}</span>`).join('');
+    return;
+  }
   if (S.physics === 'solid') {
     if (!solid) { $('status').innerHTML = ''; return; }
     const i = solid.info, F = Math.hypot(i.fx, i.fy), bal = Math.hypot(i.rx + i.fx, i.ry + i.fy) / Math.max(F, 1e-30);
@@ -2525,7 +2843,7 @@ function renderStatus() {
 let flashTimer;
 function flash(msg) { if (circMode && window.WSCircuit) { WSCircuit.flash(msg); return; } $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
 function setHint() {
-  $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
+  $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${boxPhys() ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
     select: `Click to select · drag a shape to move it · right-click anything for options · Ctrl+Z undoes.`, rect: 'Drag to draw a rectangle. Right-click or Esc cancels.',
     circle: 'Drag from the centre to draw a circle. Right-click or Esc cancels.', poly: 'Click corners; click the first corner, press Enter or right-click to close. Esc cancels.',
     probe: 'Click to place a probe (up to 6). Click a probe to remove it.',
@@ -2566,9 +2884,24 @@ function elecGuide() {
   else next = { step: 'check', txt: 'Compare with the exact answer in Check, then run a convergence study as the grid refines.', act: ['Convergence study', runStudy] };
   return { st, next };
 }
+function magGuide() {
+  const sd = S.mag.sides, anchored = !!(mag ? mag.info.anch : sd.some(s => s.t !== 1)), metal = S.shapes.filter(carries);
+  const driven = S.shapes.some(sh => (carries(sh) && sh.I) || isMagnet(sh)) || sd.some(s => s.t === 2 && s.a) || new Set(sd.filter(s => s.t === 0).map(s => s.a || 0)).size > 1;
+  const st = { shape: true, material: !S.shapes.length || S.touched.material, edges: anchored && driven, run: !!(mag && mag.info.ok && driven), check: !!(mag && mag.case && mag.info.ok) };
+  let next;
+  if (!st.material) next = { step: 'material', txt: 'Click a shape to choose its material: metals can carry a current, iron and steel guide the field (high μ_r), NdFeB is a permanent magnet.', act: ['Choose material', () => { setTool('select'); S.sel = { s: 0 }; S.touched.material = true; renderAll(); }] };
+  else if (!anchored) next = { step: 'edges', txt: 'Fix A somewhere: pick "Field along the side" and click a side of the box (with A = 0 there the field stays inside, like a boundary far away).', act: ['Field along the side', () => armBrush(0)] };
+  else if (!driven) next = { step: 'edges', txt: metal.length ? 'Nothing makes a field yet: select a metal shape and give it a current (or draw an NdFeB magnet, or put an applied field on two opposite sides).' : 'Nothing makes a field yet: draw a metal shape and give it a current, draw an NdFeB magnet, or put a uniform applied field on two opposite sides.',
+    act: metal.length ? ['Select the conductor', () => { setTool('select'); S.sel = { s: S.shapes.indexOf(metal[metal.length - 1]) }; renderAll(); focusInspector('s_I'); }] : ['Applied field', () => armBrush(2)] };
+  else if (!st.run) next = { step: 'run', txt: 'The field could not be solved: check that some side fixes A.', act: null };
+  else if (!mag.case) next = { step: 'check', txt: 'No textbook solution matches this setup: press Estimate the grid error in Check for an error band on the field, the energy and the inductance, or open an example marked "exact".', act: ['Estimate the grid error', runEstimate] };
+  else next = { step: 'check', txt: 'Compare with the exact answer in Check, then run a convergence study as the grid refines.', act: ['Convergence study', runStudy] };
+  return { st, next };
+}
 function guideState() {
   if (S.physics === 'flow') return flowGuide();
   if (S.physics === 'elec') return elecGuide();
+  if (S.physics === 'mag') return magGuide();
   if (S.physics === 'gw') return gwGuide();
   const heat = S.physics === 'heat', hasShape = S.shapes.length > 0;
   const loaded = S.shapes.some(s => s.edges.some(e => e.m.t >= 3)) || S.solid.gravity || S.solid.thermal !== 'none';
@@ -2597,25 +2930,26 @@ function guideState() {
 function renderGuide() {
   const { st, next } = guideState();
   document.querySelectorAll('#steps button').forEach(b => { b.classList.toggle('done', !!st[b.dataset.step]); b.classList.toggle('cur', next.step === b.dataset.step); });
-  $('runStepName').textContent = S.physics === 'solid' || S.physics === 'elec' || (S.physics === 'gw' && S.gw.mode !== 'pump') ? 'Solve' : S.physics === 'gw' ? 'Run test' : 'Run';
+  $('runStepName').textContent = S.physics === 'solid' || S.physics === 'elec' || S.physics === 'mag' || (S.physics === 'gw' && S.gw.mode !== 'pump') ? 'Solve' : S.physics === 'gw' ? 'Run test' : 'Run';
   if ($('nextTxt').textContent !== next.txt) {
     $('nextTxt').textContent = next.txt;
     $('nextAct').innerHTML = '';
     if (next.act) { const b = document.createElement('button'); b.className = 'primary'; b.textContent = next.act[0]; b.onclick = next.act[1]; $('nextAct').appendChild(b); }
   }
-  $('empty').style.display = S.shapes.length || S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw' ? 'none' : 'grid';
+  $('empty').style.display = S.shapes.length || boxPhys() ? 'none' : 'grid';
 }
 document.querySelectorAll('#steps button').forEach(b => b.onclick = () => {
   ({ shape: () => setTool('rect'), material: () => { setTool('select'); if (S.shapes.length) { S.sel = { s: 0 }; renderSel(); } }, edges: () => armBrush(1),
-    run: () => { if (S.physics === 'gw') { if (S.gw.mode === 'pump') gwRunTest(); } else if (S.physics !== 'solid' && S.physics !== 'elec') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
+    run: () => { if (S.physics === 'gw') { if (S.gw.mode === 'pump') gwRunTest(); } else if (S.physics !== 'solid' && S.physics !== 'elec' && S.physics !== 'mag') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
 });
 
 // ---------------------------------------------------------------- brush (edge condition palette)
-const bcList = () => S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : S.physics === 'gw' ? GBC : HBC;
+const bcList = () => S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : S.physics === 'mag' ? MGBC : S.physics === 'gw' ? GBC : HBC;
 function renderBrush() {
   const L = bcList();
   $('brush').firstElementChild.textContent = S.physics === 'flow' ? 'Box sides: pick a condition, then click a side of the box (obstacles are always walls)'
     : S.physics === 'elec' ? 'Box sides: pick a condition, then click a side of the box (metal shapes hold their own potential)'
+    : S.physics === 'mag' ? 'Box sides: pick a condition, then click a side of the box (shapes carry their own currents and magnets)'
     : S.physics === 'gw' ? 'Box sides: pick a condition, then click a side of the box (lakes hold their own water level)' : 'Edge conditions: pick one, then click edges to apply it';
   $('brushChips').innerHTML = L.map((b, i) => `<button class="chip ${S.brush && S.brush.t === i ? 'on' : ''}" data-b="${i}" title="Paint: ${b.name}"><i style="background:${b.col}"></i>${b.name}</button>`).join(' ');
   $('brushChips').querySelectorAll('[data-b]').forEach(el => el.onclick = () => armBrush(+el.dataset.b));
@@ -2634,6 +2968,7 @@ function armBrush(t) {
 }
 function paintSide(k) {
   if (S.physics === 'elec') { setElecSide(k, { t: S.brush.t, a: S.brush.a }); return; }
+  if (S.physics === 'mag') { setMagSide(k, { t: S.brush.t, a: S.brush.a }); return; }
   if (S.physics === 'gw') { setGwSide(k, { t: S.brush.t, a: S.brush.a }); return; }
   const o = S.flow.sides[k], air = t => t === 1 || t === 2, same = air(o.t) === air(S.brush.t) && o.t !== 4 && S.brush.t !== 4;
   S.flow.sides[k] = { t: S.brush.t, a: S.brush.a, T: same ? o.T ?? (air(S.brush.t) ? 20 : null) : air(S.brush.t) ? 20 : null };
@@ -2653,7 +2988,7 @@ function paintEdge(s, e) {
 function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); syncFlowControls(); syncGwControls(); dirty3D = true; }
 function bcForm(list, e, idp) {
   const v = ([key, n, unit, title]) => `<label class="row">${n} <span><input type="number" step="any" id="${idp}${key}" value="${e[key]}" title="${title}"> ${unit}</span></label>`;
-  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw' ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
+  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : boxPhys() ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
 }
 // the Inspector in the groundwater tab: a side of the box, a well, or a shape (its soil, recharge, or a lake's level)
 function renderGwSel(b, sel) {
@@ -2722,6 +3057,17 @@ function renderSel() {
     if ($('g_a')) $('g_a').onchange = () => setElecSide(k, { ...sd, a: +$('g_a').value });
     return;
   }
+  if (sel && sel.side != null && S.physics === 'mag') {
+    const k = sel.side, sd = S.mag.sides[k], Lr = k < 2 ? S.H : S.W;
+    b.className = 'small';
+    b.innerHTML = `<div class="muted">The ${SIDE_NAMES[k]} side of the box, length ${fmtLen(Lr)}</div>` + bcForm(MGBC, sd, 'g_') + `<div class="muted">${[
+      'The field runs along this side: A is held here, so no flux crosses it (it is a field line). With A = 0 on every such side the field stays in the box, like a boundary far away or a superconducting wall; two sides at different A let that difference of flux per metre through between them.',
+      'The field crosses this side at right angles (nothing runs along it): a symmetry plane, or the face of ideal iron. Another side must fix A.',
+      `A uniform field B₀ runs along this side (${k < 2 ? 'up, +y,' : 'to the right, +x,'} for positive B₀; A is held at the uniform field's value here). Give the opposite side the same B₀ and let the other two sides cross: the box then holds a uniform field, changed only by what is in it.`][sd.t]}</div>`;
+    $('g_t').onchange = () => { const t = +$('g_t').value; setMagSide(k, t === sd.t ? { ...sd } : MGBC[t].def()); };
+    if ($('g_a')) $('g_a').onchange = () => setMagSide(k, { ...sd, a: +$('g_a').value });
+    return;
+  }
   if (sel && sel.side != null && S.physics === 'flow') {
     const k = sel.side, sd = S.flow.sides[k];
     const U = sd.t === 1 || sd.t === 3 ? Math.abs(sd.a) : 0, Lr = k < 2 ? S.H : S.W;
@@ -2761,6 +3107,8 @@ function renderSel() {
     const m = MAT[sh.mat];
     const props = S.physics === 'elec' ? (m.cond ? `Conductor: charge moves freely in the metal, so the whole shape sits at one potential and its charge gathers on the surface.${elec && elec.info.ok ? ` It carries <b>${fmtSI(elec.Q[elec.X.conds.findIndex(c => c.s === sel.s)], 'C/m')}</b> per metre of depth.` : ''}`
         : `Dielectric: ε_r = ${m.er}. Its molecules line up against the field (polarisation), so the field inside is weaker for the same charge.`)
+      : S.physics === 'mag' ? (isMagnet(sh) ? `Permanent magnet: remanence B_r = ${m.br} T (the field it keeps on its own), recoil μ_r = ${m.mu}. Its magnetisation acts like a sheet of current round its outline.`
+        : `μ_r = ${muOf(sh.mat)}${muOf(sh.mat) > 10 ? ': iron-like, it pulls field lines into itself and guides them (it saturates near 1.5–2 T, which this linear model leaves out).' : ': (almost) non-magnetic, the field passes through as if it were air.'}${carries(sh) ? ' A metal: it can carry a current.' : ''}`)
       : S.physics === 'flow' ? (m.fluid ? 'Fluid: flows like the rest of the box.' : 'Obstacle: the fluid flows around it and sticks to its surface (no-slip).') : S.physics === 'solid' ? (m.fluid ? 'A fluid: it is left out of the deformation solve.' : `E = ${fmtPa(m.E)}, ν = ${m.nu}, thermal expansion ${(m.at * 1e6).toFixed(1)}×10⁻⁶/K, ρ = ${m.rho} kg/m³`)
       : `k = ${m.k} W/mK at 300 K${m.bk ? ` (${m.bk > 0 ? 'rises' : 'falls'} ${(100 * Math.abs(m.bk)).toPrecision(2)}% per K${S.kT ? ', used' : ': tick “k varies with T” to use it'})` : ' (no data on how it changes with T: kept constant)'}, ρ = ${m.rho} kg/m³, c = ${m.c} J/kgK, α = ${alphaOf(sh.mat).toExponential(2)} m²/s`;
     b.innerHTML = `<div class="muted">Shape ${sel.s + 1}: ${sh.pts.length} edges</div>
@@ -2768,6 +3116,8 @@ function renderSel() {
       <div class="muted">${props}</div>
       ${S.physics === 'elec' ? (m.cond ? `<label class="row">Potential <span><input type="number" step="any" id="s_V" value="${sh.V || 0}"> V</span></label>`
         : `<label class="row">Free charge density <span><input type="number" step="any" id="s_rq" value="${sh.rq || 0}"> C/m³</span></label><div class="muted">Charge fixed in the material (trapped ions, a space charge). 0 for an ordinary insulator.</div>`) : ''}
+      ${S.physics === 'mag' ? (isMagnet(sh) ? `<label class="row">Magnetised towards <span><input type="number" step="any" id="s_md" value="${sh.md ?? 90}"> °</span></label><div class="muted">The direction of its north pole: 0° = +x (right), 90° = +y (up).</div>`
+        : carries(sh) ? `<label class="row">Current <span><input type="number" step="any" id="s_I" value="${sh.I || 0}"> A</span></label><div class="muted">The total current through the shape along z: + comes out of the page, − goes into it, spread evenly over the shape. For a coil side, the number of turns × the current.</div>` : '') : ''}
       <div class="only-heat"><label class="row">Initial temperature <span><input type="number" step="any" id="s_T0" value="${sh.T0}"> °C</span></label>
       <label class="row">Heat source <span><input type="number" step="any" id="s_q" value="${sh.q || 0}"> W/m³</span></label></div>
       ${S.physics === 'flow' && S.flow.heat && !m.fluid ? `<label class="row">Inside <select id="s_cond"><option value="0" ${sh.cond ? '' : 'selected'}>holds its temperature</option><option value="1" ${sh.cond ? 'selected' : ''}>conducts heat (${m.name})</option></select></label>` +
@@ -2782,6 +3132,8 @@ function renderSel() {
     $('s_q').onchange = () => { sh.q = +$('s_q').value; apply(true); };
     if ($('s_V')) $('s_V').onchange = () => { sh.V = +$('s_V').value; S.touched.edges = true; apply(true); };
     if ($('s_rq')) $('s_rq').onchange = () => { sh.rq = +$('s_rq').value; apply(true); };
+    if ($('s_I')) $('s_I').onchange = () => { sh.I = +$('s_I').value; S.touched.edges = true; apply(true); };
+    if ($('s_md')) $('s_md').onchange = () => { sh.md = +$('s_md').value; S.touched.edges = true; apply(true); };
     $('s_T0').onchange = () => { sh.T0 = +$('s_T0').value; apply(false); };
     if ($('s_Ts')) $('s_Ts').onchange = () => { sh.T0 = +$('s_Ts').value; apply(!sh.cond); saveHash(); };
     if ($('s_cond')) $('s_cond').onchange = () => { sh.cond = $('s_cond').value === '1'; apply(false); saveHash(); };
@@ -2809,6 +3161,11 @@ const VIEW_TXT = {
   e_emag: 'Colours show the <b>field strength |E|</b>, how steeply the potential falls (V/m): strong where conductors are close together or sharp, weak inside a good dielectric.',
   e_ex: 'Colours show <b>Ex</b>, the field along x: positive pushes a positive charge to the right.',
   e_ey: 'Colours show <b>Ey</b>, the field along y: positive pushes a positive charge upwards.',
+  m_bmag: 'Colours show the <b>flux density |B|</b> (tesla): strong inside coils, iron and magnets and where field lines crowd. Tick <b>field lines</b> to see where the field goes: equal flux runs between neighbouring lines.',
+  m_A: 'Colours show the <b>vector potential A</b> (Wb/m, along z). Its contours are the field lines, and the difference of A between two points is the flux per metre crossing any line joining them.',
+  m_bx: 'Colours show <b>Bx</b>, the flux density along x: positive points to the right.',
+  m_by: 'Colours show <b>By</b>, the flux density along y: positive points up.',
+  m_hmag: 'Colours show the <b>field strength |H|</b> (A/m), H = B/(μ₀μ_r): small inside iron, which needs little H to carry a lot of flux, large in air gaps; in a magnet it points against B.',
   g_head: 'Colours show the <b>head h</b>: the level water would rise to in a pipe pushed down into the aquifer (metres). Groundwater flows downhill in head, across the head contours (tick them to see the lines), fastest where they crowd.',
   g_draw: 'Colours show the <b>drawdown</b>: how far the wells have lowered the head below where it stood without them. The cone of depression is deepest at the wells and fades with distance.',
   g_speed: 'Colours show the <b>seepage speed</b>: how fast the water itself moves through the pores, v = q/n, the Darcy flux over the porosity. Even in gravel it is metres per day, not per second.',
@@ -2880,6 +3237,27 @@ function renderRead() {
     else if (elec.groups.length > 2) L.push(`${elec.groups.length} different potentials: each conductor's charge is in the status bar (a capacitance needs exactly two).`);
     const diel = S.shapes.filter(sh => !isCond(sh) && MAT[sh.mat].er > 1.5);
     if (diel.length) { const m = MAT[diel[0].mat]; L.push(`In the ${m.name.toLowerCase()} (ε_r = ${m.er}) the field is weaker: its molecules line up against the field, so the same charge makes less field, and a capacitor filled with it holds ${m.er}× the charge.`); }
+  } else if (S.physics === 'mag') {
+    if (!mag || !mag.info.ok) { b.innerHTML = '<span class="muted">Fix A on a side of the box and give a metal shape a current (or draw a magnet, or apply a field) to see what the field means.</span>'; return; }
+    L.push(VIEW_TXT['m_' + S.mag.view] || '');
+    if (mag.bmaxAt >= 0) {
+      const s = mag.A.owner[mag.bmaxAt], sh = s >= 0 ? S.shapes[s] : null, where = sh ? MAT[sh.mat].name.replace(/^[A-Z](?=[a-z])/, m => m.toLowerCase()) : magMedium().name, iron = sh && muOf(sh.mat) > 10;
+      L.push(`Strongest field <b>${fmtB(mag.bmax)}</b> at ${at(mag.A, mag.bmaxAt)}, in the ${where}. ${iron ? (mag.bmax > 1.5 ? '<span class="badge warn">saturates</span> Real iron and steel saturate above roughly 1.5–2 T: their μ_r falls steeply, so the true field here is lower than this linear model shows.' : 'Well below the 1.5–2 T at which iron saturates, so its constant μ_r is a fair model.') : mag.bmax < 1e-4 ? `About ${(mag.bmax / 5e-5).toPrecision(2)}× the Earth's field (≈ 50 µT).` : ''}`);
+    }
+    if (mag.X.coils.length) {
+      const up = mag.X.coils.filter(c => c.I > 0).reduce((a, c) => a + c.I, 0);
+      L.push(`Currents: ${mag.X.coils.slice(0, 4).map(c => `${fmtI(c.I)} in shape ${c.s + 1}`).join(', ')}${Math.abs(mag.info.net) > 1e-9 * up ? `; net ${fmtI(mag.info.net)} through the box, so the field has to close round the outside: the sides where it runs along hold it in` : '; they go out and come back, so the field is mostly between them'}. The field circles each current by the right-hand rule: anticlockwise round current coming out of the page.`);
+    }
+    if (Number.isFinite(mag.L)) { const up = mag.X.coils.filter(c => c.I > 0).reduce((a, c) => a + c.I, 0);
+      L.push(`Inductance <b>L = 2W/I² = ${fmtSI(mag.L, 'H/m')}</b> per metre of length: the field stores W = ${fmtSI(mag.info.energy, 'J/m')} for I = ${fmtI(up)}, and the circuit's flux linkage is LI = ${fmtA(mag.L * up)}.`); }
+    const iron = S.shapes.find(sh => muOf(sh.mat) > 10);
+    if (iron) L.push(`The ${MAT[iron.mat].name.toLowerCase()} has μ_r = ${muOf(iron.mat)}: it needs ${muOf(iron.mat)}× less H than air to carry the same flux, so field lines crowd into it and run along it, and leave its surface almost at right angles. An air gap in an iron path takes most of the H (the "magnetic circuit").`);
+    const mg = S.shapes.find(isMagnet);
+    if (mg) { const c = mag.X.magnets.length && shapeSpot(mag.A, S.shapes.indexOf(mg)), k = c ? cellAt(mag.A, ...c) : -1;
+      L.push(`The ${MAT[mg.mat].name} keeps B_r = ${MAT[mg.mat].br} T on its own${k >= 0 ? `; inside it the field is ${fmtB(mag.bmag[k])} and H points ${mag.hx[k] * mag.bx[k] + mag.hy[k] * mag.by[k] < 0 ? '<b>against</b> B (the demagnetising field of its own poles)' : 'along B'}` : ''}. Field lines leave its north face and come back into the south face.`); }
+    if (S.probes.length >= 2) { const v = S.probes.slice(0, 2).map(p => interpCells(mag.A, mag.Az, p.x, p.y, () => true));
+      L.push(Math.abs(v[0] - v[1]) < 1e-9 * (arange[1] - arange[0]) ? 'No flux crosses between P1 and P2: they lie on the same field line (A is the same at both).'
+        : `Between P1 and P2, <b>${fmtA(Math.abs(v[0] - v[1]))}</b> of flux crosses per metre of depth (the difference of A): the same along any line joining them.`); }
   } else {
     if (!flow) { b.innerHTML = '<span class="muted">Set an inflow or a moving wall to see what the flow means.</span>'; return; }
     L.push(VIEW_TXT[S.flow.view] || '');
@@ -2894,6 +3272,7 @@ function renderRead() {
   }
   L.push(estimate && estimate.key === estKey() ? 'How far to trust the numbers: see the grid error estimate in Check.'
     : S.physics === 'elec' ? `How far to trust the numbers: ${elec.case ? 'the Check panel compares with the exact answer' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that the charges add up to zero (Gauss's law).`
+    : S.physics === 'mag' ? `How far to trust the numbers: ${mag.case ? 'the Check panel compares with the exact answer' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks Ampère's law round the box (the currents inside against H along the sides). The permeabilities are low-field values held constant: iron near saturation, and the hysteresis of real magnets, are left out.`
     : S.physics === 'gw' ? `How far to trust the numbers: ${gw.case ? 'the Check panel compares with the exact answer' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that the water in equals the water out. The soils are typical values: real aquifers vary over orders of magnitude, so the pattern is more trustworthy than the exact metres.`
     : S.physics !== 'flow' ? ((S.physics === 'heat' ? caseInfo : solid && solid.case && solid.case.kind !== 'hint') ? 'How far to trust the numbers: the Check panel compares with the exact answer.' : 'How far to trust the numbers: press <b>Estimate the grid error</b> in Check.')
     : `How far to trust the numbers: ${flowCase && flowCase.kind !== 'hint' ? 'the Check panel compares with reference results' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that air in equals air out.`);
@@ -2916,6 +3295,14 @@ function renderCheck() {
     const cs = elec && elec.case, e = elec && elec.err;
     if (!elec || !elec.info.ok) { if (!jobBusy()) $('studyBody').innerHTML = ''; b.innerHTML = '<div class="small muted">Nothing solved yet: fix a potential somewhere (a side or a metal shape).</div>'; return; }
     if (!cs) { b.innerHTML = '<div class="small muted">No exact solution matches this setup. The charge balance (Gauss\'s law: conductors, sides and free charge add up to zero) is still checked in the status bar, and the grid error can still be estimated below. Examples marked <span class="badge ok">exact</span> compare with textbook answers.</div>'; estimateButton(); return; }
+    b.innerHTML = `<div class="small"><span class="badge ok">exact solution</span> ${cs.name}</div><div class="small muted" style="margin:4px 0">${cs.formula}</div>
+      <div class="big">${e.main < 1e-6 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>`;
+    studyButton(); return;
+  }
+  if (S.physics === 'mag') {
+    const cs = mag && mag.case, e = mag && mag.err;
+    if (!mag || !mag.info.ok) { if (!jobBusy()) $('studyBody').innerHTML = ''; b.innerHTML = '<div class="small muted">Nothing solved yet: fix A on a side of the box ("Field along the side").</div>'; return; }
+    if (!cs) { b.innerHTML = '<div class="small muted">No exact solution matches this setup. Ampère\'s law round the box (the currents inside against H along the sides) is still checked in the status bar, and the grid error can still be estimated below. Examples marked <span class="badge ok">exact</span> compare with textbook answers.</div>'; estimateButton(); return; }
     b.innerHTML = `<div class="small"><span class="badge ok">exact solution</span> ${cs.name}</div><div class="small muted" style="margin:4px 0">${cs.formula}</div>
       <div class="big">${e.main < 1e-6 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>`;
     studyButton(); return;
@@ -3063,9 +3450,9 @@ function flowJob(A, cs) {
 }
 
 async function runStudy() {
-  const heat = S.physics === 'heat', el = S.physics === 'elec', gwp = S.physics === 'gw';
+  const heat = S.physics === 'heat', el = S.physics === 'elec', gwp = S.physics === 'gw', mg = S.physics === 'mag';
   if (jobBusy()) return;
-  if (heat ? !caseInfo || caseInfo.model : el ? !(elec && elec.case && elec.info.ok) : gwp ? !(gw && gw.case && !gw.case.transient && gw.info.ok) : !(solid && solid.case && solid.case.kind !== 'hint')) return;
+  if (heat ? !caseInfo || caseInfo.model : el ? !(elec && elec.case && elec.info.ok) : mg ? !(mag && mag.case && mag.info.ok) : gwp ? !(gw && gw.case && !gw.case.transient && gw.info.ok) : !(solid && solid.case && solid.case.kind !== 'hint')) return;
   S.running = false; setPlay(); studying = true;
   const t = heat ? (get(0) > 0 ? get(0) : 0.02 * Math.min(S.W, S.H) ** 2 / caseInfo.alpha) : 0;
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N].filter(N => { const g = dims(N); return g.nx * g.ny <= 90000; });
@@ -3088,6 +3475,9 @@ async function runStudy() {
       } else if (el) {
         const R = await elecSolveJob(A, onp), e = elecError(elec.case, R);
         st.rows.push({ N, n: R.info.nunk, max: e.main });
+      } else if (mg) {
+        const R = await magSolveJob(A, onp), e = magError(mag.case, R);
+        st.rows.push({ N, n: R.info.nunk, max: e.main });
       } else if (gwp) {
         const R = await gwSolveJob(A, onp, false), e = gwError(gw.case, R);
         st.rows.push({ N, n: R.info.nunk, max: e.main, bore: e.bore });
@@ -3105,10 +3495,13 @@ async function runStudy() {
     return null;
   }
   studying = false; study = st;
-  const k = el ? elec.case.kind : gwp ? gw.case.kind : solid && solid.case && solid.case.kind;
+  const k = el ? elec.case.kind : mg ? 'm_' + mag.case.kind : gwp ? gw.case.kind : solid && solid.case && solid.case.kind;
   $('studyBody').innerHTML = table() + `<div class="small muted">${heat ? 'Order ≈ 2: the error drops about 4× each time the cells halve in size (second-order finite volumes).'
     : k === 'plates' ? (elec.case.charged ? 'Order ≈ 2: a charged layer bends the potential into a parabola, which the cells follow to second order.' : 'Exact on every grid (layer boundaries on cell faces): in each layer the potential is a straight line, which finite volumes reproduce exactly. What is left is round-off.')
     : k === 'coax' ? (S.elec.smooth === false ? 'Staircase conductors: the error shrinks only slowly and unevenly, because each grid cuts the circles into different steps. Tick smooth conductors for second order.' : 'About second order: the conductors\' true outlines are used where they cut between cell centres (Shortley–Weller), not a staircase. The order wobbles a little because every grid cuts the circles differently.')
+    : k === 'm_sheets' ? 'Exact on every grid (band edges on cell faces): across each current sheet H changes in a straight line, between sheets it is constant, and the face rates use the harmonic mean of ν, so the cells reproduce it exactly. What is left is round-off.'
+    : k === 'm_wire' || k === 'm_coax' ? 'The error falls as the cells shrink, though not at a steady rate: the round conductors are staircases of cells (each carrying the exact total current), and every grid cuts the circles differently. The inductance, from the energy of the whole field, converges best.'
+    : k === 'm_shield' || k === 'm_magnet' ? 'The round outline is a staircase of cells, so the error wobbles as each grid cuts it differently, and the box sides add a small part, about (R/d)², that does not shrink with the cells.'
     : k === 'thiem' ? `Order ≈ 2 in the head beyond R/10: the point well's near field shrinks with the cells, and the lake's round rim is placed where it cuts between cell centres (Shortley–Weller). The bore head, through Peaceman's radius, stays within ${st.rows.map(r => (100 * r.bore).toPrecision(2) + '%').join(', ')} of Thiem's.`
     : k === 'series' || k === 'parallel' ? 'Exact on every grid (layer boundaries on cell faces): in each soil the head is a straight line, and the face rates use the harmonic mean of the two soils. What is left is round-off.'
     : k === 'mound' ? (gw.case.R ? 'Order ≈ 2: the recharge bends the head into a parabola, which the cells follow to second order.' : 'Exact on every grid: a straight head line is reproduced exactly.')
@@ -3126,7 +3519,7 @@ async function runStudy() {
 // band of the user's grid (N). Validated in the self-test and core/tests/grid_estimate.rs on cases
 // whose answer is known (copper plate, L-bracket corner; heated box, heated channel, cavity).
 const gci = WSJobs.gci;
-const estKey = () => JSON.stringify(stateObj()) + '|' + (S.physics === 'flow' || S.physics === 'elec' ? '' : S.physics === 'gw' ? !!(S.gw.mode === 'pump' && gwTr) : get(0) + '|' + steadied);
+const estKey = () => JSON.stringify(stateObj()) + '|' + (S.physics === 'flow' || S.physics === 'elec' || S.physics === 'mag' ? '' : S.physics === 'gw' ? !!(S.gw.mode === 'pump' && gwTr) : get(0) + '|' + steadied);
 const flowEstimable = () => !(flowCase && ['hint', 'tg', 'pchannel'].includes(flowCase.kind));
 function estimateButton(append) {
   if (estimate && estimate.key !== estKey()) estimate = null;
@@ -3186,6 +3579,14 @@ async function estimateQuantities(A, onp, cs) {
     const sides = R.info.sideQ.reduce((a, v, k) => a + (S.gw.sides[k].t === 1 ? v : 0), 0);
     if (S.gw.sides.some(s => s.t === 1)) q.push({ name: 'flow in through the fixed-head sides', unit: 'L/s', v: sides * 1000 });
     q.push({ name: 'fastest seepage speed (cell centres)', unit: 'm/day', v: R.vmax * 86400, peak: true });
+    return q;
+  } else if (S.physics === 'mag') {
+    const R = await magSolveJob(A, onp);
+    if (!R.info.ok) { q.failed = 'A is not fixed on any side'; return q; }
+    if (Number.isFinite(R.L)) q.push({ name: 'inductance per metre of depth', unit: 'H/m', v: R.L });
+    S.probes.forEach((p, k) => q.push({ name: `flux density |B| at P${k + 1}`, unit: 'T', v: interpCells(A, R.bmag, p.x, p.y, () => true) }));
+    if (S.probes.length >= 2) { const [a, b] = S.probes; q.push({ name: 'flux between P1 and P2, per metre', unit: 'Wb/m', v: interpCells(A, R.Az, a.x, a.y, () => true) - interpCells(A, R.Az, b.x, b.y, () => true) }); }
+    q.push({ name: 'field energy', unit: 'J/m', v: R.info.energy }, { name: 'strongest flux density (cell centres)', unit: 'T', v: R.bmax, peak: true });
     return q;
   } else if (S.physics === 'elec') {
     const R = await elecSolveJob(A, onp);
@@ -3260,7 +3661,7 @@ function fmtQ(v, unit, digits = 6) {
   const a = Math.abs(v);
   if (unit === '') return v.toPrecision(digits);
   if (unit === 'W/m') return v.toPrecision(digits) + ' W/m';
-  if (['V', 'V/m', 'F/m', 'C/m', 'J/m', 'L/s'].includes(unit)) return fmtSI(v, unit, digits);
+  if (['V', 'V/m', 'F/m', 'C/m', 'J/m', 'L/s', 'T', 'Wb/m', 'H/m', 'A/m'].includes(unit)) return fmtSI(v, unit, digits);
   if (unit === 'm/day') return v.toPrecision(digits) + ' m/day';
   if (unit === 'm/s') { const [d, u] = a >= 1 ? [1, 'm/s'] : a >= 0.01 ? [0.01, 'cm/s'] : [1e-3, 'mm/s']; return (v / d).toPrecision(digits) + ' ' + u; }
   if (unit === 'Pa') { const [d, u] = a >= 1e9 ? [1e9, 'GPa'] : a >= 1e6 ? [1e6, 'MPa'] : a >= 1e3 ? [1e3, 'kPa'] : a >= 1 || a === 0 ? [1, 'Pa'] : [1e-3, 'mPa']; return (v / d).toPrecision(digits) + ' ' + u; }
@@ -3286,7 +3687,7 @@ function estimateHtml(es) {
 }
 async function runEstimate() {
   if (jobBusy()) return;
-  if (S.physics === 'flow' ? !flow || !flowEstimable() : S.physics === 'elec' ? !(elec && elec.info.ok) : S.physics === 'gw' ? !(gw && gw.info.ok) : !cur || !cur.nb) return;
+  if (S.physics === 'flow' ? !flow || !flowEstimable() : S.physics === 'elec' ? !(elec && elec.info.ok) : S.physics === 'mag' ? !(mag && mag.info.ok) : S.physics === 'gw' ? !(gw && gw.info.ok) : !cur || !cur.nb) return;
   if (S.physics === 'heat' && !steadied && !(get(0) > 0)) { flash('Run first (or press Steady state): the estimate is for the moment shown.'); return; }
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N];
   if (Ns.some(N => { const g = dims(N); return g.nx * g.ny > (S.physics === 'flow' ? 160000 : 90000); })) { flash('The finer grid would be too large: pick a coarser grid first.'); return; }
@@ -3322,6 +3723,7 @@ function renderProbes() {
     let val = '';
     if (solidMode && solid) { const c = cellAt(solid.A, p.x, p.y), s = solid.stress; val = Number.isFinite(s[4 * c]) ? `: von Mises ${fmtPa(s[4 * c + 3])}, σx ${fmtPa(s[4 * c])}, σy ${fmtPa(s[4 * c + 1])}` : ': outside the solid'; }
     if (S.physics === 'gw' && gw) { const sh = gwShown(), c = cellAt(gw.A, p.x, p.y); val = Number.isFinite(sh.head[c]) ? `: head ${fmtHead(sh.head[c])}${Number.isFinite(sh.draw[c]) && S.gw.wells.length ? `, drawdown ${fmtLen(sh.draw[c])}` : ''}` : ' (in a barrier)'; }
+    if (S.physics === 'mag' && mag) { const c = cellAt(mag.A, p.x, p.y); val = `: |B| ${fmtB(mag.bmag[c])} (Bx ${fmtB(mag.bx[c])}, By ${fmtB(mag.by[c])}), A ${fmtA(mag.Az[c])}`; }
     if (S.physics === 'elec' && elec) { const c = cellAt(elec.A, p.x, p.y); val = `: φ ${fmtV(elec.phi[c])}${Number.isFinite(elec.emag[c]) ? `, |E| ${fmtEf(elec.emag[c])}` : ' (inside a conductor)'}`; }
     if (S.physics === 'flow' && fu) { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; val = Number.isFinite(u) ? `: speed ${fmtSpeed(Math.hypot(u, v))} (u ${fmtSpeed(u)}, v ${fmtSpeed(v)})` : ': inside an obstacle'; }
     return `<div class="probe-row"><span class="dot" style="background:${SERIES[k]}"></span><span>P${k + 1} at (${fmtLen(p.x)}, ${fmtLen(p.y)})${val}</span><button data-rm="${k}" style="margin-left:auto">remove</button></div>`;
@@ -3373,6 +3775,10 @@ function fieldsAt(xs, ys) {
     for (const [key, a, ok] of [['phi_V', R.phi, any], ['E_V_m', R.emag, free], ['Ex_V_m', R.ex, free], ['Ey_V_m', R.ey, free]]) {
       const o = col(key); for (let i = 0; i < n; i++) o[i] = ok(cellAt(A, xs[i], ys[i])) || key === 'phi_V' ? interpCells(A, a, xs[i], ys[i], ok) : NaN;
     }
+  } else if (S.physics === 'mag') {
+    if (!mag) return null;
+    const R = mag, A = R.A, all = () => true;
+    for (const [key, a] of [['B_T', R.bmag], ['Bx_T', R.bx], ['By_T', R.by], ['A_Wb_m', R.Az], ['H_A_m', R.hmag]]) { const o = col(key); for (let i = 0; i < n; i++) o[i] = interpCells(A, a, xs[i], ys[i], all); }
   } else {
     if (!flow || !fu) return null;
     const rho = fluidNow().rho, P = flowCells(2), Wz = flowCells(3), T = S.flow.heat ? flowCells(7) : null, fluid = c => !fA.solid[c];
@@ -3389,7 +3795,7 @@ function fieldsAt(xs, ys) {
 // samples along line k: distance s from its start, the point, and every quantity
 let lineMemo = null;
 // changes whenever the result on screen does
-const resultStamp = () => S.physics === 'heat' ? `h${get(0)}|${steadied}|${field && field.length}` : S.physics === 'elec' ? `e${elecStamp}` : S.physics === 'gw' ? `g${gwStamp}|${gwTr ? 1 : 0}|${S.gw.tk}|${S.gw.mode}` : S.physics === 'flow' ? `f${fget(0)}|${fget(2)}|${flow}` : `s${solidStamp}`;
+const resultStamp = () => S.physics === 'heat' ? `h${get(0)}|${steadied}|${field && field.length}` : S.physics === 'elec' ? `e${elecStamp}` : S.physics === 'mag' ? `m${magStamp}` : S.physics === 'gw' ? `g${gwStamp}|${gwTr ? 1 : 0}|${S.gw.tk}|${S.gw.mode}` : S.physics === 'flow' ? `f${fget(0)}|${fget(2)}|${flow}` : `s${solidStamp}`;
 function lineData(k, n = 101) {
   const l = S.lines[k]; if (!l) return null;
   const key = JSON.stringify([k, l, n, S.physics, resultStamp(), S.flow.heat]);
@@ -3406,17 +3812,19 @@ function viewKey() {
   if (S.physics === 'heat') return 'T_C';
   if (S.physics === 'elec') return { phi: 'phi_V', emag: 'E_V_m', ex: 'Ex_V_m', ey: 'Ey_V_m' }[S.elec.view] || 'phi_V';
   if (S.physics === 'gw') return { head: 'h_m', draw: 's_m', speed: 'v_m_day' }[S.gw.view] || 'h_m';
+  if (S.physics === 'mag') return { bmag: 'B_T', A: 'A_Wb_m', bx: 'Bx_T', by: 'By_T', hmag: 'H_A_m' }[S.mag.view] || 'B_T';
   if (S.physics === 'solid') return { vm: 'von_Mises_Pa', sx: 'sigma_x_Pa', sy: 'sigma_y_Pa', txy: 'tau_xy_Pa', disp: 'displacement_m' }[S.solid.view] || 'von_Mises_Pa';
   return { speed: 'speed_m_s', u: 'u_m_s', v: 'v_m_s', p: 'p_Pa', vort: 'vorticity_1_s', temp: 'T_C' }[S.flow.view] || 'speed_m_s';
 }
 const KEY_LABEL = { T_C: 'T (°C)', von_Mises_Pa: 'von Mises (Pa)', sigma_x_Pa: 'σx (Pa)', sigma_y_Pa: 'σy (Pa)', tau_xy_Pa: 'τxy (Pa)', displacement_m: 'displacement (m)',
   h_m: 'head h (m)', s_m: 'drawdown s (m)', v_m_day: 'seepage speed (m/day)', qx_m_s: 'Darcy flux qx (m/s)', qy_m_s: 'Darcy flux qy (m/s)', s_theis_m: 'Theis drawdown (m)',
   phi_V: 'potential φ (V)', E_V_m: '|E| (V/m)', Ex_V_m: 'Ex (V/m)', Ey_V_m: 'Ey (V/m)',
+  B_T: '|B| (T)', Bx_T: 'Bx (T)', By_T: 'By (T)', A_Wb_m: 'A (Wb/m)', H_A_m: '|H| (A/m)',
   speed_m_s: 'speed (m/s)', u_m_s: 'u (m/s)', v_m_s: 'v (m/s)', p_Pa: 'pressure (Pa)', vorticity_1_s: 'vorticity (1/s)' };
 // what the plot menu offers in this physics
 function plotChoices() {
   const c = [];
-  const gwT = S.physics === 'gw' && S.gw.mode === 'pump' && gwTr && gwTr.R.tr, stat = S.physics === 'solid' || S.physics === 'elec' || (S.physics === 'gw' && !gwT);
+  const gwT = S.physics === 'gw' && S.gw.mode === 'pump' && gwTr && gwTr.R.tr, stat = S.physics === 'solid' || S.physics === 'elec' || S.physics === 'mag' || (S.physics === 'gw' && !gwT);
   if (gwT && (S.probes.length || S.gw.wells.length)) c.push(['time', 'drawdown over time (log time)']);
   else if (!stat && S.probes.length) c.push(['time', 'probes over time']);
   if (stat && S.probes.length) c.push(['time', 'probe values']);
@@ -3450,7 +3858,7 @@ function csvRows() {
   } else if (S.physics === 'gw' && S.gw.mode === 'pump' && gwTr && gwTr.R.tr) {
     const d = gwTimeSeries(); rows.push(['t_s', ...d.cols.map(cl => cl.key)]);
     d.t.forEach((t, i) => rows.push([t, ...d.cols.map(cl => cl.v[i])]));
-  } else if (S.physics === 'solid' || S.physics === 'elec' || S.physics === 'gw') {
+  } else if (S.physics === 'solid' || S.physics === 'elec' || S.physics === 'mag' || S.physics === 'gw') {
     const f = fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)); if (!f) return null;
     const keys = Object.keys(f); rows.push(['probe', 'x_m', 'y_m', ...keys]);
     S.probes.forEach((p, k) => rows.push([`P${k + 1}`, p.x, p.y, ...keys.map(key => f[key][k])]));
@@ -3468,8 +3876,8 @@ const csvText = () => { const r = csvRows(); return r && r.map(row => row.map(v 
 function removeProbe(k) { S.probes.splice(k, 1); hist.probes.splice(k, 1); fhist.probes.splice(k, 1); if (fhist.pq) fhist.pq.splice(k, 1); renderProbes(); saveHash(); }
 { // the material library: every number with its source
   const refs = Object.keys(SRC), n = k => refs.indexOf(k) + 1;
-  $('matTable').innerHTML = `<table><tr><th>material</th><th>k W/mK</th><th>ρ kg/m³</th><th>c J/kgK</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th><th>yield MPa</th><th>ε_r</th><th>src</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k];
-    return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : +(m.E / 1e9).toPrecision(4)}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : +(m.at * 1e6).toPrecision(3)}</td><td>${m.fy ? m.fy / 1e6 : m.fluid ? '–' : 'brittle'}</td><td>${m.cond ? 'metal' : m.er}</td><td>[${n(m.th)}]${m.me ? `[${n(m.me)}]` : ''}${m.es ? `[${n(m.es)}]` : ''}</td></tr>`; }).join('')}</table>
+  $('matTable').innerHTML = `<table><tr><th>material</th><th>k W/mK</th><th>ρ kg/m³</th><th>c J/kgK</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th><th>yield MPa</th><th>ε_r</th><th>μ_r</th><th>src</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k];
+    return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : +(m.E / 1e9).toPrecision(4)}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : +(m.at * 1e6).toPrecision(3)}</td><td>${m.fy ? m.fy / 1e6 : m.fluid ? '–' : 'brittle'}</td><td>${m.cond ? 'metal' : m.er}</td><td>${m.br ? `${m.mu} (magnet, B_r ${m.br} T)` : m.mu ?? 1}</td><td>${[...new Set([m.th, m.me, m.es, m.ms].filter(Boolean))].map(r => `[${n(r)}]`).join('')}</td></tr>`; }).join('')}</table>
     <p class="small" style="margin-top:6px">Box fluids for air flow (300 K):</p><table><tr><th>fluid</th><th>ν m²/s</th><th>ρ kg/m³</th><th>k W/mK</th><th>c_p J/kgK</th><th>α m²/s</th><th>β 1/K</th><th>src</th></tr>${Object.values(FLUIDS).map(f => `<tr><td>${f.name}</td><td>${f.nu.toExponential(3)}</td><td>${f.rho}</td><td>${f.k}</td><td>${f.cp}</td><td>${f.alpha.toExponential(3)}</td><td>${f.beta ? f.beta.toExponential(2) : '1/T'}</td><td>[${n(f.src)}]</td></tr>`).join('')}</table>
     <p class="small" style="margin-top:6px">Soils for groundwater [${n('GW')}] (the Groundwater tab gives each shape a soil of its own):</p><table><tr><th>soil</th><th>K m/s</th><th>K m/day</th><th>S_s 1/m</th><th>porosity</th></tr>${Object.values(SOIL).filter(so => so.K).map(so => `<tr><td>${so.name}</td><td>${so.K.toExponential(0)}</td><td>${+(so.K * 86400).toPrecision(2)}</td><td>${so.Ss.toExponential(1)}</td><td>${so.n}</td></tr>`).join('')}</table>
     <ol class="small muted" style="padding-left:18px;margin-top:6px">${refs.map(k => `<li>${SRC[k]}</li>`).join('')}</ol>`;
@@ -3497,7 +3905,7 @@ function finishPoly() { if (S.draft && S.draft.kind === 'poly' && S.draft.pts.le
 function pick(px, py) {
   let best = 9, hit = null;
   if (S.physics === 'gw') { const k = wellAt(px, py); if (k >= 0) return { well: k }; }
-  if (S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw') { // box sides first; obstacle edges select their shape
+  if (boxPhys()) { // box sides first; obstacle edges select their shape
     for (let k = 0; k < 4; k++) { const [P0, Q0] = sideEnds(k), d = segDist(px, py, toPx(...P0), toPx(...Q0)); if (d < best) { best = d; hit = { side: k }; } }
     if (hit) return hit;
     const [x, y] = fromPx(px, py);
@@ -3525,6 +3933,7 @@ cv.addEventListener('pointerdown', e => {
     if (S.brush && hit && hit.side != null) { paintSide(hit.side); return; }
     if (S.brush && S.physics === 'flow' && hit) flash('Obstacle edges are always walls: paint the sides of the box.');
     if (S.brush && S.physics === 'elec' && hit) flash('Shapes set their own potential (metals) or permittivity: paint the sides of the box.');
+    if (S.brush && S.physics === 'mag' && hit && hit.side == null) flash('Shapes set their own current, magnetisation or permeability (in the Inspector): paint the sides of the box.');
     if (S.brush && S.physics === 'gw' && hit && hit.side == null) flash('Shapes set their own soil or water level: paint the sides of the box.');
     if (hit && hit.well != null) { S.sel = hit; renderSel(); renderGuide(); return; }
     if (S.brush && hit && hit.e != null) { paintEdge(hit.s, hit.e); return; }
@@ -3576,9 +3985,10 @@ cv.addEventListener('pointermove', e => {
     let val = '';
     if (own >= 0) {
       if (S.physics === 'solid' && solid) { const s = solid.stress; val = Number.isFinite(s[4 * c]) ? `von Mises ${fmtPa(s[4 * c + 3])} · σx ${fmtPa(s[4 * c])} · σy ${fmtPa(s[4 * c + 1])} · ` : ''; }
-      else if (S.physics !== 'flow' && S.physics !== 'elec') val = fmtT(field[c]) + ' · ';
+      else if (S.physics !== 'flow' && S.physics !== 'elec' && S.physics !== 'mag') val = fmtT(field[c]) + ' · ';
     }
     if (S.physics === 'gw' && gw) { const sh = gwShown(), cg = cellAt(gw.A, w[0], w[1]); val = Number.isFinite(sh.head[cg]) ? `h ${fmtHead(sh.head[cg])}${S.gw.wells.length && Number.isFinite(sh.draw[cg]) ? ` · drawdown ${fmtLen(sh.draw[cg])}` : ''}${Number.isFinite(sh.speed[cg]) ? ` · ${fmtVel(sh.speed[cg])}` : ''} · ` : ''; }
+    if (S.physics === 'mag' && mag) { const cm = cellAt(mag.A, w[0], w[1]); val = `|B| ${fmtB(mag.bmag[cm])} · A ${fmtA(mag.Az[cm])} · `; }
     if (S.physics === 'elec' && elec) { const ce = cellAt(elec.A, w[0], w[1]); val = `φ ${fmtV(elec.phi[ce])}${Number.isFinite(elec.emag[ce]) ? ` · |E| ${fmtEf(elec.emag[ce])}` : ' (conductor)'} · `; }
     if (S.physics === 'flow' && fu && fluidAt(w[0], w[1])) {
       const [u, v] = velAt(w[0], w[1]), pc = cellAt(fA, w[0], w[1]);
@@ -3586,7 +3996,7 @@ cv.addEventListener('pointermove', e => {
       void pc;
     }
     hv.style.display = 'block'; hv.style.left = (px + 14) + 'px'; hv.style.top = (py + 14) + 'px';
-    const line = S.physics === 'gw' ? `${val}${SOIL[own >= 0 ? soilOf(S.shapes[own]) : S.gw.soil].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'elec' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : mediumNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
+    const line = S.physics === 'gw' ? `${val}${SOIL[own >= 0 ? soilOf(S.shapes[own]) : S.gw.soil].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'elec' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : mediumNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'mag' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : magMedium().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
     const name = S.hover ? describeHit(S.hover) : '';
     hv.innerHTML = (name ? `<b>${name}</b><br><span class="muted">${hoverHelp(S.hover)}</span><br>` : '') + line;
   } else {
@@ -3662,12 +4072,13 @@ function describeHit(h) {
   if (h.probe != null) return `Probe P${h.probe + 1}`;
   if (h.well != null) { const w = S.gw.wells[h.well]; return w ? `Well W${h.well + 1} · ${(w.Q || 0) < 0 ? 'injects' : 'pumps'} ${fmtE(Math.abs(w.Q || 0))} L/s` : ''; }
   if (h.side != null && S.physics === 'gw') { const sd = S.gw.sides[h.side]; return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${GBC[sd.t].name}${sd.t === 1 ? ' ' + fmtHead(sd.a) : ''}`; }
+  if (h.side != null && S.physics === 'mag') { const sd = S.mag.sides[h.side]; return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${MGBC[sd.t].name}${sd.t === 0 ? ' ' + fmtA(sd.a || 0) : sd.t === 2 ? ' ' + fmtB(sd.a || 0) : ''}`; }
   if (h.side != null && S.physics === 'elec') { const sd = S.elec.sides[h.side]; return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${EBC[sd.t].name}${sd.t === 1 ? ' ' + fmtV(sd.a) : ''}`; }
   if (h.side != null) return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${FBC[S.flow.sides[h.side].t].name}`;
   const sh = S.shapes[h.s]; if (!sh) return '';
   if (h.e != null) { const list = S.physics === 'solid' ? MBC : HBC, bc = S.physics === 'solid' ? sh.edges[h.e].m : sh.edges[h.e]; return `Edge ${h.e + 1} of shape ${h.s + 1} · ${list[bc.t].name}`; }
   if (S.physics === 'gw') return `Shape ${h.s + 1} · ${SOIL[soilOf(sh)].name}${isLake(sh) ? ` (${fmtHead(sh.hd ?? 10)})` : ''}`;
-  return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : S.physics === 'elec' ? (isCond(sh) ? ` (conductor, ${fmtV(sh.V || 0)})` : ` (dielectric, ε_r ${MAT[sh.mat].er})`) : ''}`;
+  return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : S.physics === 'elec' ? (isCond(sh) ? ` (conductor, ${fmtV(sh.V || 0)})` : ` (dielectric, ε_r ${MAT[sh.mat].er})`) : S.physics === 'mag' ? (isMagnet(sh) ? ` (magnet, B_r ${MAT[sh.mat].br} T)` : carries(sh) && sh.I ? ` (current ${fmtI(sh.I)})` : ` (μ_r ${muOf(sh.mat)})`) : ''}`;
 }
 function hoverHelp(h) {
   if (!h) return '';
@@ -3719,6 +4130,10 @@ function menuFor(hit, px, py) {
       { label: 'Bring to front', act: () => { S.shapes.push(...S.shapes.splice(s, 1)); S.sel = { s: S.shapes.length - 1 }; apply(false); } },
       { label: 'Send to back', act: () => { S.shapes.unshift(...S.shapes.splice(s, 1)); S.sel = { s: 0 }; apply(false); } }, 'sep',
       { label: 'Delete shape', key: 'Del', danger: true, act: () => deleteShape(s) });
+  } else if (hit && hit.side != null && S.physics === 'mag') {
+    const k = hit.side, sd = S.mag.sides[k];
+    items.push({ head: describeHit(hit) }, ...MGBC.map((b, i) => ({ label: b.name, sw: b.col, cur: sd.t === i, act: () => setMagSide(k, sd.t === i ? { ...sd } : b.def()) })),
+      'sep', { label: 'Edit its values in the Inspector…', act: () => focusInspector(MGBC[sd.t].p ? 'g_a' : 'g_t') });
   } else if (hit && hit.side != null && S.physics === 'elec') {
     const k = hit.side, sd = S.elec.sides[k];
     items.push({ head: describeHit(hit) }, ...EBC.map((b, i) => ({ label: b.name, sw: b.col, cur: sd.t === i, act: () => setElecSide(k, sd.t === i ? { ...sd } : b.def()) })),
@@ -3738,7 +4153,8 @@ function menuFor(hit, px, py) {
     const s = hit.s, sh = S.shapes[s];
     const tempItem = S.physics === 'heat' ? [{ label: 'Initial temperature…', act: () => focusInspector('s_T0') }]
       : S.physics === 'flow' && S.flow.heat && isObstacle(sh) ? [{ label: 'Surface temperature…', act: () => focusInspector('s_Ts') }]
-      : S.physics === 'elec' ? [isCond(sh) ? { label: 'Potential…', act: () => focusInspector('s_V') } : { label: 'Free charge density…', act: () => focusInspector('s_rq') }] : [];
+      : S.physics === 'elec' ? [isCond(sh) ? { label: 'Potential…', act: () => focusInspector('s_V') } : { label: 'Free charge density…', act: () => focusInspector('s_rq') }]
+      : S.physics === 'mag' ? (isMagnet(sh) ? [{ label: 'Magnet direction…', act: () => focusInspector('s_md') }] : carries(sh) ? [{ label: 'Current…', act: () => focusInspector('s_I') }] : []) : [];
     items.push({ head: describeHit(hit) },
       { label: 'Material', sub: Object.entries(MAT).map(([k, m]) => ({ label: m.name, sw: m.col, cur: sh.mat === k, act: () => { sh.mat = k; S.touched.material = true; S.sel = { s }; apply(true); } })) },
       ...tempItem, 'sep',
@@ -3772,7 +4188,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest || !e.targ
 // ---------------------------------------------------------------- undo / redo (whole setups, as in share links)
 let undoStack = [], redoStack = [], restoring = false;
 // what counts as an edit: not the tab, speed or view choices
-const editKey = st => JSON.stringify({ ...st, ph: 0, sp: 0, so: { ...st.so, view: 0, scale: 0 }, fl: { ...st.fl, view: 0, tracers: 0 }, el: { ...st.el, view: 0 }, gw: { ...st.gw, view: 0, tk: 0 } });
+const editKey = st => JSON.stringify({ ...st, ph: 0, sp: 0, so: { ...st.so, view: 0, scale: 0 }, fl: { ...st.fl, view: 0, tracers: 0 }, el: { ...st.el, view: 0 }, mg: { ...st.mg, view: 0 }, gw: { ...st.gw, view: 0, tk: 0 } });
 function recordUndo(st) {
   if (restoring) return;
   const top = undoStack[undoStack.length - 1];
@@ -3803,8 +4219,8 @@ document.querySelectorAll('input[name=view]').forEach(r => r.onchange = () => { 
 // ---------------------------------------------------------------- physics switch
 function setTabs() {
   document.body.className = circMode ? 'circ' : S.physics;
-  $('isoTxt').textContent = S.physics === 'elec' ? 'equipotentials' : S.physics === 'gw' ? 'head contours' : 'isotherms';
-  $('fluxTxt').textContent = S.physics === 'elec' ? 'field arrows' : S.physics === 'gw' ? 'flow arrows' : 'heat flux';
+  $('isoTxt').textContent = S.physics === 'elec' ? 'equipotentials' : S.physics === 'mag' ? 'field lines' : S.physics === 'gw' ? 'head contours' : 'isotherms';
+  $('fluxTxt').textContent = S.physics === 'elec' ? 'field arrows' : S.physics === 'mag' ? 'B arrows' : S.physics === 'gw' ? 'flow arrows' : 'heat flux';
   if (S.physics !== 'gw' && S.tool === 'well') setTool('select');
   document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', circMode ? b.dataset.phys === 'circ' : b.dataset.phys === S.physics));
 }
@@ -3828,14 +4244,14 @@ function setPhysics(p) {
   if (p === 'flow' && (flowDirty || !flow)) setupFlow(false);
   if (p === 'flow' && was !== 'flow') autoSpeed(S.preset);
   if (S.sel && S.sel.well != null && p !== 'gw') S.sel = null;
-  solveSolid(); solveElec(); solveGw(); syncFlowControls(); syncElecControls(); syncGwControls(); renderAll(); setHint(); saveHash();
+  solveSolid(); solveElec(); solveMag(); solveGw(); syncFlowControls(); syncElecControls(); syncMagControls(); syncGwControls(); renderAll(); setHint(); saveHash();
   requestAnimationFrame(layout);
 }
 document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.onclick = () => setPhysics(b.dataset.phys));
 
 // ---------------------------------------------------------------- run controls (heat)
 function setPlay() { $('playBtn').textContent = S.running ? 'Pause' : 'Run'; }
-function toggleRun() { if (S.physics === 'gw') { if (S.gw.mode === 'pump') gwRunTest(); return; } if (studying || S.physics === 'solid' || S.physics === 'elec') return; S.running = !S.running; if (!S.running) flowFF = false; lastFrame = performance.now(); setPlay(); }
+function toggleRun() { if (S.physics === 'gw') { if (S.gw.mode === 'pump') gwRunTest(); return; } if (studying || S.physics === 'solid' || S.physics === 'elec' || S.physics === 'mag') return; S.running = !S.running; if (!S.running) flowFF = false; lastFrame = performance.now(); setPlay(); }
 $('playBtn').onclick = toggleRun;
 $('stepBtn').onclick = () => { if (studying) return; if (S.physics === 'flow') advanceFlow(0.1); else advance(0.1); renderVal(); renderGuide(); };
 $('resetBtn').onclick = () => { S.running = false; flowFF = false; setPlay(); apply(false); };
@@ -3883,7 +4299,7 @@ $('tracers').onchange = () => { S.flow.tracers = $('tracers').checked; };
 $('smoothOut').onchange = () => { S.flow.smooth = $('smoothOut').checked; setupFlow(false); renderAll(); saveHash(); };
 $('csvBtn').onclick = () => {
   const txt = csvText(); if (!txt) { flash('Nothing to export yet: place a probe or a line and run.'); return; }
-  const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : S.physics === 'elec' ? 'worldsim-field-probes' : S.physics === 'gw' ? 'worldsim-groundwater' : 'worldsim-probes';
+  const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : S.physics === 'elec' ? 'worldsim-field-probes' : S.physics === 'mag' ? 'worldsim-magnetic-probes' : S.physics === 'gw' ? 'worldsim-groundwater' : 'worldsim-probes';
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/csv' })); a.download = name + '.csv'; a.click();
 };
 // electric field controls
@@ -3891,6 +4307,10 @@ function syncElecControls() { $('elecView').value = S.elec.view; $('medium').val
 $('elecView').onchange = () => { S.elec.view = $('elecView').value; elecRange(); dirty3D = true; renderVal(); saveHash(); };
 $('medium').onchange = () => { S.elec.medium = $('medium').value; apply(true); };
 $('smoothEl').onchange = () => { S.elec.smooth = $('smoothEl').checked; apply(true); };
+// magnetism controls
+function syncMagControls() { $('magView').value = S.mag.view; $('magMedium').value = S.mag.medium; }
+$('magView').onchange = () => { S.mag.view = $('magView').value; magRange(); dirty3D = true; renderVal(); renderProbes(); saveHash(); };
+$('magMedium').onchange = () => { S.mag.medium = $('magMedium').value; apply(true); };
 // groundwater controls
 $('gwSoil').innerHTML = soilOptions('csand').replace(/<option value="(barrier|lake)"[^<]*<\/option>/g, '');
 $('newSoil').innerHTML = soilOptions('gravel');
@@ -3965,6 +4385,7 @@ function importSvg(text) {
 
 // ---------------------------------------------------------------- examples
 const rect = (W, H) => [[0, 0], [W, 0], [W, H], [0, H]];
+const circPts = (cx, cy, R, n) => Array.from({ length: n }, (_, k) => [cx + R * Math.cos(2 * Math.PI * k / n), cy + R * Math.sin(2 * Math.PI * k / n)]);
 const E = (t, a = 0, b = 0, m = [0, 0, 0], c = 0) => ({ t, a, b, c, m: { t: m[0], a: m[1], b: m[2] } });
 const Mx = (t, a = 0, b = 0) => E(0, 0, 0, [t, a, b]); // edge with only a mechanical condition
 const EXAMPLES = [
@@ -4056,6 +4477,25 @@ const EXAMPLES = [
   { id: 'microstrip', phys: 'elec', badge: null, title: 'Microstrip line', desc: 'A copper strip on an alumina circuit board over a ground plane: the field crowds under the strip and at its corners. No exact answer: estimate the grid error of its capacitance.',
     make: () => ({ W: 0.03, H: 0.015, N: 120, shapes: [{ pts: rect(0.03, 0.003), mat: 'alumina', T0: 20, edges: [E(0), E(0), E(0), E(0)] }, { pts: [[0.0135, 0.003], [0.0165, 0.003], [0.0165, 0.0035], [0.0135, 0.0035]], mat: 'copper', T0: 20, V: 1, edges: [E(0), E(0), E(0), E(0)] }],
       probes: [{ x: 0.015, y: 0.0015 }, { x: 0.015, y: 0.006 }], elec: { view: 'emag', sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 1, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'solenoid', phys: 'mag', badge: 'exact', title: 'Flat solenoid with a steel core', desc: 'Two copper current sheets, 20 A out of the page and back, with a steel band between them: B = μ₀μ_r·nI inside, nothing outside, exactly (Ampère in one dimension).',
+    make: () => { const band = (x0, x1, mat, I) => ({ pts: [[x0, 0], [x1, 0], [x1, 0.01], [x0, 0.01]], mat, T0: 20, I, edges: [E(0), E(0), E(0), E(0)] });
+      return { W: 0.04, H: 0.01, N: 160, shapes: [band(0.008, 0.01, 'copper', 20), band(0.01, 0.03, 'steel', 0), band(0.03, 0.032, 'copper', -20)], probes: [{ x: 0.02, y: 0.005 }, { x: 0.004, y: 0.005 }],
+        mag: { view: 'by', sides: [{ t: 0, a: 0 }, { t: 1, a: 0 }, { t: 1, a: 0 }, { t: 1, a: 0 }] } }; } },
+  { id: 'wire', phys: 'mag', badge: 'exact', title: 'Long straight wire', desc: 'A copper wire carrying 10 A out of the page: field lines are circles and B = μ₀I/(2πr), by Ampère\'s law on a circle round it.',
+    make: () => ({ W: 0.1, H: 0.1, N: 120, shapes: [{ pts: circPts(0.05, 0.05, 0.005, 120), mat: 'copper', T0: 20, I: 10, edges: Array.from({ length: 120 }, () => E(0)) }], probes: [{ x: 0.0625, y: 0.05 }, { x: 0.05, y: 0.065 }], mag: { view: 'bmag' } }) },
+  { id: 'mcoax', phys: 'mag', badge: 'exact', title: 'Coaxial cable: field and inductance', desc: '10 A out along the copper core and back along the sheath: B = μ₀I/(2πr) in the gap, zero outside, and the inductance per metre from the stored energy vs the exact formula.',
+    make: () => { const c = 0.02, sh = (R, mat, I) => ({ pts: circPts(c, c, R, 180), mat, T0: 20, I, edges: Array.from({ length: 180 }, () => E(0)) });
+      return { W: 0.04, H: 0.04, N: 120, shapes: [sh(0.015, 'copper', -10), sh(0.012, 'air', 0), sh(0.004, 'copper', 10)], probes: [{ x: 0.028, y: 0.02 }, { x: 0.02, y: 0.02 }], mag: { view: 'bmag' } }; } },
+  { id: 'shield', phys: 'mag', badge: 'exact', title: 'Magnetic shield', desc: 'A steel tube (μ_r 100) across a uniform 10 mT field: the steel carries the flux round the hole, leaving a field inside about 13× weaker, vs the exact formula.',
+    make: () => { const sh = (R, mat) => ({ pts: circPts(0.05, 0.05, R, 180), mat, T0: 20, edges: Array.from({ length: 180 }, () => E(0)) });
+      return { W: 0.1, H: 0.1, N: 150, shapes: [sh(0.01, 'steel'), sh(0.007, 'air')], probes: [{ x: 0.05, y: 0.05 }, { x: 0.05, y: 0.08 }], mag: { view: 'bmag', sides: [{ t: 2, a: 0.01 }, { t: 2, a: 0.01 }, { t: 1, a: 0 }, { t: 1, a: 0 }] } }; } },
+  { id: 'magnet', phys: 'mag', badge: 'exact', title: 'Round permanent magnet', desc: 'A long NdFeB rod magnetised upwards: uniform inside at B_r/(μ_r + 1), with H pointing back against it, and a dipole field outside.',
+    make: () => ({ W: 0.1, H: 0.1, N: 120, shapes: [{ pts: circPts(0.05, 0.05, 0.01, 120), mat: 'ndfeb', T0: 20, md: 90, edges: Array.from({ length: 120 }, () => E(0)) }], probes: [{ x: 0.05, y: 0.05 }, { x: 0.05, y: 0.07 }],
+      mag: { view: 'bmag', sides: [{ t: 1, a: 0 }, { t: 1, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'gapmagnet', phys: 'mag', badge: null, title: 'Electromagnet with an air gap', desc: 'An iron C-core driven by a 500-turn-equivalent coil, with a 6 mm gap: nearly all the H sits in the gap (B ≈ μ₀NI/g), and the field bulges out at its edges (fringing). No exact answer: estimate the grid error.',
+    make: () => { const r = (x0, y0, x1, y1, mat, I = 0) => ({ pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], mat, T0: 20, I, edges: [E(0), E(0), E(0), E(0)] });
+      return { W: 0.12, H: 0.1, N: 120, shapes: [r(0.02, 0.02, 0.1, 0.08, 'iron'), r(0.04, 0.04, 0.08, 0.06, 'air'), r(0.08, 0.047, 0.1, 0.053, 'air'), r(0.042, 0.042, 0.05, 0.058, 'copper', 500), r(0.008, 0.042, 0.016, 0.058, 'copper', -500)],
+        probes: [{ x: 0.09, y: 0.05 }, { x: 0.03, y: 0.05 }], mag: { view: 'bmag' } }; } },
   { id: 'thiem', phys: 'gw', badge: 'exact', title: 'Well on an island (Thiem)', desc: 'A well pumps 10 L/s from a round island of coarse sand in a lake: the steady cone of depression against Thiem\'s logarithm, and the water level in the bore through Peaceman\'s radius.',
     make: () => { const c = 500, circ = (R, n) => Array.from({ length: n }, (_, k) => [c + R * Math.cos(2 * Math.PI * k / n), c + R * Math.sin(2 * Math.PI * k / n)]), sh = (pts, mat, x) => ({ pts, mat, T0: 20, edges: pts.map(() => E(0)), ...x });
       return { W: 1000, H: 1000, N: 80, shapes: [sh(rect(1000, 1000), 'water', { soil: 'lake', hd: 20 }), sh(circ(450, 240), 'concrete', { soil: 'csand' })], probes: [{ x: 600, y: 500 }, { x: 800, y: 500 }],
@@ -4086,12 +4526,14 @@ function preset(id) {
   S.solid = { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20, ...(p.solid || {}) };
   S.flow = { ...defaultFlow(), ...(p.flow || {}) };
   S.elec = { ...defaultElec(), ...(p.elec || {}) };
+  S.mag = { ...defaultMag(), ...(p.mag || {}) };
+  if (ex.phys === 'mag') { S.iso = true; $('isoChk').checked = true; } // the field lines are the picture
   S.gw = { ...defaultGw(), ...(p.gw || {}) }; gwTr = null;
   S.touched = { material: id !== 'blank', edges: id !== 'blank', fluid: id !== 'blank' };
   S.fit = !!p.fit; $('fitRange').checked = S.fit;
   S.kT = !!p.kT; $('ktChk').checked = S.kT;
   flowFF = false;
-  syncRes(); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); syncGwControls();
+  syncRes(); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); syncMagControls(); syncGwControls();
   cv.classList.remove('brush');
   apply(false);
   if (p.steady) { W.ws_sim_steady(sim); field = readField(sim, cur); steadied = true; updateRange(); solveSolid(); renderAll(); }
@@ -4128,8 +4570,8 @@ function syncRes() {
 }
 function stateObj() {
   if (circMode) return { v: 3, ph: 'circ', circ: WSCircuit.state() };
-  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow, el: S.elec, gw: S.gw,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.rq ? { r: s.rq } : {}),
+  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow, el: S.elec, mg: S.mag, gw: S.gw,
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.rq ? { r: s.rq } : {}), ...(s.I ? { I: s.I } : {}), ...(s.md != null && s.md !== 90 ? { md: s.md } : {}),
       ...(s.soil ? { g: s.soil } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
 }
 function saveHash() {
@@ -4147,14 +4589,15 @@ function loadState(st) {
   {
     S.kT = !!st.kT; $('ktChk').checked = S.kT;
     if (st.ov) { S.iso = !!st.ov[0]; S.hflux = !!st.ov[1]; $('isoChk').checked = S.iso; $('fluxChk').checked = S.hflux; }
-    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, V: s.V || 0, rq: s.r || 0, ...(SOIL[s.g] ? { soil: s.g } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
+    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, V: s.V || 0, rq: s.r || 0, I: s.I || 0, ...(s.md != null ? { md: s.md } : {}), ...(SOIL[s.g] ? { soil: s.g } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
     S.elec = { ...defaultElec(), ...(st.el || {}) };
+    S.mag = { ...defaultMag(), ...(st.mg || {}) };
     S.gw = { ...defaultGw(), ...(st.gw || {}) }; S.gw.wells = (S.gw.wells || []).filter(w => Number.isFinite(w.x) && Number.isFinite(w.y)); gwTr = null;
     S.touched = { material: true, edges: true, fluid: true };
-    S.physics = ['solid', 'flow', 'elec', 'gw'].includes(st.ph) ? st.ph : 'heat'; setTabs();
-    syncRes(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); syncGwControls(); apply(false); setSpeed(st.sp || 10);
+    S.physics = ['solid', 'flow', 'elec', 'mag', 'gw'].includes(st.ph) ? st.ph : 'heat'; setTabs();
+    syncRes(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); syncMagControls(); syncGwControls(); apply(false); setSpeed(st.sp || 10);
   }
 }
 // ---------------------------------------------------------------- saved projects
@@ -4162,7 +4605,7 @@ function loadState(st) {
 const PROJ_KEY = 'worldsim.projects.v1';
 function listProjects() { try { const a = JSON.parse(localStorage.getItem(PROJ_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } }
 function storeProjects(a) { try { localStorage.setItem(PROJ_KEY, JSON.stringify(a)); return true; } catch { flash('Could not save: the browser storage is full or turned off. Download a file instead.'); return false; } }
-const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field', gw: 'Groundwater', circ: 'Circuits' }[ph] || ph);
+const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field', mag: 'Magnetism', gw: 'Groundwater', circ: 'Circuits' }[ph] || ph);
 function defaultProjName() { if (circMode) return WSCircuit.C.title || 'Circuit'; const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
 function saveProject(name) {
   name = (name || '').trim() || defaultProjName();
@@ -4227,7 +4670,7 @@ if (+q.get('t') > 0 && cur && cur.nb && S.physics === 'heat') {
   for (const f of [0.25, 0.5, 0.75, 1]) { W.ws_sim_advance(sim, f * +q.get('t'), 1e7); field = readField(sim, cur); sample(); }
   updateRange(); renderVal(); renderGuide();
 }
-if (['solid', 'flow', 'elec', 'gw'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
+if (['solid', 'flow', 'elec', 'mag', 'gw'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
 if (q.get('phys') === 'circ' && !circMode) { setCirc(true); if (!WSCircuit.C.parts.length) WSCircuit.preset('ckt-rc'); }
 if (q.get('gwrun') && S.physics === 'gw') await gwRunTest();
 if (q.get('line')) { const v = q.get('line').split(',').map(Number); if (v.length === 4 && v.every(Number.isFinite)) S.lines = [{ a: [v[0], v[1]], b: [v[2], v[3]] }]; }
@@ -4252,6 +4695,7 @@ window.WorldSim = {
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
   overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast, advanceFlow,
   elec: () => elec, solveElec, setElecSide, EBC, EPS0, elecArrays: () => cur && elecArrays(cur),
+  mag: () => mag, solveMag, setMagSide, MGBC, MU0, magArrays: () => cur && magArrays(cur), coaxL,
   gw: () => gw, gwTr: () => gwTr, gwShown, solveGw, setGwSide, gwRunTest, addWell, removeWell, setWell, GBC, SOIL, MMYR, gwArrays: () => cur && gwArrays(cur), gwTimeSeries: () => gwTr && gwTimeSeries(), theisW: u => W.ws_theis_w(u), thiemExact,
   flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },
   flowState: () => {

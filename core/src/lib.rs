@@ -8,8 +8,8 @@
 //! conjugate gradients preconditioned by incomplete Cholesky IC(0).
 //! Deformation: 2D linear elasticity (`elastic`). Air flow: incompressible
 //! Navier–Stokes with a projection method (`fluid`). Steady elliptic problems −∇·(a∇u) = f with
-//! held cells (`elliptic`, shared by every such domain); electrostatics (`electro`) and
-//! groundwater flow, steady and transient (`groundwater`), on top of it. Lumped circuits by modified
+//! held cells (`elliptic`, shared by every such domain); electrostatics (`electro`), 2D
+//! magnetostatics of the vector potential A_z (`magneto`) and groundwater flow, steady and transient (`groundwater`), on top of it. Lumped circuits by modified
 //! nodal analysis (`circuit`), read from SPICE netlists by a parser kept on its own (`netlist`).
 //! Everything is f64. The same code compiles natively and to wasm32.
 
@@ -25,6 +25,7 @@ pub mod fluid;
 pub mod grid;
 pub mod groundwater;
 pub mod integrate;
+pub mod magneto;
 pub mod netlist;
 pub mod sparse;
 

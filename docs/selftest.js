@@ -564,6 +564,57 @@
       check('material library: every material has an electrical property with a source', Object.values(WS.MAT).every(m => WS.SRC[m.es] && (m.cond || m.er >= 1)));
       WS.setPhysics('heat'); WS.preset('blank'); await tick();
     }
+    // 28b. magnetostatics: the shared elliptic solver for the vector potential A, against Ampère, the coax, a shield and a magnet
+    {
+      WS.setPhysics('mag'); WS.preset('solenoid'); await tick();
+      let M = WS.mag();
+      check('magnetism tab: active and the solenoid solved', document.body.className === 'mag' && S.physics === 'mag' && M && M.info.ok, M && JSON.stringify(M.info));
+      check('flat solenoid: detected as current sheets, exact to round-off (band edges on cell faces)', M.case && M.case.kind === 'sheets' && M.case.onFaces && M.err.main < 1e-9, M.err && M.err.main);
+      const gm = M.A.g, mid = gm.nx * Math.floor(gm.ny / 2), Bin = WS.MU0 * 100 * 2000;
+      check('solenoid: B = μ₀μ_r·nI in the steel core, none outside the sheets', Math.abs(Math.abs(M.by[mid + gm.nx / 2]) / Bin - 1) < 1e-9 && Math.abs(M.by[mid + 4]) < 1e-9 * Bin && Math.abs(M.by[mid + gm.nx - 4]) < 1e-9 * Bin, `${M.by[mid + gm.nx / 2]} ${Bin}`);
+      check('Ampère: currents inside against H round the box (balance < 1e-9)', M.info.bal < 1e-9, M.info.bal);
+      WS.renderStatus();
+      check('status shows the Ampère balance; reading names the strongest field', /Ampère balance/.test($('status').textContent) && /Strongest field/.test($('readBody').textContent), $('status').textContent.slice(0, 160));
+      // wire: B = μ₀I/(2πr)
+      WS.preset('wire'); M = WS.mag();
+      check('wire: detected, |B| within 2% of μ₀I/(2πr) away from the wire and the sides', M.case && M.case.kind === 'wire' && M.err.main < 0.02, M.err && M.err.main);
+      WS.setTool('select'); click(0.05, 0.05); await tick();
+      check('inspector: the wire offers its current', S.sel && S.sel.s === 0 && $('s_I') && +$('s_I').value === 10, JSON.stringify(S.sel));
+      const b10 = M.bmag[WS.mag().A.g.nx * 60 + 75];
+      $('s_I').value = '20'; $('s_I').dispatchEvent(new Event('change')); await tick(); M = WS.mag();
+      check('doubling the current doubles the field, still the exact case', Math.abs(M.bmag[M.A.g.nx * 60 + 75] / b10 - 2) < 1e-6 && M.case.kind === 'wire' && M.case.I === 20 && M.err.main < 0.02, `${b10} ${M.bmag[M.A.g.nx * 60 + 75]}`);
+      WS.saveHash(); const linkM = location.hash; WS.preset('plate'); WS.setPhysics('heat'); history.replaceState(null, '', linkM); WS.loadHash(); await tick();
+      check('share link restores the magnetism setup', S.physics === 'mag' && S.shapes.length === 1 && S.shapes[0].I === 20 && WS.mag().case && WS.mag().case.kind === 'wire', `${S.physics} ${S.shapes.map(s => s.I)}`);
+      WS.armBrush(1); WS.paintSide(3); WS.armBrush(null); M = WS.mag();
+      check('brush paints a box side: top lets the field cross, no longer the textbook wire, estimate offered', S.mag.sides[3].t === 1 && M.info.ok && !M.case && !!$('estBtn'), JSON.stringify(S.mag.sides[3]));
+      WS.setMagSide(3, { t: 0, a: 0 });
+      // coax: inductance from the stored energy
+      WS.preset('mcoax'); M = WS.mag();
+      const Lx = WS.coaxL(0.004, 0.012, 0.015);
+      check('coax: detected, inductance 2W/I² within 1% of the exact formula, no net current', M.case && M.case.kind === 'coax' && M.err.main < 0.01 && Math.abs(M.L / Lx - 1) < 0.01 && Math.abs(M.info.net) < 1e-9, `${M.L} ${Lx}`);
+      WS.addLine([0.02, 0.02], [0.04, 0.02]); const ml = WS.lineData(0);
+      let mle = 0; ml.s.forEach((r, i) => { if (r > 0.0055 && r < 0.0105) mle = Math.max(mle, Math.abs(ml.f.B_T[i] / (WS.MU0 * 10 / (2 * Math.PI * r)) - 1)); });
+      check('line probe (magnetism): |B| follows μ₀I/(2πr) across the gap (within 3%)', mle < 0.03, mle);
+      check('line CSV (magnetism): flux density, potential and H', /B_T,Bx_T,By_T,A_Wb_m,H_A_m/.test(WS.csvText().split('\n')[0]), WS.csvText().split('\n')[0]);
+      S.lines = []; S.plot = 'time';
+      // iron and a magnet
+      WS.preset('shield'); M = WS.mag();
+      { WS.draw(); const t0 = performance.now(); for (let k = 0; k < 10; k++) WS.draw(); const ms = (performance.now() - t0) / 10;
+        check('redrawing an unchanged field reuses its traced field lines (a frame under 8 ms)', S.iso && ms < 8, `${ms.toFixed(1)} ms`); }
+      check('shield: detected, the field inside within 3% of the exact shielding factor', M.case && M.case.kind === 'shield' && M.case.a > 0 && M.err.main < 0.03, M.err && M.err.main);
+      WS.preset('magnet'); M = WS.mag();
+      const mc = M.A.g.nx * 60 + 60;
+      check('magnet: detected, B inside within 2% of B_r/(μ_r + 1), H points back against B', M.case && M.case.kind === 'magnet' && M.err.main < 0.02 && M.by[mc] > 0 && M.hx[mc] * M.bx[mc] + M.hy[mc] * M.by[mc] < 0, M.err && M.err.main);
+      WS.preset('gapmagnet'); M = WS.mag();
+      const bg = M.bmag[M.A.g.nx * 50 + 90];
+      check('electromagnet: no exact case, inductance defined, gap field near μ₀NI/g (fringing lowers it)', M.info.ok && !M.case && Number.isFinite(M.L) && bg > 0.06 && bg < 0.11, `${bg} ${M.L}`);
+      const est = await WS.runEstimate(), lr = est && est.rows && est.rows.find(r => /inductance/.test(r.name));
+      check('electromagnet: the grid estimate of the inductance converges', lr && ['mono', 'osc', 'exact'].includes(lr.g.kind), lr && `${lr.g.kind} ${lr.f}`);
+      check('material library: every material has a permeability with a source', Object.values(WS.MAT).every(m => WS.SRC[m.ms] && m.mu > 0));
+      WS.openExamples(); await tick();
+      check('examples dialog lists the magnetism examples with their tag', $('exGrid').querySelectorAll('.tag.mag').length === 6, $('exGrid').querySelectorAll('.tag.mag').length); $('exDlg').close();
+      WS.setPhysics('heat'); WS.preset('blank'); await tick();
+    }
     // 28. groundwater: the shared elliptic solver with storage, against Thiem, Theis, layers in series and the recharge mound
     {
       WS.setPhysics('gw'); WS.preset('thiem'); await tick();
