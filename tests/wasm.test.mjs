@@ -405,6 +405,42 @@ test('groundwater: Thiem steady well, Theis drawdown, layers in series, water ba
 });
 
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
+test('circuits: a netlist through ws_ckt_run, RC exact, RLC resonance, diode by Lambert W, parse errors reported', () => {
+  const run = (text, method = 0, hs = 1) => {
+    const b = new TextEncoder().encode(text), n8 = Math.ceil(b.length / 8) + 1, p = W.ws_alloc(n8);
+    new Uint8Array(W.memory.buffer, p, b.length).set(b);
+    const h = W.ws_ckt_run(p, b.length, method, hs); W.ws_free(p, n8); return h;
+  };
+  const text = (h, what, k = 0) => { const p = W.ws_alloc(64), n = W.ws_ckt_text(h, what, k, p, 512); const s = new TextDecoder().decode(new Uint8Array(W.memory.buffer, p, Math.min(n, 512)).slice()); W.ws_free(p, 64); return s; };
+  const names = h => Array.from({ length: W.ws_ckt_get(h, 1) }, (_, k) => text(h, 1, k));
+  // RC charging: max error, second order
+  const rc = 'rc\nV1 in 0 DC 5\nR1 in out 1k\nC1 out 0 1u IC=0\n.tran 20u 5m UIC\n';
+  const errs = [1, 0.5, 0.25].map(hs => {
+    const h = run(rc, 0, hs); assert.equal(W.ws_ckt_get(h, 0), 1, text(h, 0));
+    const n = W.ws_ckt_get(h, 2), k = names(h).indexOf('v(out)'), bt = W.ws_alloc(n), by = W.ws_alloc(n);
+    W.ws_ckt_times(h, bt); W.ws_ckt_tran(h, k, by);
+    const t = f64(bt, n), y = f64(by, n); let e = 0; for (let j = 0; j < n; j++) e = Math.max(e, Math.abs(y[j] - W.ws_ckt_exact(0, 5, 1e3, 1e-6, 0, t[j], 0)));
+    W.ws_free(bt, n); W.ws_free(by, n); W.ws_ckt_free(h); return e;
+  });
+  assert.ok(errs[0] < 0.01, `${errs}`);
+  assert.ok(Math.abs(Math.log2(errs[1] / errs[2]) - 2) < 0.15, `order ${Math.log2(errs[1] / errs[2])}`);
+  // AC band-pass against the exact |H|
+  let h = run('bp\nV1 in 0 AC 1\nL1 in a 10m\nC1 a out 100n\nR1 out 0 50\n.ac dec 20 100 100k\n');
+  const nf = W.ws_ckt_get(h, 3), k = names(h).indexOf('v(out)'), bf = W.ws_alloc(nf), bm = W.ws_alloc(nf);
+  W.ws_ckt_freqs(h, bf); W.ws_ckt_ac(h, k, 2, bm);
+  let worst = 0; for (let j = 0; j < nf; j++) worst = Math.max(worst, Math.abs(f64(bm, nf)[j] - W.ws_ckt_exact(2, 50, 10e-3, 100e-9, f64(bf, nf)[j], 0, 0)));
+  W.ws_free(bf, nf); W.ws_free(bm, nf); W.ws_ckt_free(h);
+  assert.ok(nf === 61 && worst < 1e-9, `${nf} ${worst}`);
+  // diode: the operating point equals Lambert W
+  h = run('d\nV1 a 0 5\nR1 a b 1k\nD1 b 0 dm\n.model dm D(IS=1e-14 N=1)\n.op\n');
+  const want = W.ws_ckt_exact(5, 5, 1e3, 1e-14, W.ws_ckt_exact(7, 0, 0, 0, 0, 0, 0), 0, 0), got = W.ws_ckt_op(h, names(h).indexOf('i(d1)'));
+  assert.ok(Math.abs(got / want - 1) < 1e-8, `${got} vs ${want}`);
+  assert.equal(W.ws_ckt_elem(h, 2, 0), 5); W.ws_ckt_free(h);
+  // errors come back as text with the line
+  h = run('bad\nR1 a 0 1k\nQ1 c b e npn\n');
+  assert.equal(W.ws_ckt_get(h, 0), 0); assert.match(text(h, 0), /line 3.*bipolar/); W.ws_ckt_free(h);
+});
+
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));
   for (let x = -3; x <= 3; x += 0.05) assert.ok(Math.abs(W.ws_erf(x) - PH.erf(x)) < 1e-15);

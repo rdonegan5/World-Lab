@@ -635,6 +635,77 @@
       check('Theis well function from the core: W(1) = 0.21938', Math.abs(WS.theisW(1) - 0.2193839343955203) < 1e-14);
       WS.setPhysics('heat'); WS.preset('blank'); await tick();
     }
+    // ---------------- circuits tab
+    {
+      const CK = WS.circ(), ccv = () => CK.canvas();
+      const cat = (gx, gy) => { const r = ccv().getBoundingClientRect(), [px, py] = CK.toPx(gx, gy); return { clientX: r.left + px, clientY: r.top + py }; };
+      const cev = (type, gx, gy) => ccv().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, ...cat(gx, gy) }));
+      const cclick = (gx, gy) => { cev('pointerdown', gx, gy); cev('pointerup', gx, gy); };
+      const cdrag = (x0, y0, x1, y1) => { cev('pointerdown', x0, y0); cev('pointermove', (x0 + x1) / 2, (y0 + y1) / 2); cev('pointermove', x1, y1); cev('pointerup', x1, y1); };
+      WS.setPhysics('circ'); await tick();
+      check('circuits tab: its own page replaces the grid page', document.body.className === 'circ' && getComputedStyle($('circMain')).display === 'grid' && $('stage').getBoundingClientRect().width === 0 && WS.circMode());
+      // every exact example against its exact answer
+      for (const [id, kind, tol] of [['ckt-divider', 'divider', 1e-9], ['ckt-rc', 'rc', 2e-3], ['ckt-square', 'rc', 3e-3], ['ckt-rl', 'rl', 2e-3], ['ckt-rlc', 'rlc', 5e-3], ['ckt-reso', 'reso', 1e-9], ['ckt-diode', 'diode', 1e-6]]) {
+        WS.preset(id); await tick();
+        const c = CK.check(), r = CK.result();
+        check(`circuit example ${id}: solved, detected as ${kind}, error < ${tol}`, r && r.ok && c && c.id === kind && c.err < tol, c ? `${c.id} ${c.err}` : r && r.error);
+      }
+      WS.preset('ckt-rlc'); await tick();
+      check('RLC ring-down: Check shows the exact case and the plot draws the exact curve', /exact solution/.test($('cValBody').textContent) && /underdamped/.test($('cValBody').textContent) && /Damping ratio/.test($('cReadBody').textContent));
+      // the step-error estimate: on an exact case it also gives the observed order
+      WS.preset('ckt-rc'); await tick(); let es = CK.estimate();
+      check('RC: step-error estimate gives trapezoidal order ≈ 2 against the exact answer', es && es.order && Math.abs(es.order.p - 2) < 0.2 && /order/.test($('cValBody').textContent), es && es.order && es.order.p);
+      $('cMethod').value = 'be'; $('cMethod').dispatchEvent(new Event('change')); await tick(); es = CK.estimate();
+      check('RC: backward Euler is first order', es && es.order && Math.abs(es.order.p - 1) < 0.2, es && es.order && es.order.p);
+      WS.preset('ckt-rect'); await tick(); es = CK.estimate();
+      const ro = es && es.rows.find(r => /v\(out\) at the end/.test(r.name));
+      check('half-wave rectifier: no exact case; the step-error estimate converges (band < 1% of the output)', !CK.check() && ro && ['mono', 'exact', 'osc'].includes(ro.g.kind) && ro.g.err < 0.01 * Math.abs(ro.f[1]) + 1e-9, ro && `${ro.g.kind} ${ro.g.p} ${ro.g.err} ${ro.f}`);
+      check('reading the result (rectifier): the ripple in plain words', /ripple of/.test($('cReadBody').textContent), $('cReadBody').textContent.slice(0, 200));
+      WS.preset('ckt-bridge'); await tick();
+      const vb = CK.result(), kb = vb && vb.idx['v(out)'], yb = kb != null && vb.y[kb], peak = yb && Math.max(...yb);
+      check('bridge rectifier: solves; the output peaks about two diode drops below 12 V', vb && vb.ok && peak > 10 && peak < 11.6, peak);
+      WS.preset('ckt-switch'); await tick();
+      const sw = CK.result(), ks = sw && sw.idx['v(cap)'], ys = ks != null && sw.y[ks], tsw = sw && sw.t, held = ys && Array.from(ys).filter((_, j) => tsw[j] <= 0.2e-3).every(v => Math.abs(v - 5) < 1e-6), swings = ys && Math.min(...ys) < -3;
+      check('switched LC tank: the capacitor holds 5 V until the switch closes, then swings negative', held && swings, `${held} ${swings}`);
+      // the editor, by pointer events: V, R, C, ground; wires; it becomes an RC case
+      CK.load({ parts: [], wires: [], an: { mode: 'tran', tstop: 5e-3, tstep: 20e-6 } }); await tick();
+      CK.setTool('V'); cclick(0, 4); CK.rotateSel(); await tick();
+      CK.setTool('R'); cclick(4, 0); CK.setTool('C'); cclick(8, 4); CK.rotateSel(); CK.setTool('G'); cclick(0, 8); CK.setTool('G'); cclick(8, 8); await tick();
+      check('editor: parts placed by clicks', CK.C.parts.length === 5 && CK.C.parts.map(p => p.type).join('') === 'VRCGG', CK.C.parts.map(p => p.type).join(''));
+      CK.setTool('wire'); cdrag(0, 2, 2, 0); cdrag(6, 0, 8, 2); cdrag(0, 6, 0, 8); cdrag(8, 6, 8, 8); await new Promise(r => setTimeout(r, 120));
+      const nl = CK.netlist();
+      check('editor: L-shaped wires join the pins; the netlist reads V1, R1, C1 on two nodes and ground', CK.C.wires.length === 6 && /^V1 n1 0 DC 5( AC 1)?$/m.test(nl) && /^R1 n1 n2 1k$/m.test(nl) && /^C1 n2 0 1u$/m.test(nl), nl);
+      // the source is DC: with UIC the capacitor charges from 0
+      $('cUic').checked = true; $('cUic').dispatchEvent(new Event('change')); await tick();
+      check('editor: the drawn circuit is recognised as RC charging, within 0.2%', CK.check() && CK.check().id === 'rc' && CK.check().err < 2e-3, CK.check() && CK.check().err);
+      // inspector: select R1 by a click and change its value
+      CK.setTool('select'); cclick(4, 0.3); await tick();
+      check('select by click: R1 in the Inspector', CK.sel() && CK.sel().part === CK.C.parts[1].id && $('cv_r'), JSON.stringify(CK.sel()));
+      $('cv_r').value = '2.2k'; $('cv_r').dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 120));
+      check('inspector: 2.2k sets R1 = 2200 Ω and τ follows', CK.C.parts[1].val.r === 2200 && CK.check() && Math.abs(CK.check().tau - 2.2e-3) < 1e-15, CK.C.parts[1].val.r);
+      $('cv_r').value = 'abc'; $('cv_r').dispatchEvent(new Event('change')); await tick();
+      check('inspector: a value that is not a number is refused', CK.C.parts[1].val.r === 2200);
+      // signals to plot, CSV
+      check('plot: node voltages offered, the hidden ones not; CSV has a header and rows', /v\(n2\)/.test($('cPlotSel').textContent) && !/#/.test($('cPlotSel').textContent) && CK.csv().split('\n').length > 200 && /^time_s,/.test(CK.csv()), CK.csv().slice(0, 60));
+      // undo, delete, open pin
+      const nw = CK.C.wires.length; window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' })); await new Promise(r => setTimeout(r, 150));
+      check('Delete removes the selected part; the open ends are reported', CK.C.parts.length === 4 && /not connected/.test($('cStatus').textContent), $('cStatus').textContent.slice(0, 200));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true })); await new Promise(r => setTimeout(r, 120));
+      check('Ctrl+Z brings it back', CK.C.parts.length === 5 && CK.C.wires.length === nw && CK.result().ok);
+      // the share link and projects keep the circuit
+      WS.saveHash(); const h1 = location.hash, n1 = CK.netlist(); WS.preset('ckt-diode'); await tick(); history.replaceState(null, '', h1); WS.loadHash(); await tick();
+      check('share link: the hash reopens the same circuit', CK.netlist() === n1 && WS.circMode(), CK.netlist().slice(0, 80));
+      WS.saveProject('selftest circuit'); WS.preset('ckt-divider'); WS.openProject('selftest circuit'); await tick();
+      check('projects: a circuit saves and opens', CK.netlist() === n1 && /Circuits/.test(document.querySelector('#projList') ? $('projList').innerHTML : 'Circuits'));
+      const file = WS.projectFile('x'); WS.preset('ckt-reso'); WS.readProjectFile(file); await tick();
+      check('project file: a circuit round-trips', CK.netlist() === n1); WS.deleteProject('selftest circuit');
+      WS.openExamples(); await tick();
+      check('examples dialog lists the circuits with their tag', /RC charging/.test($('exGrid').textContent) && $('exGrid').querySelectorAll('.tag.circ').length === WS.circ().EXAMPLES.length); $('exDlg').close();
+      // leaving the tab: the grid page is back and still works
+      WS.setPhysics('heat'); WS.preset('plate'); await tick();
+      check('back to Heat: the grid page returns and solves', document.body.className === 'heat' && !WS.circMode() && WS.state().cells > 0 && $('stage').getBoundingClientRect().width > 0);
+      WS.preset('blank'); await tick();
+    }
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);

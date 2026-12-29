@@ -10,7 +10,7 @@
   color-scheme: dark;
   --page: #0b0b0b; --surface: #191919; --surface-2: #222; --surface-3: #2a2a2a; --ink: #efefef; --ink-2: #9c9c9c;
   --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --accent: #338ced;
-  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05; --gw: #2fa4c7;
+  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05; --gw: #2fa4c7; --circ: #e24d8b;
   --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   /* the feedback tab (feedback.js, slotted in the header) takes its look from these */
@@ -130,6 +130,26 @@ body.heat canvas.chart.only-run, body.flow canvas.chart.only-run { display: bloc
 .tag.flow { border-color: var(--air); color: var(--air); }
 .tag.elec { border-color: var(--elec); color: var(--elec); }
 .tag.gw { border-color: var(--gw); color: var(--gw); }
+.tag.circ { border-color: var(--circ); color: var(--circ); }
+/* circuits tab: its own editor in place of the grid page */
+#circMain { display: none; }
+body.circ > main:not(#circMain) { display: none; }
+body.circ #circMain { display: grid; }
+#cLeft { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+#cGuide { display: flex; align-items: stretch; padding: 0; overflow: hidden; }
+#cSteps { display: flex; }
+#cSteps button { border: 0; border-right: 1px solid var(--ring); border-radius: 0; background: transparent; padding: 8px 12px; display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
+#cSteps button .n { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; border: 1px solid var(--axis); }
+#cSteps button.done { color: var(--ink); }
+#cSteps button.done .n { background: var(--good); border-color: var(--good); color: #fff; }
+#cSteps button.cur { color: var(--ink); background: var(--surface-3); }
+#cSteps button.cur .n { border-color: var(--accent); color: var(--accent); }
+#cNext { flex: 1; display: flex; align-items: center; gap: 10px; padding: 6px 12px; min-width: 260px; }
+#cNext .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); font-weight: 700; }
+#cStageWrap { position: relative; flex: 1; min-height: 300px; }
+#cCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border-radius: 8px; touch-action: none; }
+#cHint { position: absolute; left: 10px; bottom: 6px; color: var(--ink-2); font-size: 12px; pointer-events: none; }
+@media (max-width: 1050px) { #cStageWrap { height: 60vh; } }
 /* examples */
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--ring); border-radius: 12px; padding: 16px; max-width: 920px; width: 92vw; }
 dialog::backdrop { background: rgba(0,0,0,.6); }
@@ -154,6 +174,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     <button data-phys="flow" title="Air flow: incompressible flow around the shapes, with tracer particles"><span class="dot" style="background:var(--air)"></span>Air flow</button>
     <button data-phys="elec" title="Electric field: potentials, fields and charges around metal conductors and dielectrics (electrostatics)"><span class="dot" style="background:var(--elec)"></span>Electric field</button>
     <button data-phys="gw" title="Groundwater: heads, wells and the flow through soils (Darcy), steady or a pumping test"><span class="dot" style="background:var(--gw)"></span>Groundwater</button>
+    <button data-phys="circ" title="Circuits: resistors, capacitors, coils, sources, diodes and switches; DC, transient and AC (modified nodal analysis, as SPICE)"><span class="dot" style="background:var(--circ)"></span>Circuits</button>
   </div>
   <span class="right">
     <button id="exBtn" class="primary">Examples</button>
@@ -449,6 +470,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 </dialog>
 <script src="view3d.js"></script>
 <script src="jobs.js"></script>
+<script src="circuit.js"></script>
 <script src="app.js"></script>
 <script src="feedback-config.js"></script>
 </body>

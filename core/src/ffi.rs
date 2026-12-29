@@ -1025,3 +1025,207 @@ pub unsafe extern "C" fn ws_sim_get(sim: *mut Sim, what: u32) -> f64 {
         _ => f64::NAN,
     }
 }
+
+// ---------------------------------------------------------------------------
+// Circuits. The page writes a SPICE netlist (UTF-8 bytes in an ws_alloc buffer); one call parses it and
+// runs its analyses; the result lives behind a handle.
+// ---------------------------------------------------------------------------
+
+use crate::circuit::{self, RunOut};
+
+pub struct CktOut {
+    r: RunOut,
+    names: Vec<String>,
+}
+
+/// Parse and run a netlist of `len` bytes. `method` 0 trapezoidal, 1 backward Euler; `hscale` multiplies
+/// the time step (1 = as written; ½ and ¼ for the step-error estimate).
+///
+/// # Safety
+/// `text` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_run(text: *const u8, len: u32, method: u32, hscale: f64) -> *mut CktOut {
+    let bytes = std::slice::from_raw_parts(text, len as usize);
+    let s = String::from_utf8_lossy(bytes);
+    let opt = circuit::RunOptions { method: if method == 1 { circuit::Method::Be } else { circuit::Method::Trap }, hscale: if hscale > 0.0 { hscale } else { 1.0 } };
+    let r = circuit::run_text(&s, &opt);
+    let names = r.circuit.as_ref().map(|c| c.signal_names()).unwrap_or_default();
+    Box::into_raw(Box::new(CktOut { r, names }))
+}
+
+/// # Safety
+/// `h` must come from `ws_ckt_run` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_free(h: *mut CktOut) {
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
+}
+
+/// 0 ok (no error), 1 signals, 2 transient points, 3 AC points, 4 has an operating point, 5 Newton
+/// iterations of the operating point, 6 transient steps, 7 halved steps, 8 nodes (with ground),
+/// 9 elements, 10 warnings, 11 Newton iterations of the transient, 12 transient step h (s).
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_get(h: *mut CktOut, what: u32) -> f64 {
+    let o = &*h;
+    let r = &o.r;
+    let tr = r.tran.as_ref();
+    let c = r.circuit.as_ref();
+    match what {
+        0 => r.error.is_none() as u32 as f64,
+        1 => o.names.len() as f64,
+        2 => tr.map(|t| t.t.len() as f64).unwrap_or(0.0),
+        3 => r.ac.as_ref().map(|a| a.f.len() as f64).unwrap_or(0.0),
+        4 => r.op.is_some() as u32 as f64,
+        5 => r.op_iters as f64,
+        6 => tr.map(|t| t.steps as f64).unwrap_or(0.0),
+        7 => tr.map(|t| t.halved as f64).unwrap_or(0.0),
+        8 => c.map(|c| c.nodes.len() as f64).unwrap_or(0.0),
+        9 => c.map(|c| c.elems.len() as f64).unwrap_or(0.0),
+        10 => r.warnings.len() as f64,
+        11 => tr.map(|t| t.newton as f64).unwrap_or(0.0),
+        12 => tr.map(|t| t.h).unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    }
+}
+
+/// Text into `out` (at most `cap` bytes); returns its full length in bytes. `what`: 0 the error,
+/// 1 signal name k, 2 warning k, 3 the title, 4 node name k, 5 element name k.
+///
+/// # Safety
+/// `h` a live handle, `out` `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_text(h: *mut CktOut, what: u32, k: u32, out: *mut u8, cap: u32) -> u32 {
+    let o = &*h;
+    let k = k as usize;
+    let c = o.r.circuit.as_ref();
+    let s: String = match what {
+        0 => o.r.error.clone().unwrap_or_default(),
+        1 => o.names.get(k).cloned().unwrap_or_default(),
+        2 => o.r.warnings.get(k).cloned().unwrap_or_default(),
+        3 => o.r.title.clone(),
+        4 => c.and_then(|c| c.nodes.get(k).cloned()).unwrap_or_default(),
+        5 => c.and_then(|c| c.elems.get(k).map(|e| e.name.clone())).unwrap_or_default(),
+        _ => String::new(),
+    };
+    let b = s.as_bytes();
+    let n = b.len().min(cap as usize);
+    std::ptr::copy_nonoverlapping(b.as_ptr(), out, n);
+    b.len() as u32
+}
+
+/// Operating-point value of signal `sig` (NaN if none).
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_op(h: *mut CktOut, sig: u32) -> f64 {
+    (*h).r.op.as_ref().and_then(|y| y.get(sig as usize).copied()).unwrap_or(f64::NAN)
+}
+
+/// Transient output times into `out` (ws_ckt_get 2 values).
+///
+/// # Safety
+/// `h` a live handle, `out` large enough.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_times(h: *mut CktOut, out: *mut f64) {
+    if let Some(t) = (*h).r.tran.as_ref() {
+        std::ptr::copy_nonoverlapping(t.t.as_ptr(), out, t.t.len());
+    }
+}
+
+/// Signal `sig` over the transient into `out`.
+///
+/// # Safety
+/// `h` a live handle, `out` large enough.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_tran(h: *mut CktOut, sig: u32, out: *mut f64) {
+    if let Some(t) = (*h).r.tran.as_ref() {
+        let o = std::slice::from_raw_parts_mut(out, t.t.len());
+        for (k, y) in t.y.iter().enumerate() {
+            o[k] = y.get(sig as usize).copied().unwrap_or(f64::NAN);
+        }
+    }
+}
+
+/// AC frequencies into `out` (ws_ckt_get 3 values).
+///
+/// # Safety
+/// `h` a live handle, `out` large enough.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_freqs(h: *mut CktOut, out: *mut f64) {
+    if let Some(a) = (*h).r.ac.as_ref() {
+        std::ptr::copy_nonoverlapping(a.f.as_ptr(), out, a.f.len());
+    }
+}
+
+/// Signal `sig` over the AC sweep: `part` 0 real, 1 imaginary, 2 magnitude, 3 phase (degrees).
+///
+/// # Safety
+/// `h` a live handle, `out` large enough.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_ac(h: *mut CktOut, sig: u32, part: u32, out: *mut f64) {
+    if let Some(a) = (*h).r.ac.as_ref() {
+        let o = std::slice::from_raw_parts_mut(out, a.f.len());
+        let s = sig as usize;
+        for k in 0..a.f.len() {
+            let (re, im) = (a.re[k].get(s).copied().unwrap_or(f64::NAN), a.im[k].get(s).copied().unwrap_or(f64::NAN));
+            o[k] = match part {
+                0 => re,
+                1 => im,
+                2 => re.hypot(im),
+                _ => im.atan2(re).to_degrees(),
+            };
+        }
+    }
+}
+
+/// Element k: 0 kind (R 0, C 1, L 2, V 3, I 4, D 5, S 6), 1 and 2 its node indices, 3 its value (Ω, F, H,
+/// the source's DC value, a diode's Is, a switch's Ron), 4 internal (1 = added by the solver).
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_ckt_elem(h: *mut CktOut, k: u32, what: u32) -> f64 {
+    use crate::netlist::Kind;
+    let Some(e) = (*h).r.circuit.as_ref().and_then(|c| c.elems.get(k as usize)) else { return f64::NAN };
+    match what {
+        0 => match e.kind() {
+            Kind::R => 0.0,
+            Kind::C => 1.0,
+            Kind::L => 2.0,
+            Kind::V => 3.0,
+            Kind::I => 4.0,
+            Kind::D => 5.0,
+            Kind::S => 6.0,
+        },
+        1 => e.a as f64,
+        2 => e.b as f64,
+        3 => e.value(),
+        4 => e.internal as u32 as f64,
+        _ => f64::NAN,
+    }
+}
+
+/// Exact answers, so the page checks against the same numbers as the tests: 0 RC step v(V, R, C, v0, t);
+/// 1 source-free series RLC capacitor voltage (R, L, C, v0, i0, t); 2 and 3 series RLC band-pass |H| and
+/// phase (R, L, C, f); 4 resonance f₀ (L, C); 5 diode in series with R (V, R, Is, nVt) current;
+/// 6 Lambert W(a); 7 the thermal voltage at 27 °C.
+#[no_mangle]
+pub extern "C" fn ws_ckt_exact(kind: u32, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> f64 {
+    use crate::circuit::exact as x;
+    match kind {
+        0 => x::rc_step(a, b, c, d, e),
+        1 => x::rlc_free(a, b, c, d, e, f),
+        2 => x::rlc_bandpass(a, b, c, d).0,
+        3 => x::rlc_bandpass(a, b, c, d).1,
+        4 => x::resonance(a, b),
+        5 => x::diode_series(a, b, c, d),
+        6 => x::lambert_w(a),
+        7 => circuit::VT27,
+        _ => f64::NAN,
+    }
+}

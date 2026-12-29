@@ -9,12 +9,14 @@
 //! Deformation: 2D linear elasticity (`elastic`). Air flow: incompressible
 //! Navier–Stokes with a projection method (`fluid`). Steady elliptic problems −∇·(a∇u) = f with
 //! held cells (`elliptic`, shared by every such domain); electrostatics (`electro`) and
-//! groundwater flow, steady and transient (`groundwater`), on top of it.
+//! groundwater flow, steady and transient (`groundwater`), on top of it. Lumped circuits by modified
+//! nodal analysis (`circuit`), read from SPICE netlists by a parser kept on its own (`netlist`).
 //! Everything is f64. The same code compiles natively and to wasm32.
 
 pub mod analytic;
 pub mod bench;
 pub mod cases;
+pub mod circuit;
 pub mod elastic;
 pub mod electro;
 pub mod elliptic;
@@ -23,6 +25,7 @@ pub mod fluid;
 pub mod grid;
 pub mod groundwater;
 pub mod integrate;
+pub mod netlist;
 pub mod sparse;
 
 pub use grid::{Bc, Grid, System};

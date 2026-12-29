@@ -113,6 +113,9 @@ const wasmBytes = await (await fetch('worldsim_core.wasm')).arrayBuffer();
 const W = (await WebAssembly.instantiate(wasmBytes, {})).instance.exports;
 const f64 = (ptr, n) => new Float64Array(W.memory.buffer, ptr, n);
 const q0 = new URLSearchParams(location.search);
+// the Circuits tab (docs/circuit.js) has its own editor and state; the grid physics stay as they were while it is open
+let circMode = false;
+if (window.WSCircuit) WSCircuit.init(W, { saveHash: () => saveHash() });
 function withBufs(arrays, fn) { // copy JS arrays into fresh WASM buffers for one call
   const ptrs = arrays.map(a => { const p = W.ws_alloc(a.length); f64(p, a.length).set(a); return p; });
   try { return fn(...ptrs); } finally { ptrs.forEach((p, i) => W.ws_free(p, arrays[i].length)); }
@@ -2451,6 +2454,7 @@ function advance(dtReal) {
 }
 function frame() {
   const now = performance.now(), dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
+  if (circMode) { requestAnimationFrame(frame); return; }
   if (S.running && S.physics === 'heat') { advance(dt); renderVal(); renderGuide(); }
   if (S.running && S.physics === 'flow') { advanceFlow(dt); renderVal(); renderGuide(); renderProbes(); }
   if (is3D && v3) {
@@ -2519,7 +2523,7 @@ function renderStatus() {
     `energy: stored ${fmtE(dE)} J/m vs in ${fmtE(qin)} J/m (mismatch ${qin || dE ? mis.toExponential(1) : '0'})`].map(s => `<span>${s}</span>`).join('');
 }
 let flashTimer;
-function flash(msg) { $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
+function flash(msg) { if (circMode && window.WSCircuit) { WSCircuit.flash(msg); return; } $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
 function setHint() {
   $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
     select: `Click to select · drag a shape to move it · right-click anything for options · Ctrl+Z undoes.`, rect: 'Drag to draw a rectangle. Right-click or Esc cancels.',
@@ -3631,6 +3635,7 @@ function duplicateShape(s) {
 }
 function deleteShape(s) { S.shapes.splice(s, 1); S.sel = null; apply(false); flash('Deleted. Ctrl+Z brings it back.'); }
 window.addEventListener('keydown', e => {
+  if (circMode) return;
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   const mod = e.ctrlKey || e.metaKey, selShape = S.sel && S.sel.s != null && S.sel.e == null && S.shapes[S.sel.s];
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -3797,14 +3802,24 @@ document.querySelectorAll('input[name=view]').forEach(r => r.onchange = () => { 
 
 // ---------------------------------------------------------------- physics switch
 function setTabs() {
-  document.body.className = S.physics;
+  document.body.className = circMode ? 'circ' : S.physics;
   $('isoTxt').textContent = S.physics === 'elec' ? 'equipotentials' : S.physics === 'gw' ? 'head contours' : 'isotherms';
   $('fluxTxt').textContent = S.physics === 'elec' ? 'field arrows' : S.physics === 'gw' ? 'flow arrows' : 'heat flux';
   if (S.physics !== 'gw' && S.tool === 'well') setTool('select');
-  document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', b.dataset.phys === S.physics));
+  document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', circMode ? b.dataset.phys === 'circ' : b.dataset.phys === S.physics));
+}
+// open or leave the Circuits tab
+function setCirc(on) {
+  if (on === circMode) return;
+  circMode = on;
+  if (on) { S.running = false; flowFF = false; setPlay(); cancelJob(); if (is3D) set3D(false); }
+  setTabs();
+  if (on) WSCircuit.show(); else { WSCircuit.hide(); requestAnimationFrame(layout); }
 }
 function setPhysics(p) {
-  const was = S.physics;
+  if (p === 'circ') { setCirc(true); saveHash(); return; }
+  const wasC = circMode; setCirc(false);
+  const was = wasC ? null : S.physics;
   S.physics = p; setTabs();
   if (p !== was) { S.running = false; flowFF = false; setPlay(); }
   if (p !== was) cancelJob();
@@ -4061,6 +4076,8 @@ const EXAMPLES = [
     make: () => ({ W: 0.3, H: 0.04, N: 240, shapes: [{ pts: [[0, 0], [0.05, 0], [0.05, 0.02], [0, 0.02]], mat: 'steel', T0: 20, edges: [E(0), E(0), E(0), E(0)] }], probes: [{ x: 0.08, y: 0.005 }], flow: { view: 'u', sides: [{ t: 1, a: 0.03 }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
 ];
 function preset(id) {
+  if (window.WSCircuit && WSCircuit.EXAMPLES.some(e => e.id === id)) { setCirc(true); WSCircuit.preset(id); saveHash(); return; }
+  if (circMode) setCirc(false);
   const ex = EXAMPLES.find(e => e.id === id) || (id === 'blank' ? { id, phys: S.physics, make: () => ({ W: 0.1, H: 0.1, shapes: [], probes: [] }) } : null);
   if (!ex) return;
   const p = ex.make();
@@ -4092,8 +4109,9 @@ function autoSpeed(name) {
 }
 function openExamples() {
   const card = e => `<button class="ex" data-ex="${e.id}"><b>${e.title}</b><span class="small muted">${e.desc}</span>
-    <span class="tags"><span class="tag ${e.phys}">${physName(e.phys)}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : e.phys === 'flow' ? 'reference data' : 'reference formula'}</span>` : '<span class="tag">explore</span>'}</span></button>`;
-  $('exGrid').innerHTML = EXAMPLES.map(card).join('') + `<button class="ex" data-ex="blank"><b>Empty canvas</b><span class="small muted">Draw your own part.</span></button>`;
+    <span class="tags"><span class="tag ${e.phys}">${physName(e.phys)}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : e.phys === 'flow' ? 'reference data' : 'reference formula'}</span>` : `<span class="tag">${e.phys === 'circ' ? 'step-error estimate' : 'explore'}</span>`}</span></button>`;
+  const cex = window.WSCircuit ? WSCircuit.EXAMPLES.map(e => ({ ...e, phys: 'circ' })) : [];
+  $('exGrid').innerHTML = EXAMPLES.map(card).join('') + cex.map(card).join('') + `<button class="ex" data-ex="blank"><b>Empty canvas</b><span class="small muted">Draw your own part.</span></button>`;
   $('exGrid').querySelectorAll('[data-ex]').forEach(b => b.onclick = () => { $('exDlg').close(); preset(b.dataset.ex); });
   if (!$('exDlg').open) $('exDlg').showModal();
 }
@@ -4109,13 +4127,14 @@ function syncRes() {
   r.value = String(S.N);
 }
 function stateObj() {
+  if (circMode) return { v: 3, ph: 'circ', circ: WSCircuit.state() };
   return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow, el: S.elec, gw: S.gw,
     sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.rq ? { r: s.rq } : {}),
       ...(s.soil ? { g: s.soil } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
 }
 function saveHash() {
   const st = stateObj();
-  recordUndo(st);
+  if (!circMode) recordUndo(st);
   history.replaceState(null, '', location.search + '#s=' + btoa(unescape(encodeURIComponent(JSON.stringify(st)))));
 }
 function loadHash() {
@@ -4123,6 +4142,8 @@ function loadHash() {
   try { loadState(JSON.parse(decodeURIComponent(escape(atob(m[1]))))); return true; } catch { return false; }
 }
 function loadState(st) {
+  if (st && st.ph === 'circ') { setCirc(true); WSCircuit.load(st.circ); return; }
+  if (circMode) setCirc(false);
   {
     S.kT = !!st.kT; $('ktChk').checked = S.kT;
     if (st.ov) { S.iso = !!st.ov[0]; S.hflux = !!st.ov[1]; $('isoChk').checked = S.iso; $('fluxChk').checked = S.hflux; }
@@ -4141,8 +4162,8 @@ function loadState(st) {
 const PROJ_KEY = 'worldsim.projects.v1';
 function listProjects() { try { const a = JSON.parse(localStorage.getItem(PROJ_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } }
 function storeProjects(a) { try { localStorage.setItem(PROJ_KEY, JSON.stringify(a)); return true; } catch { flash('Could not save: the browser storage is full or turned off. Download a file instead.'); return false; } }
-const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field', gw: 'Groundwater' }[ph] || ph);
-function defaultProjName() { const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
+const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field', gw: 'Groundwater', circ: 'Circuits' }[ph] || ph);
+function defaultProjName() { if (circMode) return WSCircuit.C.title || 'Circuit'; const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
 function saveProject(name) {
   name = (name || '').trim() || defaultProjName();
   const a = listProjects().filter(p => p.name !== name);
@@ -4158,7 +4179,7 @@ function deleteProject(name) { storeProjects(listProjects().filter(p => p.name !
 function projectFile(name) { return JSON.stringify({ app: 'WorldSim', format: 1, name: name || defaultProjName(), saved: new Date().toISOString(), setup: stateObj() }, null, 1); }
 function readProjectFile(text) {
   const j = JSON.parse(text), st = j && j.app === 'WorldSim' ? j.setup : j;
-  if (!st || !Array.isArray(st.sh) || !(st.W > 0) || !(st.H > 0)) throw new Error('not a WorldSim setup');
+  if (!st || (st.ph === 'circ' ? !(st.circ && Array.isArray(st.circ.parts)) : (!Array.isArray(st.sh) || !(st.W > 0) || !(st.H > 0)))) throw new Error('not a WorldSim setup');
   S.preset = null; loadState(st); saveHash();
   return j.name || 'file';
 }
@@ -4207,6 +4228,7 @@ if (+q.get('t') > 0 && cur && cur.nb && S.physics === 'heat') {
   updateRange(); renderVal(); renderGuide();
 }
 if (['solid', 'flow', 'elec', 'gw'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
+if (q.get('phys') === 'circ' && !circMode) { setCirc(true); if (!WSCircuit.C.parts.length) WSCircuit.preset('ckt-rc'); }
 if (q.get('gwrun') && S.physics === 'gw') await gwRunTest();
 if (q.get('line')) { const v = q.get('line').split(',').map(Number); if (v.length === 4 && v.every(Number.isFinite)) S.lines = [{ a: [v[0], v[1]], b: [v[2], v[3]] }]; }
 if (q.get('plot')) S.plot = q.get('plot');
@@ -4224,6 +4246,7 @@ if (q.get('ctx')) { const [x, y] = q.get('ctx').split(',').map(Number), [px, py]
 renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
+  circ: () => window.WSCircuit, circMode: () => circMode, setCirc,
   S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, runEstimate, gci, cancelJob, jobBusy, jobStat: () => ({ ...jobStat }), saveProject, openProject, deleteProject, listProjects, projectFile, readProjectFile, setPhysics, armBrush, openExamples, paintEdge, paintSide, setFlowSide, flowAdvanceTo,
   lineData, csvText, csvRows, bodyForces, plotChoices, plotNow, addLine, removeLine, MAT, FLUIDS, SRC, flowCheck: () => flowCheck(),
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
