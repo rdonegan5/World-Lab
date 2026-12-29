@@ -564,6 +564,77 @@
       check('material library: every material has an electrical property with a source', Object.values(WS.MAT).every(m => WS.SRC[m.es] && (m.cond || m.er >= 1)));
       WS.setPhysics('heat'); WS.preset('blank'); await tick();
     }
+    // 28. groundwater: the shared elliptic solver with storage, against Thiem, Theis, layers in series and the recharge mound
+    {
+      WS.setPhysics('gw'); WS.preset('thiem'); await tick();
+      let G = WS.gw();
+      check('groundwater tab: active and the island solved', document.body.className === 'gw' && S.physics === 'gw' && G && G.info.ok, G && JSON.stringify(G.info));
+      check('island with one well: detected as Thiem', G.case && G.case.kind === 'thiem', G.case && G.case.name);
+      check('Thiem: head beyond R/10 within 1% of the drawdown there', G.err && G.err.main < 0.01, G.err && G.err.main);
+      check('Peaceman: the bore head within 1% of Thiem\'s drawdown at r_w', G.err && G.err.bore < 0.01, G.err && G.err.bore);
+      check('water balance: everything pumped comes in from the lake (balance < 1e-9)', G.info.bal < 1e-9 && Math.abs(G.F[0] / 0.01 - 1) < 1e-8, `${G.info.bal} ${G.F[0]}`);
+      WS.renderStatus();
+      check('status shows the water balance; reading explains the well and Peaceman', /water balance/.test($('status').textContent) && /Well W1 pumps/.test($('readBody').textContent) && /Peaceman/.test($('readBody').textContent), $('status').textContent.slice(0, 160));
+      WS.setTool('select'); click(500, 500); await tick();
+      check('inspector: clicking the well selects it and offers its pumping rate', S.sel && S.sel.well === 0 && $('w_Q') && +$('w_Q').value === 10, JSON.stringify(S.sel));
+      const s10 = G.h0[G.X.wells[0].c] - G.wells[0][1];
+      $('w_Q').value = '20'; $('w_Q').dispatchEvent(new Event('change')); await tick(); G = WS.gw();
+      const s20 = G.h0[G.X.wells[0].c] - G.wells[0][1];
+      check('doubling the pumping doubles the drawdown (confined flow is linear)', Math.abs(s20 / s10 - 2) < 1e-9 && G.case.kind === 'thiem' && G.err.main < 0.01, `${s10} ${s20}`);
+      const st = await WS.runStudy(), po = st && Math.log2(st.rows[1].max / st.rows[2].max);
+      check('Thiem: convergence study order ≈ 2', st && po > 1.5 && po < 2.6, st && JSON.stringify(st.rows.map(r => r.max)));
+      WS.saveHash(); const link = location.hash; WS.preset('plate'); WS.setPhysics('heat'); history.replaceState(null, '', link); WS.loadHash(); await tick();
+      check('share link restores the groundwater setup (wells, soils, the lake level)', S.physics === 'gw' && S.gw.wells.length === 1 && S.gw.wells[0].Q === 20 && S.shapes[0].soil === 'lake' && S.shapes[0].hd === 20 && WS.gw().case.kind === 'thiem', `${S.physics} ${JSON.stringify(S.gw.wells)}`);
+      WS.preset('thiem'); WS.addLine([506.25, 506.25], [900, 506.25]); const dl = WS.lineData(0); let le = 0;
+      dl.s.forEach((r, i) => { if (r > 45 && r < 440) le = Math.max(le, Math.abs(dl.f.h_m[i] - (20 - 0.01 / (2 * Math.PI * 0.02) * Math.log(450 / r)))); });
+      check('line probe (groundwater): h(r) follows Thiem\'s logarithm across the island (2 cm)', le < 0.02, le);
+      check('line CSV (groundwater): head, drawdown, seepage speed, Darcy flux', /s_m,x_m,y_m,h_m,s_m,v_m_day,qx_m_s,qy_m_s/.test(WS.csvText().split('\n')[0]), WS.csvText().split('\n')[0]);
+      S.lines = []; S.plot = 'time';
+      // Theis: the pumping test in the background
+      WS.preset('theis'); await tick(); G = WS.gw();
+      check('pumping test: detected as Theis, waiting for the run', G.case && G.case.kind === 'theis' && /Run test/.test($('valBody').textContent), G.case && G.case.kind);
+      const tr = await WS.gwRunTest(); G = WS.gw();
+      const e = WS.gwTr() && WS.gwTr().R.tr && (() => { const cs = G.case; return cs; })();
+      void e; WS.renderStatus();
+      const big = $('valBody').querySelector('.big'), pct = big ? parseFloat(big.textContent) : NaN;
+      check('Theis: drawdown at the observation wells within 1.5% of the largest', tr && Number.isFinite(pct) && pct < 1.5, big && big.textContent);
+      check('pumping test: water balance per step < 1e-9, BDF2 steps run', tr && tr.R.info.tbal < 1e-9 && tr.R.info.tsteps >= 300, tr && JSON.stringify([tr.R.info.tbal, tr.R.info.tsteps]));
+      const T = tr.R.tr, k = T.K - 1, inflow = T.stored[k] + T.side[k].reduce((a, b) => a + b, 0);
+      check('pumping test: storage and the sides supply exactly what is pumped, mostly storage after 6 h', T.stored[k] / 0.005 > 0.95 && T.stored[0] / 0.005 > 0.999999 && Math.abs(inflow / 0.005 - 1) < 1e-6, `${T.stored[k]} ${inflow}`);
+      const ts = WS.gwTimeSeries();
+      check('drawdown over time: probes, the bore and Theis curves', ts && ts.cols.some(c => c.name === 'P1') && ts.cols.some(c => /bore/.test(c.name)) && ts.cols.some(c => /Theis/.test(c.name)) && WS.plotChoices().some(([v, t]) => v === 'time' && /drawdown/.test(t)), ts && ts.cols.map(c => c.name).join(','));
+      check('CSV (pumping test): drawdown columns over time', /^t_s,P1_drawdown_m,P2_drawdown_m,W1_bore_drawdown_m/.test(WS.csvText()), WS.csvText().split('\n')[0]);
+      $('gwTime').value = '10'; $('gwTime').dispatchEvent(new Event('input')); await tick();
+      const sh = WS.gwShown(); check('time slider: shows an earlier moment of the test', sh.k === 10 && sh.t < T.t[k] / 50 && /t = /.test($('gwTimeTxt').textContent), `${sh.k} ${sh.t}`);
+      // layers in series and the mound: exact
+      WS.preset('gwlayers'); G = WS.gw();
+      check('soil layers between two rivers: Darcy in series, exact to round-off', G.case && G.case.kind === 'series' && G.err.main < 1e-9 && Math.abs(G.err.Q / G.err.Qex - 1) < 1e-9, G.err && G.err.main);
+      WS.preset('mound'); G = WS.gw();
+      check('groundwater mound: detected, the parabola within 0.5%, the recharge drains to the rivers', G.case && G.case.kind === 'mound' && G.err.main < 5e-3 && Math.abs(-(G.info.sideQ[0] + G.info.sideQ[1]) / (300 * WS.MMYR * 1000 * 200) - 1) < 1e-9, G.err && G.err.main);
+      const sm = await WS.runStudy(), pm = sm && Math.log2(sm.rows[1].max / sm.rows[2].max);
+      check('groundwater mound: convergence study order ≈ 2', sm && Math.abs(pm - 2) < 0.25, pm);
+      // a barrier across the box: no flow, the guide asks for a level on the cut-off side
+      WS.preset('gwlayers'); const q0 = WS.gw().info.sideQ[0]; S.shapes.push({ pts: [[300, 0], [320, 0], [320, 200], [300, 200]], mat: 'steel', T0: 20, soil: 'barrier', edges: [0, 1, 2, 3].map(() => ({ t: 0, a: 0, b: 0, c: 0, m: { t: 0, a: 0, b: 0 } })) }); WS.apply(true); G = WS.gw();
+      check('a sheet pile right across stops the flow', G.info.ok && Math.abs(G.info.sideQ[0]) < 1e-9 * q0 && Math.abs(G.info.sideQ[1]) < 1e-9 * q0 && !G.case, JSON.stringify(G.info.sideQ));
+      // brush, well tool, unanchored
+      WS.setTool('select'); WS.armBrush(1); S.brush.a = 15; WS.paintSide(0); WS.armBrush(null);
+      check('brush paints a box side: left at 15 m', S.gw.sides[0].t === 1 && S.gw.sides[0].a === 15, JSON.stringify(S.gw.sides[0]));
+      WS.setTool('well'); click(700, 100); await tick();
+      check('well tool: a click places a well and selects it', S.gw.wells.length === 1 && S.sel && S.sel.well === 0 && Math.abs(S.gw.wells[0].x - 700) < 30, JSON.stringify(S.gw.wells));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' })); await tick();
+      check('Delete removes the selected well', S.gw.wells.length === 0);
+      WS.setTool('select');
+      WS.preset('mound'); [0, 1].forEach(k => WS.setGwSide(k, { t: 0, a: 0 })); WS.renderStatus();
+      check('no fixed head anywhere: reported, not solved', !WS.gw().info.anch && /not solved/.test($('status').textContent), $('status').textContent.slice(0, 80));
+      // no exact answer: the grid error estimate
+      WS.preset('riverwell'); G = WS.gw();
+      check('well beside a river: solved, no exact case, estimate offered; the river feeds the well', G.info.ok && !G.case && !!$('estBtn') && G.F[0] > 0, G.F[0]);
+      const es = await WS.runEstimate(), br = es && es.rows && es.rows.find(r => /bore of W1/.test(r.name)), lr = es && es.rows && es.rows.find(r => /from lake/.test(r.name));
+      check('well beside a river: the bore drawdown and the river\'s share converge (band < 3%)', br && lr && ['mono', 'osc', 'exact'].includes(br.g.kind) && br.g.err < 0.03 * Math.abs(br.f[1]) && lr.g.err < 0.03 * Math.abs(lr.f[1]), br && `${br.g.kind} ${br.g.err} ${br.f} · ${lr && lr.g.kind} ${lr && lr.g.err}`);
+      check('soil library: every soil has K, storage and porosity, with sources listed', Object.values(WS.SOIL).every(so => so.lake || so.barrier || (so.K > 0 && so.Ss > 0 && so.n > 0)) && /Coarse sand/.test($('matTable').textContent) && /Freeze & Cherry/.test(WS.SRC.GW));
+      check('Theis well function from the core: W(1) = 0.21938', Math.abs(WS.theisW(1) - 0.2193839343955203) < 1e-14);
+      WS.setPhysics('heat'); WS.preset('blank'); await tick();
+    }
     void dE; void qin;
   } catch (e) {
     check('no exception', false, e && e.stack || e);

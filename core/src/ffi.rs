@@ -639,6 +639,208 @@ pub extern "C" fn ws_eps0() -> f64 {
 }
 
 // ---------------------------------------------------------------------------
+// Groundwater (steady, or transient from the unpumped steady state). One call solves; the result lives
+// behind a handle.
+// ---------------------------------------------------------------------------
+
+use crate::groundwater::{self, Aquifer, GwResult, Transient, Well};
+
+pub struct GwOut {
+    aq: Aquifer,
+    /// steady head with the wells pumping
+    on: GwResult,
+    /// steady head with the wells off (the start of a transient run)
+    off: Option<GwResult>,
+    tr: Option<Transient>,
+    /// discharge per metre at each output time (computed on demand)
+    tq: Vec<Option<Vec<[f64; 2]>>>,
+}
+
+/// Solve groundwater flow. Per-cell arrays (n = nx·ny): `tr` transmissivity T = K·b (m²/s; ≤ 0 = a
+/// barrier), `st` storativity S, `rch` recharge (m/s), `hv` fixed head (m; NaN = aquifer), `hid` which
+/// fixed-head body (≥ 0, for its flow). `wall`: null or 4n Shortley–Weller fractions to fixed-head
+/// outlines (as `ws_es_solve`). `bt`, `ba`: the four sides (left, right, bottom, top): 0 no flow, 1 fixed
+/// head a (m), 2 inflow a per metre of side (m²/s). `wells`: 3 values per well (cell, Q m³/s taken out,
+/// bore radius m). `nt` output times `times` (s): 0 = steady only; otherwise also the transient run from
+/// the unpumped steady state (level at 0 m when nothing fixes it), `sub` steps per output interval.
+///
+/// # Safety
+/// Pointers must reference arrays of the sizes above (`times` may be null when nt = 0).
+#[no_mangle]
+pub unsafe extern "C" fn ws_gw_solve(nx: u32, ny: u32, dx: f64, dy: f64, tr: *const f64, st: *const f64, rch: *const f64, hv: *const f64, hid: *const f64, wall: *const f64, bt: *const f64, ba: *const f64, nw: u32, wells: *const f64, nt: u32, times: *const f64, sub: u32) -> *mut GwOut {
+    let (nx, ny) = (nx as usize, ny as usize);
+    let n = nx * ny;
+    let mut aq = Aquifer::new(nx, ny, dx, dy);
+    let (tr, st, rch, hv, hid) = (sl(tr, n), sl(st, n), sl(rch, n), sl(hv, n), sl(hid, n));
+    let fin = |v: f64, d: f64| if v.is_finite() { v } else { d };
+    for c in 0..n {
+        if hv[c].is_finite() {
+            aq.set_fixed(c, hid[c].max(0.0) as i32, hv[c]);
+        } else {
+            aq.set_zone(c, fin(tr[c], 0.0), fin(st[c], 0.0), fin(rch[c], 0.0));
+        }
+    }
+    if !wall.is_null() {
+        aq.p.wall = sl(wall, 4 * n).to_vec();
+    }
+    let (t, a) = (sl(bt, 4), sl(ba, 4));
+    for k in 0..4 {
+        aq.p.side[k] = groundwater::side_of(t[k] as u32, fin(a[k], 0.0));
+    }
+    let w = if nw > 0 { sl(wells, 3 * nw as usize) } else { &[] };
+    for k in 0..nw as usize {
+        let c = w[3 * k];
+        if c.is_finite() && c >= 0.0 && (c as usize) < n {
+            aq.wells.push(Well { cell: c as usize, q: fin(w[3 * k + 1], 0.0), rw: fin(w[3 * k + 2], 0.1) });
+        }
+    }
+    let on = aq.steady(true);
+    // the unpumped steady state: the reference for drawdowns, and where a pumping test starts (an aquifer with no
+    // fixed head anywhere has none: it starts level at 0 m)
+    let off = if nt > 0 || !aq.wells.is_empty() { Some(aq.steady(false)) } else { None };
+    let trn = if nt > 0 {
+        let h0: Vec<f64> = match &off {
+            Some(o) if o.sol.ok => o.sol.u.clone(),
+            _ => (0..n).map(|c| if aq.p.held[c].is_finite() { aq.p.held[c] } else if aq.p.a[c] > 0.0 { 0.0 } else { f64::NAN }).collect(),
+        };
+        Some(aq.transient(&h0, sl(times, nt as usize), sub.max(1) as usize))
+    } else {
+        None
+    };
+    let k = trn.as_ref().map(|t| t.times.len()).unwrap_or(0);
+    Box::into_raw(Box::new(GwOut { aq, on, off, tr: trn, tq: vec![None; k] }))
+}
+
+/// # Safety
+/// `h` must come from `ws_gw_solve` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn ws_gw_free(h: *mut GwOut) {
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
+}
+
+/// Per-cell field into `out` (nx·ny values): 0 steady head with pumping (m), 1 and 2 its discharge per
+/// metre qx, qy (m²/s; NaN outside the aquifer), 3 steady head without pumping (= 0 when there are no
+/// wells), 4 head at output time k,
+/// 5 and 6 the discharge per metre at output time k.
+///
+/// # Safety
+/// `h` a live handle, `out` nx·ny values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_gw_field(h: *mut GwOut, what: u32, k: u32, out: *mut f64) {
+    let r = &mut *h;
+    let n = r.on.sol.u.len();
+    let o = std::slice::from_raw_parts_mut(out, n);
+    let k = k as usize;
+    if (what == 5 || what == 6) && r.tr.as_ref().map(|t| k < t.heads.len()).unwrap_or(false) && r.tq[k].is_none() {
+        r.tq[k] = Some(r.aq.p.flux_density_of(&r.tr.as_ref().unwrap().heads[k]));
+    }
+    for (c, v) in o.iter_mut().enumerate() {
+        *v = match what {
+            0 => r.on.sol.u[c],
+            1 => r.on.q[c][0],
+            2 => r.on.q[c][1],
+            3 => r.off.as_ref().map(|s| s.sol.u[c]).unwrap_or(r.on.sol.u[c]),
+            4 => r.tr.as_ref().and_then(|t| t.heads.get(k)).map(|hh| hh[c]).unwrap_or(f64::NAN),
+            5 | 6 => r.tq.get(k).and_then(|q| q.as_ref()).map(|q| q[c][(what - 5) as usize]).unwrap_or(f64::NAN),
+            _ => f64::NAN,
+        };
+    }
+}
+
+/// Steady solve (pumping): 0 ok, 1 CG iterations, 2 residual, 3 water-balance mismatch (relative), 4
+/// unknowns, 5 anchored, 6 total recharge (m³/s), 7 pumped by live wells (m³/s), 8..11 inflow through
+/// the sides left, right, bottom, top (m³/s), 12 number of fixed-head bodies. Transient: 13 ok, 14
+/// steps, 15 worst balance mismatch, 16 output times, 17 CG iterations; 18 the unpumped steady state ok.
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_gw_get(h: *mut GwOut, what: u32) -> f64 {
+    let r = &*h;
+    let s = &r.on.sol;
+    let t = r.tr.as_ref();
+    let b = |v: bool| v as u32 as f64;
+    match what {
+        0 => b(s.ok),
+        1 => s.iters as f64,
+        2 => s.res,
+        3 => s.balance(),
+        4 => s.unknowns as f64,
+        5 => b(s.anchored),
+        6 => s.source + r.aq.pumped(),
+        7 => r.aq.pumped(),
+        8..=11 => s.side_out[what as usize - 8],
+        12 => s.group_out.len() as f64,
+        13 => t.map(|t| b(t.ok)).unwrap_or(0.0),
+        14 => t.map(|t| t.steps as f64).unwrap_or(0.0),
+        15 => t.map(|t| t.balance).unwrap_or(f64::NAN),
+        16 => t.map(|t| t.times.len() as f64).unwrap_or(0.0),
+        17 => t.map(|t| t.iters as f64).unwrap_or(0.0),
+        18 => r.off.as_ref().map(|o| b(o.sol.ok)).unwrap_or(0.0),
+        _ => f64::NAN,
+    }
+}
+
+/// Flow out of fixed-head body k into the aquifer (m³/s) in the steady pumped state.
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_gw_fixed(h: *mut GwOut, k: u32) -> f64 {
+    (*h).on.fixed_out(k as usize)
+}
+
+/// Well w: 0 head of its cell, 1 head in the bore (Peaceman), steady with pumping; 2, 3 the same at
+/// output time k.
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_gw_well(h: *mut GwOut, w: u32, what: u32, k: u32) -> f64 {
+    let r = &*h;
+    let pick = |p: Option<&(f64, f64)>, b: bool| p.map(|v| if b { v.1 } else { v.0 }).unwrap_or(f64::NAN);
+    match what {
+        0 | 1 => pick(r.on.wells.get(w as usize), what == 1),
+        2 | 3 => pick(r.tr.as_ref().and_then(|t| t.wells.get(k as usize)).and_then(|v| v.get(w as usize)), what == 3),
+        _ => f64::NAN,
+    }
+}
+
+/// At output time k: 0 the time (s), 1 water released from storage (m³/s), 2..5 inflow through the sides,
+/// 6 + g outflow of fixed-head body g (m³/s).
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_gw_tget(h: *mut GwOut, k: u32, what: u32) -> f64 {
+    let Some(t) = (*h).tr.as_ref() else { return f64::NAN };
+    let k = k as usize;
+    if k >= t.times.len() {
+        return f64::NAN;
+    }
+    match what {
+        0 => t.times[k],
+        1 => t.stored[k],
+        2..=5 => t.side_out[k][what as usize - 2],
+        g => t.group_out[k].get(g as usize - 6).copied().unwrap_or(f64::NAN),
+    }
+}
+
+/// The Theis well function W(u) = E₁(u), so the page checks against the same numbers.
+#[no_mangle]
+pub extern "C" fn ws_theis_w(u: f64) -> f64 {
+    groundwater::well_function(u)
+}
+
+/// Peaceman's equivalent well-block radius for cells dx × dy (m).
+#[no_mangle]
+pub extern "C" fn ws_peaceman(dx: f64, dy: f64) -> f64 {
+    groundwater::peaceman_radius(dx, dy)
+}
+
+// ---------------------------------------------------------------------------
 // Live simulation API used by the web page.
 // ---------------------------------------------------------------------------
 

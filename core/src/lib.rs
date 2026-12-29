@@ -8,7 +8,8 @@
 //! conjugate gradients preconditioned by incomplete Cholesky IC(0).
 //! Deformation: 2D linear elasticity (`elastic`). Air flow: incompressible
 //! Navier–Stokes with a projection method (`fluid`). Steady elliptic problems −∇·(a∇u) = f with
-//! held cells (`elliptic`, shared by every such domain); electrostatics on top of it (`electro`).
+//! held cells (`elliptic`, shared by every such domain); electrostatics (`electro`) and
+//! groundwater flow, steady and transient (`groundwater`), on top of it.
 //! Everything is f64. The same code compiles natively and to wasm32.
 
 pub mod analytic;
@@ -20,6 +21,7 @@ pub mod elliptic;
 pub mod ffi;
 pub mod fluid;
 pub mod grid;
+pub mod groundwater;
 pub mod integrate;
 pub mod sparse;
 

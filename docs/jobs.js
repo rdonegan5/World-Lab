@@ -6,7 +6,7 @@
   'use strict';
   function mem(W) {
     const f64 = (p, n) => new Float64Array(W.memory.buffer, p, n), held = [];
-    const put = a => { const p = W.ws_alloc(a.length); f64(p, a.length).set(a); held.push([p, a.length]); return p; };
+    const put = a => { if (a == null) return 0; const p = W.ws_alloc(a.length); f64(p, a.length).set(a); held.push([p, a.length]); return p; };
     const take = (n, fill) => { const p = W.ws_alloc(n); try { fill(p); return Float64Array.from(f64(p, n)); } finally { W.ws_free(p, n); } };
     const release = () => { for (const [p, n] of held.splice(0)) W.ws_free(p, n); };
     return { put, take, release };
@@ -53,6 +53,33 @@
       const fld = k => M.take(n, p => W.ws_es_field(h, k, p));
       return { phi: fld(0), ex: fld(1), ey: fld(2), emag: fld(3), info: Array.from({ length: 13 }, (_, i) => W.ws_es_get(h, i)), Q: Array.from({ length: J.nc }, (_, k) => W.ws_es_charge(h, k)) };
     } finally { W.ws_es_free(h); }
+  }
+
+  // Groundwater (shared elliptic solver): the steady head with the wells pumping and, when J.times has output times,
+  // the transient run from the unpumped steady state. J: { g, tr, st, rch, hv, hid, wall, bt, ba, wells: [cell, Q, rw]…,
+  // times, sub, nf: number of fixed-head bodies, nw: number of wells }. Heads per output time come back as one array.
+  function groundwater(W, J, progress) {
+    const { nx, ny, dx, dy } = J.g, n = nx * ny, M = mem(W), nt = J.times ? J.times.length : 0;
+    progress(0, nt ? 'pumping test' : 'solving');
+    const args = ['tr', 'st', 'rch', 'hv', 'hid', 'wall', 'bt', 'ba'].map(k => M.put(J[k]));
+    const h = W.ws_gw_solve(nx, ny, dx, dy, ...args, J.nw, J.nw ? M.put(J.wells) : 0, nt, nt ? M.put(J.times) : 0, J.sub || 8);
+    M.release();
+    try {
+      const fld = (k, t = 0) => M.take(n, p => W.ws_gw_field(h, k, t, p)), info = Array.from({ length: 19 }, (_, i) => W.ws_gw_get(h, i));
+      const out = { head: fld(0), qx: fld(1), qy: fld(2), info, F: Array.from({ length: J.nf }, (_, k) => W.ws_gw_fixed(h, k)),
+        wells: Array.from({ length: J.nw }, (_, w) => [W.ws_gw_well(h, w, 0, 0), W.ws_gw_well(h, w, 1, 0)]), h0: fld(3) };
+      const K = info[16];
+      if (K > 0) {
+        out.th = new Float64Array(K * n); out.tqx = new Float64Array(K * n); out.tqy = new Float64Array(K * n);
+        for (let k = 0; k < K; k++) { out.th.set(fld(4, k), k * n); out.tqx.set(fld(5, k), k * n); out.tqy.set(fld(6, k), k * n); }
+        out.t = Array.from({ length: K }, (_, k) => W.ws_gw_tget(h, k, 0));
+        out.tstored = out.t.map((_, k) => W.ws_gw_tget(h, k, 1));
+        out.tside = out.t.map((_, k) => [2, 3, 4, 5].map(i => W.ws_gw_tget(h, k, i)));
+        out.tF = out.t.map((_, k) => Array.from({ length: J.nf }, (_, g) => W.ws_gw_tget(h, k, 6 + g)));
+        out.twells = out.t.map((_, k) => Array.from({ length: J.nw }, (_, w) => [W.ws_gw_well(h, w, 2, k), W.ws_gw_well(h, w, 3, k)]));
+      }
+      return out;
+    } finally { W.ws_gw_free(h); }
   }
 
   // Air flow from rest on one grid, run to its steady state (J.run.kind 'steady') or for a fixed time
@@ -146,5 +173,5 @@
     return { f: cross.length >= 3 ? (cross.length - 1) / (cross[cross.length - 1] - cross[0]) : NaN, periods: cross.length - 1, amp, mean };
   }
 
-  G.WSJobs = { heat, solid, electro, flow, gci, shedding };
+  G.WSJobs = { heat, solid, electro, groundwater, flow, gci, shedding };
 })(typeof self !== 'undefined' ? self : globalThis);

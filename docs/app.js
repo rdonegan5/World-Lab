@@ -247,7 +247,7 @@ function apply(keep) {
   caseInfo = detectHeatCase();
   const restarted = !(keep && same) || (tBefore > 0 && get(0) === 0);
   if (restarted) { steadied = false; study = null; if (!jobBusy()) $('studyBody').innerHTML = ''; resetHistory(); } else E0 = get(6) - get(7);
-  solveSolid(); solveElec();
+  solveSolid(); solveElec(); solveGw();
   if (S.physics === 'flow') setupFlow(keep); else flowDirty = true;
   updateRange();
   renderAll(); saveHash();
@@ -1176,7 +1176,7 @@ function fmtTime(s) {
 }
 function fmtLen(m) {
   const a = Math.abs(m);
-  return a === 0 ? '0' : a < 1e-6 ? (m * 1e9).toPrecision(3) + ' nm' : a < 1e-3 ? (m * 1e6).toPrecision(3) + ' µm' : a < 0.01 ? (m * 1000).toPrecision(3) + ' mm' : a < 1 ? (m * 100).toPrecision(3) + ' cm' : m.toPrecision(3) + ' m';
+  return a === 0 ? '0' : a >= 1e4 ? (m / 1000).toPrecision(3) + ' km' : a < 1e-6 ? (m * 1e9).toPrecision(3) + ' nm' : a < 1e-3 ? (m * 1e6).toPrecision(3) + ' µm' : a < 0.01 ? (m * 1000).toPrecision(3) + ' mm' : a < 1 ? (m * 100).toPrecision(3) + ' cm' : m.toPrecision(3) + ' m';
 }
 function fmtPa(p) { const a = Math.abs(p); return a >= 1e9 ? (p / 1e9).toPrecision(3) + ' GPa' : a >= 1e6 ? (p / 1e6).toPrecision(3) + ' MPa' : a >= 1e3 ? (p / 1e3).toPrecision(3) + ' kPa' : p.toPrecision(3) + ' Pa'; }
 const fmtT = v => (Math.abs(v) >= 1000 ? v.toFixed(0) : v.toPrecision(4)) + ' °C';
@@ -1442,6 +1442,373 @@ function drawElecSides() {
 }
 function setElecSide(k, obj) { S.elec.sides[k] = obj; S.touched.edges = true; S.sel = { side: k }; solveElec(); renderAll(); saveHash(); }
 
+// ---------------------------------------------------------------- groundwater
+// A confined aquifer seen from above: S ∂h/∂t = ∇·(T∇h) + R − ΣQ (Darcy's law with conservation of water), head h in m.
+// Like the electric field, the box is the domain: it is filled with the soil chosen in the bar, b metres thick, so
+// T = K·b and S = S_s·b. Shapes are zones of another soil, lakes or rivers held at a water level (fixed head, like
+// conductors), or barriers (sheet piles, cut-off walls: no flow). Wells are points placed with the Well tool, each
+// pumping Q from the cell that holds it. Steady flow is solved on every edit by the shared elliptic solver; a pumping
+// test (the wells switched on at t = 0) runs on request in the background. Geometry reaches the solver as plain
+// per-cell arrays (gwArrays), as for electrostatics.
+SRC.GW = 'Hydraulic conductivity and porosity: Freeze & Cherry, Groundwater (Prentice-Hall 1979), Table 2.2 (ranges of K) and Table 2.4 (ranges of porosity); specific storage: Domenico & Mifflin, Water Resources Research 1 (1965) 563, ranges by material. One typical value inside each range: real sites vary over orders of magnitude, so measure K and S with a pumping test for design work';
+const SOIL = {
+  gravel:    { name: 'Gravel', K: 1e-2, Ss: 5e-5, n: 0.30, col: '#8f8063' },
+  csand:     { name: 'Coarse sand', K: 1e-3, Ss: 1.5e-4, n: 0.35, col: '#d2ab62' },
+  fsand:     { name: 'Fine sand', K: 1e-5, Ss: 5e-4, n: 0.40, col: '#e6cf98' },
+  silt:      { name: 'Silt', K: 1e-7, Ss: 1e-3, n: 0.45, col: '#a08463' },
+  clay:      { name: 'Clay', K: 1e-10, Ss: 2e-3, n: 0.50, col: '#7b6650' },
+  sandstone: { name: 'Sandstone', K: 1e-7, Ss: 1e-5, n: 0.15, col: '#b5764a' },
+  karst:     { name: 'Karst limestone', K: 1e-4, Ss: 1e-5, n: 0.10, col: '#c9c4b5' },
+  barrier:   { name: 'Barrier (sheet pile, cut-off wall)', barrier: true, col: '#5c6670' },
+  lake:      { name: 'Lake or river (fixed water level)', lake: true, col: '#3d7fd1' },
+};
+const soilOptions = sel => Object.entries(SOIL).map(([k, s]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${s.name}${s.K ? ` (K ${fmtK(s.K)})` : ''}</option>`).join('');
+function fmtK(K) { const e = Math.floor(Math.log10(K) + 1e-9), m = K / 10 ** e; return `${+m.toPrecision(2) === 1 ? '' : +m.toPrecision(2) + '×'}10${String(e).replace('-', '⁻').replace(/\d/g, d => '⁰¹²³⁴⁵⁶⁷⁸⁹'[d])} m/s`; }
+// sides of the box (FFI codes 0..2)
+const GBC = [
+  { name: 'No flow', col: '#9c9c9c', def: () => ({ t: 0, a: 0 }) },
+  { name: 'Fixed head', col: '#338ced', p: [['a', 'h', 'm', 'Water level held along this side: a river, a lake shore, or a boundary far enough away that the pumping does not reach it']], def: () => ({ t: 1, a: 10 }) },
+  { name: 'Inflow', col: '#00a888', p: [['a', 'q', 'm²/s', 'Water flowing in per metre of side (m³/s per m): regional flow from upstream. Negative flows out']], def: () => ({ t: 2, a: 1e-5 }) },
+];
+const MMYR = 1e-3 / (365.25 * 86400); // 1 mm/year of recharge in m/s
+const DURATIONS = [[3600, '1 hour'], [6 * 3600, '6 hours'], [86400, '1 day'], [10 * 86400, '10 days'], [100 * 86400, '100 days'], [365.25 * 86400, '1 year']];
+const defaultGw = () => ({ view: 'head', soil: 'csand', b: 20, rch: 0, mode: 'steady', tEnd: 86400, tk: -1, smooth: true, newSoil: 'gravel', sides: [0, 1, 2, 3].map(() => ({ t: 1, a: 10 })), wells: [] });
+S.gw = defaultGw();
+// a shape's role: its own soil, or from its material (water is a lake, anything solid a barrier)
+const soilOf = sh => SOIL[sh.soil] ? sh.soil : sh.mat === 'water' ? 'lake' : 'barrier';
+const isLake = sh => !!SOIL[soilOf(sh)].lake;
+const fmtFlow = v => fmtSI(v * 1000, 'L/s'), fmtHead = v => Number.isFinite(v) ? `${v.toPrecision(4)} m` : '–';
+const fmtVel = v => Number.isFinite(v) ? `${fmtE(v * 86400)} m/day` : '–';
+const PEACEMAN = (dx, dy) => W.ws_peaceman(dx, dy);
+let gw = null, gwTr = null, grange = [0, 1], gwStamp = 0, gwRunning = false;
+const gwKey = () => JSON.stringify({ ...stateObj(), sp: 0, gw: { ...S.gw, view: 0, tk: 0 }, pr: 0, ln: 0 });
+function gwArrays(A) {
+  const { nx, ny, dx, dy } = A.g, n = A.n, b = S.gw.b;
+  const tr = new Float64Array(n), st = new Float64Array(n), rch = new Float64Array(n), por = new Float64Array(n), hv = new Float64Array(n).fill(NaN), hid = new Float64Array(n).fill(-1), wall = new Float64Array(4 * n).fill(NaN);
+  const lakes = [], lnum = new Map();
+  S.shapes.forEach((sh, s) => { if (isLake(sh)) { lnum.set(s, lakes.length); lakes.push({ s, h: sh.hd ?? 10 }); } });
+  for (let c = 0; c < n; c++) {
+    const s = A.owner[c], sh = s >= 0 ? S.shapes[s] : null, so = SOIL[sh ? soilOf(sh) : S.gw.soil] || SOIL.csand;
+    if (so.lake) { hv[c] = sh ? sh.hd ?? 10 : 10; hid[c] = sh ? lnum.get(s) : -1; continue; }
+    if (so.barrier) continue;
+    tr[c] = so.K * b; st[c] = so.Ss * b; por[c] = so.n;
+    rch[c] = (sh && sh.rc != null ? sh.rc : S.gw.rch || 0) * MMYR;
+  }
+  // true lake outlines: bisect the line between a free cell's centre and a lake neighbour's (Shortley–Weller wall fraction)
+  if (S.gw.smooth !== false && lakes.length) {
+    const lakeAt = (x, y) => { const s = topAt(x, y); return s >= 0 && isLake(S.shapes[s]); };
+    for (let c = 0; c < n; c++) {
+      if (Number.isFinite(hv[c]) || !(tr[c] > 0)) continue;
+      const i = c % nx, j = Math.floor(c / nx), px = (i + 0.5) * dx, py = (j + 0.5) * dy;
+      [[-1, 0], [1, 0], [0, -1], [0, 1]].forEach(([di, dj], d) => {
+        const ni = i + di, nj = j + dj; if (ni < 0 || nj < 0 || ni >= nx || nj >= ny || !Number.isFinite(hv[nj * nx + ni])) return;
+        let lo = 0, hi = 1;
+        for (let k = 0; k < 30; k++) { const t = 0.5 * (lo + hi); if (lakeAt(px + t * di * dx, py + t * dj * dy)) hi = t; else lo = t; }
+        wall[4 * c + d] = 0.5 * (lo + hi);
+      });
+    }
+  }
+  const sideCells = k => k < 2 ? Array.from({ length: ny }, (_, j) => j * nx + (k === 0 ? 0 : nx - 1)) : Array.from({ length: nx }, (_, i) => (k === 2 ? 0 : ny - 1) * nx + i);
+  const sideFree = [0, 1, 2, 3].map(k => sideCells(k).some(c => tr[c] > 0));
+  const wells = S.gw.wells.map(w => ({ ...w, c: cellAt(A, w.x, w.y) }));
+  const wl = new Float64Array(3 * Math.max(1, wells.length));
+  wells.forEach((w, k) => { wl[3 * k] = w.c; wl[3 * k + 1] = (w.Q || 0) / 1000; wl[3 * k + 2] = w.rw || 0.15; });
+  return { tr, st, rch, por, hv, hid, wall, lakes, sideFree, wells, wl, bt: Float64Array.from(S.gw.sides.map(s => s.t)), ba: Float64Array.from(S.gw.sides.map(s => s.a)) };
+}
+// output times of a pumping test: 10 per decade over four decades up to the duration
+const gwTimes = () => Float64Array.from({ length: 41 }, (_, k) => S.gw.tEnd * 10 ** ((k - 40) / 10));
+const gwJob = (A, X, transient) => ({ g: A.g, tr: X.tr, st: X.st, rch: X.rch, hv: X.hv, hid: X.hid, wall: X.wall, bt: X.bt, ba: X.ba, wells: X.wl, nw: X.wells.length, nf: X.lakes.length, times: transient ? gwTimes() : null, sub: 8 });
+function gwResult(A, X, out) {
+  const g = out.info, info = { ok: g[0] === 1, cg: g[1], res: g[2], bal: g[3], nunk: g[4], anch: g[5] === 1, src: g[6], pumped: g[7], sideQ: g.slice(8, 12), nf: g[12], tok: g[13] === 1, tsteps: g[14], tbal: g[15], nt: g[16], tcg: g[17] };
+  const R = { A, X, head: out.head, qx: out.qx, qy: out.qy, h0: out.h0, F: out.F, wells: out.wells, info, rech: g[6] };
+  const n = A.n, b = S.gw.b;
+  R.speed = new Float64Array(n).fill(NaN); R.draw = new Float64Array(n).fill(NaN);
+  let vm = 0, vc = -1;
+  for (let c = 0; c < n; c++) {
+    if (Number.isFinite(R.qx[c]) && X.por[c] > 0) { R.speed[c] = Math.hypot(R.qx[c], R.qy[c]) / (b * X.por[c]); if (R.speed[c] > vm) { vm = R.speed[c]; vc = c; } }
+    if (R.h0 && Number.isFinite(R.head[c])) R.draw[c] = R.h0[c] - R.head[c];
+  }
+  R.vmax = vm; R.vmaxAt = vc;
+  if (out.th) { // a pumping test: heads, drawdowns and speeds at each output time
+    const K = out.t.length;
+    R.tr = { t: out.t, th: out.th, tqx: out.tqx, tqy: out.tqy, stored: out.tstored, side: out.tside, F: out.tF, wells: out.twells, K };
+  }
+  return R;
+}
+function runGw(A) { const X = gwArrays(A); return gwResult(A, X, WSJobs.groundwater(W, gwJob(A, X, false), () => {})); }
+async function gwSolveJob(A, onp, transient) { const X = gwArrays(A); return gwResult(A, X, await runJob('groundwater', gwJob(A, X, transient), onp)); }
+function solveGw() {
+  if (S.physics !== 'gw' || !cur) return;
+  gw = runGw(cur); gwStamp++;
+  if (gwTr && gwTr.key !== gwKey()) gwTr = null; // the setup changed: the pumping test is out of date
+  gw.case = detectGwCase();
+  gw.err = gw.case && gw.info.ok && !gw.case.transient ? gwError(gw.case, gw) : null;
+  gwRange();
+}
+// the pumping test, in the background (or on the page without workers)
+async function gwRunTest() {
+  if (S.physics !== 'gw' || !cur || gwRunning || jobBusy()) return null;
+  if (!S.gw.wells.length) { flash('Place a well first (Well tool): the pumping test switches the wells on at t = 0.'); return null; }
+  S.gw.mode = 'pump'; syncGwControls();
+  const key = gwKey(); gwRunning = true; renderStatus(); renderGuide();
+  try {
+    const R = await gwSolveJob(cur, f => { $('status').innerHTML = `<span>pumping test: ${(100 * f).toFixed(0)}%…</span>`; }, true);
+    if (key !== gwKey()) { flash('The setup changed while the test ran: press Run test again.'); return null; }
+    gwTr = { key, R }; S.gw.tk = -1;
+    gw.case = detectGwCase(); gw.err = gw.case && gw.case.transient ? gwError(gw.case, gwTr.R) : gw.err;
+    gwRange(); dirty3D = true; renderAll(); renderStatus();
+    return gwTr;
+  } catch (e) { if (!e.cancelled) flash('The pumping test failed: ' + e.message); return null; }
+  finally { gwRunning = false; syncGwControls(); renderGuide(); }
+}
+// what is on screen: the steady state, or the pumping test at the chosen time
+function gwShown() {
+  const T = S.gw.mode === 'pump' && gwTr && gwTr.R.tr;
+  if (!T) return gw ? { head: gw.head, qx: gw.qx, qy: gw.qy, draw: gw.draw, speed: gw.speed, t: null, k: -1 } : null;
+  const n = gw.A.n, k = S.gw.tk >= 0 && S.gw.tk < T.K ? S.gw.tk : T.K - 1, R = gwTr.R;
+  if (R.A.n !== n) return null;
+  const sl = a => a.subarray(k * n, (k + 1) * n), head = sl(T.th), qx = sl(T.tqx), qy = sl(T.tqy), b = S.gw.b;
+  const draw = new Float64Array(n), speed = new Float64Array(n).fill(NaN);
+  for (let c = 0; c < n; c++) { draw[c] = R.h0[c] - head[c]; if (Number.isFinite(qx[c]) && R.X.por[c] > 0) speed[c] = Math.hypot(qx[c], qy[c]) / (b * R.X.por[c]); }
+  return { head, qx, qy, draw, speed, t: T.t[k], k };
+}
+const gwValues = sh => sh && ({ head: sh.head, draw: sh.draw, speed: sh.speed }[S.gw.view] || sh.head);
+const SEQ_GW = lut(['#061a2b', '#0b3550', '#11577c', '#1d7fa8', '#2fa4c7', '#7cc8de', '#d4eef5']); // head and speed: one hue, dark → light
+const DRAW_GW = lut(['#1a1205', '#3e2b0a', '#6b4a0f', '#a06c12', '#d28e05', '#f0bd4f', '#fff1cf']); // drawdown: how far the water level fell
+const gwLut = () => S.gw.view === 'draw' ? DRAW_GW : SEQ_GW;
+function gwRange() {
+  const sh = gwShown(); if (!sh) return;
+  if (S.gw.view === 'speed') { grange = [0, percentileAbs(sh.speed, 0.99) || 1e-9]; return; }
+  // head: over the steady and the test's states, so the colours do not jump while scrubbing through time
+  let lo = Infinity, hi = -Infinity;
+  const take = a => { for (const v of a) if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } };
+  // drawdown: the cone is logarithmic, so its top sits in the wells' own cells: stretch the colours up to the deepest
+  // drawdown outside them (at the test's last moment, so the colours hold still while scrubbing)
+  if (S.gw.view === 'draw') { const T = gwTr && S.gw.mode === 'pump' ? gwTr.R.tr : null, n = gw.A.n, last = T ? Float64Array.from({ length: n }, (_, c) => gwTr.R.h0[c] - T.th[(T.K - 1) * n + c]) : sh.draw;
+    take(sh.draw); const { nx } = gw.A.g, near = gw.X.wells.map(w => [w.c % nx, Math.floor(w.c / nx)]); let top = 0;
+    for (let c = 0; c < n; c++) if (Number.isFinite(last[c]) && !near.some(([i, j]) => Math.abs(c % nx - i) <= 1 && Math.abs(Math.floor(c / nx) - j) <= 1)) top = Math.max(top, last[c]);
+    hi = top > 0 ? top : hi; lo = Math.min(lo, 0); }
+  else { take(sh.head); if (gw.h0) take(gw.h0); }
+  if (!(hi - lo > 1e-9 * Math.max(1, Math.abs(hi)))) { const m = Number.isFinite(lo) ? lo : 0; lo = m - 1; hi = m + 1; }
+  grange = [lo, hi];
+}
+// ---- exact solutions
+// Thiem for a well anywhere in a circular aquifer held at h_R on its rim (method of images: the image sits at R²/e
+// beyond the rim): s = Q/(2πT)·ln(e·|x − x_i| / (R·|x − x_w|)), which is ln(R/r) for a well at the centre.
+function thiemExact(cs, x, y, wx, wy) {
+  const ex = wx - cs.cx, ey = wy - cs.cy, e = Math.hypot(ex, ey), r = Math.hypot(x - wx, y - wy);
+  const ratio = e < 1e-9 * cs.R ? cs.R / r : (e * Math.hypot(x - (cs.cx + ex * cs.R * cs.R / (e * e)), y - (cs.cy + ey * cs.R * cs.R / (e * e)))) / (cs.R * r);
+  return cs.hR - cs.Q / (2 * Math.PI * cs.T) * Math.log(ratio);
+}
+function detectGwCase() {
+  const sd = S.gw.sides, wells = S.gw.wells, med = SOIL[S.gw.soil], b = S.gw.b, pump = S.gw.mode === 'pump', rch0 = !S.gw.rch && S.shapes.every(sh => !sh.rc);
+  if (!med || med.lake || med.barrier) return null;
+  // Thiem: a lake filling the box, a disc of one soil on it, one well in the disc (steady)
+  if (!pump && wells.length === 1 && S.shapes.length === 2 && rch0) {
+    const [o, d] = S.shapes, cd = circleOf(d), so = SOIL[soilOf(d)], w = wells[0];
+    if (isLake(o) && isBox(o, 0, 0, S.W, S.H) && cd && !so.lake && !so.barrier && Math.hypot(w.x - cd.cx, w.y - cd.cy) < 0.5 * cd.R && w.Q
+      && cd.cx - cd.R > -1e-6 * S.W && cd.cy - cd.R > -1e-6 * S.H && cd.cx + cd.R < S.W * (1 + 1e-6) && cd.cy + cd.R < S.H * (1 + 1e-6)) {
+      const T = so.K * b;
+      return { kind: 'thiem', badge: 'exact', cx: cd.cx, cy: cd.cy, R: cd.R, hR: o.hd ?? 10, Q: w.Q / 1000, T, rw: w.rw || 0.15, soil: so.name,
+        name: 'Well in a circular aquifer (Thiem)', formula: `A disc of ${so.name.toLowerCase()} (T = K·b = ${fmtE(T)} m²/s) of radius R = ${fmtLen(cd.R)}, held at h_R = ${fmtHead(o.hd ?? 10)} all round its rim by the lake, with a well pumping Q = ${fmtFlow(w.Q / 1000)}: h(r) = h_R − Q/(2πT)·ln(R/r) (Thiem 1906; off-centre wells by an image well beyond the rim). The point well is compared from R/10 outwards; the bore by Peaceman's equivalent radius.` };
+    }
+  }
+  // Theis: one well in a uniform aquifer at rest (no shapes, no recharge, every fixed side at one level), the test run
+  const fixed = sd.filter(s => s.t === 1);
+  if (pump && wells.length === 1 && !S.shapes.length && !S.gw.rch && sd.every(s => s.t !== 2 || !s.a) && new Set(fixed.map(s => s.a)).size <= 1 && wells[0].Q) {
+    const w = wells[0], T = med.K * b, Sc = med.Ss * b;
+    return { kind: 'theis', badge: 'exact', transient: true, T, S: Sc, Q: w.Q / 1000, rw: w.rw || 0.15, soil: med.name,
+      name: 'Pumping test (Theis)', formula: `A well pumping Q = ${fmtFlow(w.Q / 1000)} since t = 0 from ${med.name.toLowerCase()} (T = ${fmtE(T)} m²/s, storativity S = S_s·b = ${fmtE(Sc)}), initially level: drawdown s(r, t) = Q/(4πT)·W(u), u = r²S/(4Tt), the Theis well function W = E₁ (Theis 1935). Exact for an endless aquifer, so each time counts only while the box sides are still too far to be felt (the nearest image well adds < 0.1%).` };
+  }
+  // layers between two fixed-head sides (no wells, no lakes): in series across the flow, side by side along it, or one soil with recharge
+  if (!wells.length && S.shapes.every(sh => !isLake(sh) && !SOIL[soilOf(sh)].barrier)) {
+    for (const [p, q, ax] of [[0, 1, 'x'], [2, 3, 'y']]) {
+      const o = ax === 'x' ? [2, 3] : [0, 1], L = ax === 'x' ? S.W : S.H, Wd = ax === 'x' ? S.H : S.W;
+      if (sd[p].t !== 1 || sd[q].t !== 1 || sd[o[0]].t !== 0 || sd[o[1]].t !== 0) continue;
+      const rchs = new Set([S.gw.rch || 0, ...S.shapes.map(sh => sh.rc != null ? sh.rc : S.gw.rch || 0)]);
+      const series = S.shapes.map(sh => { const xs = sh.pts.map(v => v[0]), ys = sh.pts.map(v => v[1]), [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        return ax === 'x' ? (isBox(sh, x0, 0, x1, S.H) ? [x0, x1] : null) : (isBox(sh, 0, y0, S.W, y1) ? [y0, y1] : null); });
+      const along = S.shapes.map(sh => { const xs = sh.pts.map(v => v[0]), ys = sh.pts.map(v => v[1]), [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        return ax === 'x' ? (isBox(sh, 0, y0, S.W, y1) ? [y0, y1] : null) : (isBox(sh, x0, 0, x1, S.H) ? [x0, x1] : null); });
+      const h1 = sd[p].a, h2 = sd[q].a;
+      const layersOf = (bands, len) => { const cuts = [...new Set([0, len, ...bands.flat()].map(v => Math.min(len, Math.max(0, v))))].sort((a, c) => a - c), out = [];
+        for (let k = 0; k + 1 < cuts.length; k++) { const a = cuts[k], c = cuts[k + 1]; if (c - a <= 1e-12 * len) continue; const m = 0.5 * (a + c); let s = -1;
+          for (let i = bands.length - 1; i >= 0; i--) if (bands[i][0] < m && m < bands[i][1]) { s = i; break; }
+          const so = s >= 0 ? SOIL[soilOf(S.shapes[s])] : med, last = out[out.length - 1];
+          if (last && last.K === so.K) last.b = c; else out.push({ a, b: c, K: so.K, name: so.name.toLowerCase() }); }
+        return out; };
+      if (!S.shapes.length || (rchs.size === 1 && [...rchs][0] && S.shapes.every(sh => soilOf(sh) === S.gw.soil))) {
+        const R = (S.gw.rch || 0) * MMYR, T = med.K * b;
+        if (!R && h1 === h2) continue;
+        return { kind: 'mound', badge: 'exact', p, q, ax, L, Wd, T, R, h1, h2, ex: s => h1 + (h2 - h1) * s / L + R * s * (L - s) / (2 * T),
+          name: R ? 'Recharge between two rivers (groundwater mound)' : 'Uniform flow between two rivers', formula: `${med.name} (T = ${fmtE(T)} m²/s) between fixed heads ${fmtHead(h1)} (${SIDE_NAMES[p]}) and ${fmtHead(h2)} (${SIDE_NAMES[q]}), the other sides no-flow${R ? `, recharge ${fmtE(S.gw.rch)} mm/year` : ''}: h(s) = h₁ + (h₂ − h₁)·s/L${R ? ' + R·s(L − s)/(2T), a parabola: the water table bulges between the rivers and the recharge drains to both' : ', a straight line'} (Dupuit).` };
+      }
+      if (rchs.size !== 1 || [...rchs][0]) continue;
+      if (series.every(Boolean)) {
+        const layers = layersOf(series, L), res = layers.reduce((a, l) => a + (l.b - l.a) / (l.K * b), 0), qx = (h1 - h2) / res;
+        if (h1 === h2) continue;
+        const ex = s => { let h = h1; for (const l of layers) { const e = Math.min(s, l.b) - l.a; if (e <= 0) break; h -= qx * e / (l.K * b); if (s <= l.b) break; } return h; };
+        const g = dims(S.N), hc = ax === 'x' ? g.dx : g.dy, onFaces = layers.every(l => Math.abs(l.a / hc - Math.round(l.a / hc)) < 1e-6);
+        return { kind: 'series', badge: 'exact', p, q, ax, L, Wd, h1, h2, layers, ex, Qex: qx * Wd, onFaces,
+          name: `${layers.length > 1 ? 'Layers in series' : 'Uniform flow'} between two rivers`, formula: `Fixed heads ${fmtHead(h1)} (${SIDE_NAMES[p]}) and ${fmtHead(h2)} (${SIDE_NAMES[q]}), the other sides no-flow, ${layers.length} layer${layers.length > 1 ? 's' : ''} across the flow (${layers.map(l => `${l.name}, ${fmtLen(l.b - l.a)}`).join('; ')}): the same flow q = Δh/Σ(Lᵢ/Tᵢ) crosses every layer, so the head falls most steeply in the poorest conductor (Darcy in series, like resistors). Total flow ${fmtFlow(qx * Wd)}.` };
+      }
+      if (along.every(Boolean)) {
+        const layers = layersOf(along, Wd), Qex = layers.reduce((a, l) => a + l.K * b * (l.b - l.a), 0) * (h1 - h2) / L;
+        if (h1 === h2) continue;
+        return { kind: 'parallel', badge: 'exact', p, q, ax, L, Wd, h1, h2, layers, ex: s => h1 + (h2 - h1) * s / L, Qex,
+          name: 'Layers side by side along the flow', formula: `Fixed heads ${fmtHead(h1)} and ${fmtHead(h2)} on the ${SIDE_NAMES[p]} and ${SIDE_NAMES[q]} sides, ${layers.length} strips along the flow (${layers.map(l => l.name).join(', ')}): the head falls in a straight line in all of them, and each carries q = K·b·Δh/L, so the coarse strips carry most of the water (in parallel, like resistors). Total flow ${fmtFlow(Qex)}.` };
+      }
+    }
+  }
+  return null;
+}
+// observation points of a Theis test: the probes ≥ 2 cells from the well, or one at a tenth of the way to the nearest side
+function theisObs(cs, A) {
+  const w = S.gw.wells[0], c0 = cellAt(A, w.x, w.y), { nx, dx, dy } = A.g, wx = (c0 % nx + 0.5) * dx, wy = (Math.floor(c0 / nx) + 0.5) * dy;
+  let pts = S.probes.filter(p => Math.hypot(p.x - wx, p.y - wy) >= 2 * Math.max(dx, dy)).map((p, k) => ({ x: p.x, y: p.y, name: `P${S.probes.indexOf(p) + 1}` })).slice(0, 4);
+  if (!pts.length) { const db = Math.min(wx, S.W - wx, wy, S.H - wy); pts = [{ x: Math.min(S.W, wx + Math.max(0.1 * db, 3 * dx)), y: wy, name: 'auto point' }]; }
+  return { wx, wy, pts };
+}
+function gwError(cs, R) {
+  const { nx, dx, dy } = R.A.g, n = R.A.n, xy = c => [(c % nx + 0.5) * dx, (Math.floor(c / nx) + 0.5) * dy];
+  if (cs.kind === 'thiem') {
+    const w = R.X.wells[0], [wx, wy] = xy(w.c), rmin = cs.R / 10, sref = cs.Q / (2 * Math.PI * cs.T) * Math.log(10);
+    let e = 0;
+    for (let c = 0; c < n; c++) { if (!Number.isFinite(R.head[c]) || Number.isFinite(R.X.hv[c])) continue; const [x, y] = xy(c);
+      if (Math.hypot(x - cs.cx, y - cs.cy) >= cs.R || Math.hypot(x - wx, y - wy) < rmin) continue; e = Math.max(e, Math.abs(R.head[c] - thiemExact(cs, x, y, wx, wy))); }
+    const bore = R.wells[0][1], bex = thiemExact(cs, wx + cs.rw, wy, wx, wy), sb = cs.hR - bex, eb = Math.abs(bore - bex) / sb;
+    // the classic two-observation-well reading of a pumping test: T from the heads at R/10 and R/2
+    const hAt = r => interpCells(R.A, R.head, wx + r, wy, c => Number.isFinite(R.head[c])), r1 = cs.R / 10, r2 = cs.R / 2, Test = cs.Q * Math.log(r2 / r1) / (2 * Math.PI * (hAt(r2) - hAt(r1)));
+    const lakeQ = R.F[0];
+    return { main: e / sref, label: 'max head error beyond R/10, of the drawdown there', bore: eb, Test,
+      extra: `${fmtLen(e)} at worst, against a drawdown of ${fmtLen(sref)} at R/10. In the bore (r_w = ${fmtLen(cs.rw)}): ${fmtHead(bore)} vs Thiem's ${fmtHead(bex)} (<b>${(100 * eb).toPrecision(2)}%</b> of its ${fmtLen(sb)} drawdown): the well's cell averages over ${fmtLen(dx)}, so its head is lifted to the bore with Peaceman's equivalent radius r_eq = ${fmtLen(PEACEMAN(dx, dy))}. Thiem's two-well formula on the heads at R/10 and R/2 gives T = ${fmtE(Test)} m²/s vs ${fmtE(cs.T)} (${(100 * Math.abs(Test / cs.T - 1)).toPrecision(2)}%). All ${fmtFlow(cs.Q)} pumped comes in from the lake: ${fmtFlow(lakeQ)}.` };
+  }
+  if (cs.kind === 'theis') {
+    const T = R.tr; if (!T) return null;
+    const o = theisObs(cs, R.A), mirror = [[-o.wx, o.wy], [2 * S.W - o.wx, o.wy], [o.wx, -o.wy], [o.wx, 2 * S.H - o.wy]], pre = cs.Q / (4 * Math.PI * cs.T);
+    let e = 0, smax = 0, used = 0, tLast = NaN; const curves = [];
+    for (const p of o.pts) {
+      const r = Math.hypot(p.x - o.wx, p.y - o.wy), rimg = Math.min(...mirror.map(([x, y]) => Math.hypot(p.x - x, p.y - y))), cv = { name: p.name, r, t: [], s: [], ex: [] };
+      T.t.forEach((t, k) => {
+        const u = r * r * cs.S / (4 * cs.T * t), ex = pre * W.ws_theis_w(u), img = pre * W.ws_theis_w(rimg * rimg * cs.S / (4 * cs.T * t));
+        const s = R.h0 ? interpCells(R.A, R.h0, p.x, p.y, c => Number.isFinite(R.h0[c])) - interpCells(R.A, T.th.subarray(k * R.A.n, (k + 1) * R.A.n), p.x, p.y, c => Number.isFinite(R.h0[c])) : NaN;
+        cv.t.push(t); cv.s.push(s); cv.ex.push(ex);
+        if (img > 1e-3 * ex || !(ex > 0)) return;
+        e = Math.max(e, Math.abs(s - ex)); smax = Math.max(smax, ex); used++; tLast = Number.isFinite(tLast) ? Math.max(tLast, t) : t;
+      });
+      curves.push(cv);
+    }
+    const bore = T.wells[T.K - 1][0][1], h0w = interpCells(R.A, R.h0, o.wx, o.wy, c => Number.isFinite(R.h0[c])), sb = h0w - bore, sbx = pre * W.ws_theis_w(cs.rw * cs.rw * cs.S / (4 * cs.T * T.t[T.K - 1]));
+    if (!used) return { main: NaN, label: '', curves, extra: 'The box sides are felt before the drawdown reaches the observation point: make the box larger or the test shorter.' };
+    return { main: e / smax, label: `max drawdown error, of the largest (${o.pts.map(p => p.name).join(', ')})`, curves, tLast,
+      extra: `${fmtLen(e)} at worst over ${used} comparisons, against drawdowns up to ${fmtLen(smax)}; compared up to t = ${fmtTime(tLast)}${tLast < T.t[T.K - 1] * 0.999 ? ` (later the box sides start to be felt: the nearest image well would add more than 0.1%)` : ''}. In the bore at the end: ${fmtLen(sb)} vs Theis ${fmtLen(sbx)} (Peaceman).` };
+  }
+  // layers and mounds: along the flow axis
+  let e = 0, span = 0;
+  for (let c = 0; c < n; c++) { if (!Number.isFinite(R.head[c])) continue; const [x, y] = xy(c), s = cs.ax === 'x' ? x : y, v = cs.ex(s); e = Math.max(e, Math.abs(R.head[c] - v)); span = Math.max(span, Math.abs(v - cs.h1)); }
+  if (cs.kind === 'mound') {
+    const drained = -(R.info.sideQ[cs.p] + R.info.sideQ[cs.q]), rq = cs.R * cs.L * cs.Wd;
+    return { main: e / (span || 1), label: 'max head error, of the largest head change', extra: `${fmtLen(e)} at worst. ${cs.R ? `Recharge ${fmtFlow(rq)} drains to the two rivers: ${fmtFlow(drained)} (the water balance closes to round-off). The parabola is followed to second order.` : 'A straight line is reproduced exactly: what is left is round-off.'}` };
+  }
+  const Q = R.info.sideQ[cs.p];
+  return { main: e / (span || 1), label: 'max head error, of the head difference', Q, Qex: cs.Qex,
+    extra: `${fmtLen(e)} at worst. Flow through the box ${fmtFlow(Q)} vs exact ${fmtFlow(cs.Qex)} (${Math.abs(Q / cs.Qex - 1).toExponential(1)}). ${cs.kind === 'parallel' ? 'Strips along the flow do not mix: every one has the same straight head line.' : cs.onFaces ? 'Every layer boundary falls on a cell face, and the face rates use the harmonic mean of the two soils, so the straight lines are reproduced exactly: what is left is round-off.' : '<span class="badge warn">off-grid layer</span> A layer boundary cuts through cells, which then take one soil or the other: refine the grid or snap the layer to a cell face.'}` };
+}
+function drawGw(x0, y0, wpx, hpx) {
+  const R = gw, sh = gwShown(); if (!sh) return;
+  const { nx, ny, dx, dy } = R.A.g, vals = gwValues(sh), L = gwLut(), [lo, hi] = grange, inv = 255 / (hi - lo), mat = S.view === 'mat';
+  off.width = nx; off.height = ny;
+  const img = offCtx.createImageData(nx, ny), px = img.data;
+  for (let r2 = 0; r2 < ny; r2++) {
+    const j = ny - 1 - r2;
+    for (let i = 0; i < nx; i++) {
+      const c = j * nx + i, o = 4 * (r2 * nx + i), s = R.A.owner[c];
+      if (mat || !Number.isFinite(vals[c]) || Number.isFinite(R.X.hv[c])) {
+        const col = SOIL[s >= 0 ? soilOf(S.shapes[s]) : S.gw.soil].col, k = mat ? 1 : Number.isFinite(R.X.hv[c]) ? 0.8 : 0.55;
+        px[o] = parseInt(col.slice(1, 3), 16) * k; px[o + 1] = parseInt(col.slice(3, 5), 16) * k; px[o + 2] = parseInt(col.slice(5, 7), 16) * k; px[o + 3] = 255; continue;
+      }
+      const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv)));
+      px[o] = L[3 * q]; px[o + 1] = L[3 * q + 1]; px[o + 2] = L[3 * q + 2]; px[o + 3] = 255;
+    }
+  }
+  offCtx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = S.smooth;
+  ctx.drawImage(off, x0, y0, wpx, hpx);
+  // head contours and arrows of the flow q = −T∇h (in the aquifer; lakes hold their level, barriers have none)
+  if (!mat && (S.iso || S.hflux)) { let a = Infinity, z = -Infinity; for (const v of sh.head) if (Number.isFinite(v)) { a = Math.min(a, v); z = Math.max(z, v); } drawIsoFlux(sh.head, nx, ny, dx, dy, c => R.X.tr[c], a, z); }
+}
+function drawGwSides() {
+  ctx.font = '600 11px system-ui';
+  for (let k = 0; k < 4; k++) {
+    const [P0, Q0] = sideEnds(k), [ax, ay] = toPx(...P0), [bx, by] = toPx(...Q0), sd = S.gw.sides[k], col = GBC[sd.t].col, sel = S.sel && S.sel.side === k;
+    if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
+    ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash(sd.t === 0 ? [8, 5] : []);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
+    if (sd.t === 0 || (gw && !gw.X.sideFree[k])) continue;
+    const txt = sd.t === 1 ? `h ${fmtHead(sd.a)}` : `q ${fmtE(sd.a)} m²/s`, mx = (ax + bx) / 2, my = (ay + by) / 2, n = [[1, 0], [-1, 0], [0, -1], [0, 1]][k];
+    ctx.fillStyle = col; ctx.textAlign = k === 0 ? 'left' : k === 1 ? 'right' : 'center';
+    ctx.fillText(txt, mx + n[0] * 8, my + n[1] * 10 + (k === 3 ? 0 : 4));
+  }
+}
+function drawWells() {
+  S.gw.wells.forEach((w, k) => {
+    const [x, y] = toPx(w.x, w.y), sel = S.sel && S.sel.well === k, hot = S.hover && S.hover.well === k, inj = (w.Q || 0) < 0;
+    ctx.lineWidth = sel ? 3 : 2; ctx.strokeStyle = sel ? '#fff' : CHROME.surface; ctx.fillStyle = inj ? '#00a888' : '#e24d8b';
+    ctx.beginPath(); ctx.arc(x, y, hot || sel ? 8 : 7, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x - 3.5, y); ctx.lineTo(x + 3.5, y); if (inj) { ctx.moveTo(x, y - 3.5); ctx.lineTo(x, y + 3.5); } ctx.stroke();
+    ctx.fillStyle = CHROME.ink; ctx.font = '600 11px system-ui'; ctx.textAlign = 'left';
+    ctx.fillText(`W${k + 1} ${fmtE(Math.abs(w.Q || 0))} L/s`, x + 10, y + 4);
+  });
+}
+function setGwSide(k, obj) { S.gw.sides[k] = obj; S.touched.edges = true; S.sel = { side: k }; solveGw(); renderAll(); saveHash(); }
+const wellAt = (px, py) => S.physics === 'gw' ? S.gw.wells.findIndex(w => { const [x, y] = toPx(w.x, w.y); return Math.hypot(x - px, y - py) < 9; }) : -1;
+function addWell(x, y) {
+  if (S.gw.wells.length >= 6) { flash('Up to 6 wells.'); return; }
+  S.gw.wells.push({ x, y, Q: 5, rw: 0.15 }); S.sel = { well: S.gw.wells.length - 1 }; S.touched.edges = true;
+  solveGw(); renderAll(); saveHash();
+}
+function removeWell(k) { S.gw.wells.splice(k, 1); S.sel = null; solveGw(); renderAll(); saveHash(); }
+function setWell(k, obj) { Object.assign(S.gw.wells[k], obj); S.sel = { well: k }; solveGw(); renderAll(); saveHash(); }
+function gwStatus() {
+  if (!gw) { $('status').innerHTML = ''; return; }
+  const i = gw.info;
+  if (!i.anch) { $('status').innerHTML = '<span><b style="color:var(--crit)">not solved</b>: nothing fixes the water level. Set a side to a fixed head or draw a lake (a shape of "Lake or river"); a pocket cut off by barriers needs its own.</span>'; return; }
+  const lk = gw.X.lakes.slice(0, 4).map((l, k) => `lake ${l.s + 1} (${fmtHead(l.h)}): <b>${gw.F[k] >= 0 ? 'feeds' : 'gains'} ${fmtFlow(Math.abs(gw.F[k]))}</b>`);
+  const sq = S.gw.sides.map((sd, k) => sd.t !== 0 && gw.X.sideFree[k] ? `${SIDE_NAMES[k]} side: ${i.sideQ[k] >= 0 ? 'in' : 'out'} ${fmtFlow(Math.abs(i.sideQ[k]))}` : '').filter(Boolean);
+  const T = S.gw.mode === 'pump' && gwTr && gwTr.R.tr, sh = gwShown();
+  const tpart = S.gw.mode !== 'pump' ? [] : gwRunning ? ['<b>pumping test running…</b>'] : !T ? ['pumping test: <b>press Run test</b>'] : (() => { const k = sh.k, out = gwTr.R.tr, tot = out.stored[k] + out.side[k].reduce((a, b) => a + b, 0) + (out.F[k] || []).reduce((a, b) => a + b, 0);
+    return [`t = <b>${fmtTime(sh.t)}</b> of ${fmtTime(out.t[out.K - 1])}`, `${gwTr.R.info.tsteps} steps (BDF2), ${(gwTr.R.info.tcg / Math.max(1, gwTr.R.info.tsteps)).toFixed(1)} CG it/step`, `from storage ${fmtFlow(out.stored[k])}${tot > 0 ? ` (${(100 * out.stored[k] / tot).toFixed(0)}% of the inflow)` : ''}`, `water balance mismatch ${gwTr.R.info.tbal.toExponential(1)} (worst step)`]; })();
+  $('status').innerHTML = [i.ok ? `steady state: <b>${i.nunk}</b> unknowns, ${i.cg} CG iterations (residual ${i.res.toExponential(1)})` : '<b style="color:var(--crit)">the solve did not converge</b>', ...tpart,
+    i.pumped ? `pumped ${fmtFlow(i.pumped)}` : '', gw.rech ? `recharge ${fmtFlow(gw.rech)}` : '', ...lk, ...sq,
+    `water balance (steady) mismatch ${i.bal.toExponential(1)}`, gw.vmax ? `fastest groundwater ${fmtVel(gw.vmax)}` : ''].filter(Boolean).map(s => `<span>${s}</span>`).join('');
+}
+function gwGuide() {
+  const sd = S.gw.sides, lakes = S.shapes.filter(isLake), wells = S.gw.wells;
+  const levels = new Set([...lakes.map(s => s.hd ?? 10), ...sd.filter((s, k) => s.t === 1 && (!gw || gw.X.sideFree[k])).map(s => s.a)]);
+  const anchored = !!(gw ? gw.info.anch : lakes.length || sd.some(s => s.t === 1)), driven = levels.size >= 2 || wells.some(w => w.Q) || !!S.gw.rch || S.shapes.some(sh => sh.rc) || sd.some(s => s.t === 2 && s.a);
+  const pump = S.gw.mode === 'pump', ran = !!(gwTr && gwTr.R.tr);
+  const st = { shape: true, material: S.touched.material, edges: anchored && driven, run: !!(gw && gw.info.ok && driven && (!pump || ran)), check: !!(gw && gw.case && gw.info.ok && (!gw.case.transient || ran)) };
+  let next;
+  if (!st.material) next = { step: 'material', txt: `The whole box is an aquifer of ${SOIL[S.gw.soil].name.toLowerCase()}, ${S.gw.b} m thick. Pick its soil in the bar below the canvas; shapes you draw become zones of another soil, lakes or barriers.`, act: [`Keep ${SOIL[S.gw.soil].name.toLowerCase()}`, () => { S.touched.material = true; renderGuide(); }] };
+  else if (!anchored) next = { step: 'edges', txt: 'Fix the water level somewhere: pick Fixed head and click a side of the box, or draw a lake.', act: ['Fixed head', () => armBrush(1)] };
+  else if (!driven) next = { step: 'edges', txt: 'Everything sits at one water level, so nothing flows: place a well with the Well tool, give a side another head, or add recharge.', act: ['Place a well', () => setTool('well')] };
+  else if (!st.run) next = pump ? { step: 'run', txt: 'Press Run test: the wells switch on at t = 0 and the drawdown spreads out; scrub through time with the slider.', act: ['Run test', gwRunTest] }
+    : { step: 'run', txt: 'The head could not be solved: check that some water level is fixed in every part of the aquifer.', act: null };
+  else if (!gw.case) next = { step: 'check', txt: 'No textbook solution matches this setup: press Estimate the grid error in Check for an error band on the heads and flows, or open an example marked "exact".', act: ['Estimate the grid error', runEstimate] };
+  else next = { step: 'check', txt: gw.case.transient ? 'Compare with Theis in Check: the drawdown at the observation point against the exact curve.' : 'Compare with the exact answer in Check, then run a convergence study as the grid refines.', act: gw.case.transient ? null : ['Convergence study', runStudy] };
+  return { st, next };
+}
+function syncGwControls() {
+  $('gwView').value = S.gw.view; $('gwSoil').value = S.gw.soil; $('gwB').value = S.gw.b; $('gwRch').value = S.gw.rch || 0; $('gwMode').value = S.gw.mode;
+  $('gwDur').value = String(DURATIONS.reduce((b, d) => Math.abs(Math.log(d[0] / S.gw.tEnd)) < Math.abs(Math.log(b / S.gw.tEnd)) ? d[0] : b, DURATIONS[0][0]));
+  $('smoothGw').checked = S.gw.smooth !== false; $('newSoil').value = S.gw.newSoil || 'gravel';
+  const T = S.gw.mode === 'pump' && gwTr && gwTr.R.tr;
+  $('gwPump').style.display = S.gw.mode === 'pump' ? '' : 'none';
+  $('gwTime').max = T ? T.K - 1 : 0; $('gwTime').value = T ? (S.gw.tk >= 0 ? S.gw.tk : T.K - 1) : 0; $('gwTime').disabled = !T;
+  $('gwTimeTxt').textContent = T ? `t = ${fmtTime(T.t[S.gw.tk >= 0 ? S.gw.tk : T.K - 1])}` : gwRunning ? 'running…' : 'not run yet';
+  $('gwRun').disabled = gwRunning;
+}
+
 // ---------------------------------------------------------------- drawing
 const off = document.createElement('canvas'), offCtx = off.getContext('2d');
 const rgbOf = (L, v, [lo, hi]) => { const q = Math.max(0, Math.min(255, Math.round((v - lo) / (hi - lo) * 255))); return `rgb(${L[3 * q]},${L[3 * q + 1]},${L[3 * q + 2]})`; };
@@ -1463,6 +1830,7 @@ function draw() {
   ctx.fillText(`${fmtLen(S.W)} × ${fmtLen(S.H)} · grid lines every ${fmtLen(step)}${S.physics === 'flow' && buoyOn() ? ' · gravity ↓ (warm rises)' : ''}`, x0, y0 - 8);
 
   if (S.physics === 'elec') { if (elec) drawElec(x0, y0, wpx, hpx); }
+  else if (S.physics === 'gw') { if (gw) drawGw(x0, y0, wpx, hpx); }
   else if (S.physics === 'flow' && fA && fu) drawFlow(x0, y0, wpx, hpx);
   else if (cur && cur.nb > 0) {
     if (showSolidField()) drawSolid();
@@ -1493,12 +1861,12 @@ function draw() {
     }
   }
   // edges, coloured by the condition of the current physics (in air flow obstacle edges are walls)
-  const COLS = S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : HBC;
+  const COLS = S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : S.physics === 'gw' ? GBC : HBC;
   S.shapes.forEach((sh, s) => {
     sh.pts.forEach((p, e) => {
       const q = sh.pts[(e + 1) % sh.pts.length], sel = S.sel && S.sel.s === s && S.sel.e === e;
       const [ax, ay] = toPx(...p), [bx, by] = toPx(...q);
-      const bc = S.physics === 'solid' ? sh.edges[e].m : S.physics === 'flow' ? { t: 0 } : S.physics === 'elec' ? { t: isCond(sh) ? 1 : 0 } : sh.edges[e];
+      const bc = S.physics === 'solid' ? sh.edges[e].m : S.physics === 'flow' ? { t: 0 } : S.physics === 'elec' ? { t: isCond(sh) ? 1 : 0 } : S.physics === 'gw' ? { t: isLake(sh) ? 1 : 0 } : sh.edges[e];
       if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); }
       ctx.strokeStyle = COLS[bc.t].col; ctx.lineWidth = sel ? 4 : bc.t ? 3 : 1.5;
       if (showSolidField()) ctx.setLineDash([5, 4]); // undeformed outline
@@ -1514,6 +1882,7 @@ function draw() {
   });
   if (S.physics === 'flow') drawSides();
   if (S.physics === 'elec') drawElecSides();
+  if (S.physics === 'gw') { drawGwSides(); drawWells(); }
   drawHover();
   if (S.draft) {
     const pts = S.draft.preview || S.draft.pts;
@@ -1544,6 +1913,7 @@ let v3 = null, is3D = false, dirty3D = true, last3D = 0;
 const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const elecFmt = () => S.elec.view === 'phi' ? fmtV : fmtEf;
 function legendInfo() {
+  if (S.physics === 'gw') return gw && S.view === 'field' ? { lut: gwLut(), lo: grange[0], hi: grange[1], fmt: S.gw.view === 'speed' ? fmtVel : v => `${v.toPrecision(4)} m`, title: $('gwView').selectedOptions[0].text } : null;
   if (S.physics === 'elec') return elec && S.view === 'field' ? { lut: elecLut(), lo: erange[0], hi: erange[1], fmt: elecFmt(), title: $('elecView').selectedOptions[0].text } : null;
   if (S.physics === 'flow') return fA ? { lut: flowLut(), lo: frange[0], hi: frange[1], fmt: ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed), title: $('flowView').selectedOptions[0].text } : null;
   if (S.physics === 'solid') return showSolidField() ? { lut: curLut(), lo: srange[0], hi: srange[1], fmt: S.solid.view === 'disp' ? fmtLen : fmtPa, title: $('solidView').selectedOptions[0].text } : null;
@@ -1558,6 +1928,8 @@ function depthInfo() {
     text: '<b>Plane strain</b>: a <b>long body</b> held so it cannot stretch along its length (a dam, a tunnel lining, a long beam between walls). Every slice deforms the same way.' };
   if (S.physics === 'elec') return { depth: 1.2 * big, word: 'long, every slice the same',
     text: '<b>2D electrostatics</b> is the same in every slice along z: <b>long</b> electrodes, cables, strips and plates. The coloured slice on the back wall is the result; the metal conductors run the full depth; charges and capacitances are per metre of length.' };
+  if (S.physics === 'gw') return { depth: 0.08 * big, word: `aquifer ${S.gw.b} m thick (drawn thicker)`,
+    text: `<b>Groundwater</b> in a confined aquifer seen from above: a layer of soil ${S.gw.b} m thick between impermeable beds, with the same head through its thickness (Dupuit). The coloured slice is the result; lakes and barriers run through the whole layer; wells are screened over all of it.` };
   if (S.physics === 'flow') return { depth: 0.7 * big, word: 'every slice the same',
     text: '<b>2D flow</b> is the same in every slice along z: the middle of a <b>long channel</b>, or flow past a <b>long pipe or wing</b>. The coloured slice on the back wall is the result; the particles drift with the flow at every depth; obstacles run the full depth; the glass walls are the sides of the box.' };
   return { depth: 1.8 * big, word: 'long, every slice the same',
@@ -1578,6 +1950,13 @@ function scene3D() {
     mesh = View3D.grid({ nx, ny, depth, face: -depth, node: (i, j) => [i * dx, j * dy], extrude: c => !Number.isFinite(elec.ex[c]),
       color: c => {
         if (!Number.isFinite(vals[c]) || S.view === 'mat') { const s = elec.A.owner[c]; return s >= 0 ? hexRgb(MAT[S.shapes[s].mat].col).map(v => v * 0.7) : [26, 26, 26]; }
+        const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
+      } });
+  } else if (S.physics === 'gw' && gw && gwShown()) {
+    const { nx, ny, dx, dy } = gw.A.g, vals = gwValues(gwShown()), L = gwLut(), [lo, hi] = grange, inv = 255 / (hi - lo);
+    mesh = View3D.grid({ nx, ny, depth, face: -depth, node: (i, j) => [i * dx, j * dy], extrude: c => Number.isFinite(gw.X.hv[c]) || !(gw.X.tr[c] > 0),
+      color: c => {
+        if (!Number.isFinite(vals[c]) || Number.isFinite(gw.X.hv[c]) || S.view === 'mat') { const s = gw.A.owner[c]; return hexRgb(SOIL[s >= 0 ? soilOf(S.shapes[s]) : S.gw.soil].col).map(v => v * 0.7); }
         const q = Math.max(0, Math.min(255, Math.round((vals[c] - lo) * inv))); return [L[3 * q], L[3 * q + 1], L[3 * q + 2]];
       } });
   } else if (S.physics === 'solid' && showSolidField()) {
@@ -1601,14 +1980,15 @@ function scene3D() {
   for (const [x, y] of [[0, 0], [W3, 0], [W3, H3], [0, H3]]) seg([x, y, 0], [x, y, -depth], grey);
   const glass = { pos: [], col: [], nrm: [] };
   const gquad = (a, b, c, d, n, rgb) => { for (const v of [a, b, c, a, c, d]) { glass.pos.push(...v); glass.col.push(...rgb); glass.nrm.push(...n); } };
-  if (S.physics === 'flow' || S.physics === 'elec') {
-    const corners = [[[0, 0], [0, H3]], [[W3, 0], [W3, H3]], [[0, 0], [W3, 0]], [[0, H3], [W3, H3]]], nn = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]], SL = S.physics === 'elec' ? EBC : FBC;
-    (S.physics === 'elec' ? S.elec.sides : S.flow.sides).forEach((sd, k) => {
+  if (S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw') {
+    const corners = [[[0, 0], [0, H3]], [[W3, 0], [W3, H3]], [[0, 0], [W3, 0]], [[0, H3], [W3, H3]]], nn = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]], SL = S.physics === 'elec' ? EBC : S.physics === 'gw' ? GBC : FBC;
+    (S.physics === 'elec' ? S.elec.sides : S.physics === 'gw' ? S.gw.sides : S.flow.sides).forEach((sd, k) => {
       const [[ax, ay], [bx, by]] = corners[k], sel = S.sel && S.sel.side === k;
       gquad([ax, ay, 0], [bx, by, 0], [bx, by, -depth], [ax, ay, -depth], nn[k], sel ? [1, 1, 1] : hexRgb(SL[sd.t].col).map(v => v / 255));
       if (sel) { seg([ax, ay, zf], [bx, by, zf], white); seg([ax, ay, zb], [bx, by, zb], white); seg([ax, ay, 0], [ax, ay, -depth], white); seg([bx, by, 0], [bx, by, -depth], white); }
     });
   }
+  if (S.physics === 'gw') S.gw.wells.forEach(w => { seg([w.x, w.y, zf], [w.x, w.y, zb], [0.89, 0.3, 0.55]); seg([w.x, w.y, zf], [w.x, w.y, depth * 0.6], [0.89, 0.3, 0.55]); });
   const sel = S.sel && S.sel.s != null && S.shapes[S.sel.s];
   if (sel) {
     const pts = sel.pts, n = pts.length;
@@ -1632,7 +2012,7 @@ function scene3D() {
     labels.push({ p: [x, H3 * 0.86, 0], text: 'gravity', color: '#d28e05' });
   }
   if (sel) { const c = sel.pts.reduce((a, p) => [a[0] + p[0] / sel.pts.length, a[1] + p[1] / sel.pts.length], [0, 0]); labels.push({ p: [c[0], c[1], zf], text: describeHit(S.sel), color: '#ffffff' }); }
-  if ((S.physics === 'flow' || S.physics === 'elec') && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
+  if ((S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw') && S.sel && S.sel.side != null) { const k = S.sel.side, c = [[0, H3 / 2], [W3, H3 / 2], [W3 / 2, 0], [W3 / 2, H3]][k]; labels.push({ p: [c[0], c[1], -depth / 2], text: describeHit(S.sel), color: '#ffffff' }); }
   return { bounds: { W: W3, H: H3, depth }, solid: mesh, glass: { pos: new Float32Array(glass.pos), col: new Float32Array(glass.col), nrm: new Float32Array(glass.nrm) }, lines, labels, legend: legendInfo(), caption: di.text };
 }
 // particles through the whole depth of the flow box: each keeps its own z and follows the current flow field (which is
@@ -1873,26 +2253,33 @@ function niceStep(raw) { const p = 10 ** Math.floor(Math.log10(raw)), f = raw / 
 function drawLegend() {
   const lb = $('legendBar'), c2 = lb.getContext('2d'), h = lb.height, w = lb.width, cr = cv.getBoundingClientRect();
   c2.clearRect(0, 0, w, h);
-  if (!S.shapes.length && S.physics !== 'flow' && S.physics !== 'elec') return;
+  if (!S.shapes.length && S.physics !== 'flow' && S.physics !== 'elec' && S.physics !== 'gw') return;
   if (S.physics === 'elec' && !elec) return;
-  const matLegend = S.physics !== 'flow' && (S.view === 'mat' || (S.physics === 'solid' && !solid));
+  if (S.physics === 'gw' && !gw) return;
+  if (S.physics === 'gw' && S.view === 'mat') {
+    const used = [...new Set([S.gw.soil, ...S.shapes.map(soilOf)])];
+    ctx.font = '12px system-ui'; ctx.textAlign = 'right';
+    used.forEach((m, i) => { const y = 18 + i * 18, x = cr.width - 12; ctx.fillStyle = SOIL[m].col; ctx.fillRect(x - 12, y - 9, 12, 12); ctx.fillStyle = CHROME.ink; ctx.fillText(SOIL[m].name, x - 18, y + 1); });
+    return;
+  }
+  const matLegend = S.physics !== 'flow' && S.physics !== 'gw' && (S.view === 'mat' || (S.physics === 'solid' && !solid));
   if (matLegend) {
     const used = [...new Set(S.shapes.map(s => s.mat))];
     ctx.font = '12px system-ui'; ctx.textAlign = 'right';
     used.forEach((m, i) => { const y = 18 + i * 18, x = cr.width - 12; ctx.fillStyle = MAT[m].col; ctx.fillRect(x - 12, y - 9, 12, 12); ctx.fillStyle = CHROME.ink; ctx.fillText(MAT[m].name + (S.physics === 'solid' && MAT[m].fluid ? ' (not solid)' : ''), x - 18, y + 1); });
     return;
   }
-  const fl = S.physics === 'flow', el = S.physics === 'elec';
-  const L = fl ? flowLut() : el ? elecLut() : curLut(), rg = fl ? frange : el ? erange : S.physics === 'solid' ? srange : range;
+  const fl = S.physics === 'flow', el = S.physics === 'elec', gwp = S.physics === 'gw';
+  const L = fl ? flowLut() : el ? elecLut() : gwp ? gwLut() : curLut(), rg = fl ? frange : el ? erange : gwp ? grange : S.physics === 'solid' ? srange : range;
   for (let y = 0; y < h; y++) { const q = Math.round(255 * (1 - y / (h - 1))); c2.fillStyle = `rgb(${L[3 * q]},${L[3 * q + 1]},${L[3 * q + 2]})`; c2.fillRect(0, y, w, 1); }
   const r = lb.getBoundingClientRect();
   ctx.fillStyle = CHROME.ink2; ctx.font = '11px system-ui'; ctx.textAlign = 'right';
   const lx = r.left - cr.left - 4;
-  const fmt = el ? elecFmt() : fl ? ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed)
+  const fmt = gwp ? (S.gw.view === 'speed' ? fmtVel : v => `${v.toPrecision(4)} m`) : el ? elecFmt() : fl ? ({ p: fmtPa, vort: v => v.toPrecision(3) + ' 1/s', temp: v => v.toPrecision(4) + ' °C' }[S.flow.view] || fmtSpeed)
     : S.physics === 'solid' ? (S.solid.view === 'disp' ? fmtLen : fmtPa) : v => v.toPrecision(4) + ' °C';
   for (let k = 0; k <= 4; k++) { const v = rg[1] - (rg[1] - rg[0]) * k / 4, y = r.top - cr.top + r.height * k / 4; ctx.fillText(fmt(v), lx, y + 4); }
   ctx.fillStyle = CHROME.ink;
-  ctx.fillText(el ? $('elecView').selectedOptions[0].text : fl ? $('flowView').selectedOptions[0].text : S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
+  ctx.fillText(gwp ? $('gwView').selectedOptions[0].text : el ? $('elecView').selectedOptions[0].text : fl ? $('flowView').selectedOptions[0].text : S.physics === 'solid' ? $('solidView').selectedOptions[0].text : 'temperature', cr.width - 10, 16);
 }
 
 // ---------------------------------------------------------------- charts
@@ -2004,7 +2391,12 @@ function drawPlot() {
     drawChart(el, { series, ylabel: 'drag c_D, lift c_L', hover: chartHover.probeChart, empty: 'Run to see the forces' });
     return;
   }
-  if (S.physics === 'solid' || S.physics === 'elec') {
+  if (S.physics === 'gw' && S.gw.mode === 'pump' && gwTr && gwTr.R.tr) {
+    const d = gwTimeSeries(), series = d.cols.map((cl, k) => ({ name: cl.name, color: cl.exact ? '#9c9c9c' : SERIES[k % SERIES.length], pts: d.t.map((t, i) => [Math.log10(t), cl.v[i]]).filter(([, y]) => Number.isFinite(y)) }));
+    drawXY(el, { series, xlabel: 'log₁₀ time since pumping began (s)', ylabel: 'drawdown s (m)' });
+    return;
+  }
+  if (S.physics === 'solid' || S.physics === 'elec' || S.physics === 'gw') {
     const f = S.probes.length ? fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)) : null, key = viewKey();
     drawXY(el, { series: f ? [{ name: 'probes', color: SERIES[0], dots: true, pts: S.probes.map((p, k) => [k + 1, f[key][k]]).filter(([, y]) => Number.isFinite(y)) }] : [], xlabel: 'probe number', ylabel: KEY_LABEL[key] });
     return;
@@ -2094,6 +2486,7 @@ function renderStatus() {
       `max divergence ${fmtE(fget(5))} 1/s`, `change rate ${fmtE(steady)} (→ 0 when steady)`, ...heatStatus()].map(s => `<span>${s}</span>`).join('');
     return;
   }
+  if (S.physics === 'gw') { gwStatus(); return; }
   if (S.physics === 'elec') {
     if (!elec) { $('status').innerHTML = ''; return; }
     const i = elec.info;
@@ -2128,11 +2521,12 @@ function renderStatus() {
 let flashTimer;
 function flash(msg) { $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
 function setHint() {
-  $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' || S.physics === 'elec' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
+  $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw' ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
     select: `Click to select · drag a shape to move it · right-click anything for options · Ctrl+Z undoes.`, rect: 'Drag to draw a rectangle. Right-click or Esc cancels.',
     circle: 'Drag from the centre to draw a circle. Right-click or Esc cancels.', poly: 'Click corners; click the first corner, press Enter or right-click to close. Esc cancels.',
     probe: 'Click to place a probe (up to 6). Click a probe to remove it.',
-    line: 'Drag a line to plot the result along it (up to 3 lines). Click a line to remove it.' }[S.tool];
+    line: 'Drag a line to plot the result along it (up to 3 lines). Click a line to remove it.',
+    well: 'Click to place a well (up to 6), or click a well to select it. Set its pumping rate in the Inspector.' }[S.tool];
 }
 
 // ---------------------------------------------------------------- guide (steps + next)
@@ -2171,6 +2565,7 @@ function elecGuide() {
 function guideState() {
   if (S.physics === 'flow') return flowGuide();
   if (S.physics === 'elec') return elecGuide();
+  if (S.physics === 'gw') return gwGuide();
   const heat = S.physics === 'heat', hasShape = S.shapes.length > 0;
   const loaded = S.shapes.some(s => s.edges.some(e => e.m.t >= 3)) || S.solid.gravity || S.solid.thermal !== 'none';
   const supported = S.shapes.some(s => s.edges.some(e => e.m.t === 1 || e.m.t === 2));
@@ -2198,25 +2593,26 @@ function guideState() {
 function renderGuide() {
   const { st, next } = guideState();
   document.querySelectorAll('#steps button').forEach(b => { b.classList.toggle('done', !!st[b.dataset.step]); b.classList.toggle('cur', next.step === b.dataset.step); });
-  $('runStepName').textContent = S.physics === 'solid' || S.physics === 'elec' ? 'Solve' : 'Run';
+  $('runStepName').textContent = S.physics === 'solid' || S.physics === 'elec' || (S.physics === 'gw' && S.gw.mode !== 'pump') ? 'Solve' : S.physics === 'gw' ? 'Run test' : 'Run';
   if ($('nextTxt').textContent !== next.txt) {
     $('nextTxt').textContent = next.txt;
     $('nextAct').innerHTML = '';
     if (next.act) { const b = document.createElement('button'); b.className = 'primary'; b.textContent = next.act[0]; b.onclick = next.act[1]; $('nextAct').appendChild(b); }
   }
-  $('empty').style.display = S.shapes.length || S.physics === 'flow' || S.physics === 'elec' ? 'none' : 'grid';
+  $('empty').style.display = S.shapes.length || S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw' ? 'none' : 'grid';
 }
 document.querySelectorAll('#steps button').forEach(b => b.onclick = () => {
   ({ shape: () => setTool('rect'), material: () => { setTool('select'); if (S.shapes.length) { S.sel = { s: 0 }; renderSel(); } }, edges: () => armBrush(1),
-    run: () => { if (S.physics !== 'solid' && S.physics !== 'elec') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
+    run: () => { if (S.physics === 'gw') { if (S.gw.mode === 'pump') gwRunTest(); } else if (S.physics !== 'solid' && S.physics !== 'elec') toggleRun(); }, check: () => $('valBody').scrollIntoView({ behavior: 'smooth' }) })[b.dataset.step]();
 });
 
 // ---------------------------------------------------------------- brush (edge condition palette)
-const bcList = () => S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : HBC;
+const bcList = () => S.physics === 'solid' ? MBC : S.physics === 'flow' ? FBC : S.physics === 'elec' ? EBC : S.physics === 'gw' ? GBC : HBC;
 function renderBrush() {
   const L = bcList();
   $('brush').firstElementChild.textContent = S.physics === 'flow' ? 'Box sides: pick a condition, then click a side of the box (obstacles are always walls)'
-    : S.physics === 'elec' ? 'Box sides: pick a condition, then click a side of the box (metal shapes hold their own potential)' : 'Edge conditions: pick one, then click edges to apply it';
+    : S.physics === 'elec' ? 'Box sides: pick a condition, then click a side of the box (metal shapes hold their own potential)'
+    : S.physics === 'gw' ? 'Box sides: pick a condition, then click a side of the box (lakes hold their own water level)' : 'Edge conditions: pick one, then click edges to apply it';
   $('brushChips').innerHTML = L.map((b, i) => `<button class="chip ${S.brush && S.brush.t === i ? 'on' : ''}" data-b="${i}" title="Paint: ${b.name}"><i style="background:${b.col}"></i>${b.name}</button>`).join(' ');
   $('brushChips').querySelectorAll('[data-b]').forEach(el => el.onclick = () => armBrush(+el.dataset.b));
   const p = $('brushParams');
@@ -2234,6 +2630,7 @@ function armBrush(t) {
 }
 function paintSide(k) {
   if (S.physics === 'elec') { setElecSide(k, { t: S.brush.t, a: S.brush.a }); return; }
+  if (S.physics === 'gw') { setGwSide(k, { t: S.brush.t, a: S.brush.a }); return; }
   const o = S.flow.sides[k], air = t => t === 1 || t === 2, same = air(o.t) === air(S.brush.t) && o.t !== 4 && S.brush.t !== 4;
   S.flow.sides[k] = { t: S.brush.t, a: S.brush.a, T: same ? o.T ?? (air(S.brush.t) ? 20 : null) : air(S.brush.t) ? 20 : null };
   pairPeriodic(k);
@@ -2249,13 +2646,67 @@ function paintEdge(s, e) {
 }
 
 // ---------------------------------------------------------------- panels
-function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); syncFlowControls(); dirty3D = true; }
+function renderAll() { renderSel(); renderVal(); renderProbes(); renderBrush(); renderGuide(); syncFlowControls(); syncGwControls(); dirty3D = true; }
 function bcForm(list, e, idp) {
   const v = ([key, n, unit, title]) => `<label class="row">${n} <span><input type="number" step="any" id="${idp}${key}" value="${e[key]}" title="${title}"> ${unit}</span></label>`;
-  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : S.physics === 'flow' || S.physics === 'elec' ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
+  return `<label class="row">${S.physics === 'solid' ? 'Support / load' : S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw' ? 'Side condition' : 'Heat condition'} <select id="${idp}t">${list.map((b, i) => `<option value="${i}" ${i === e.t ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>` + (list[e.t].p || []).map(v).join('');
+}
+// the Inspector in the groundwater tab: a side of the box, a well, or a shape (its soil, recharge, or a lake's level)
+function renderGwSel(b, sel) {
+  if (sel && sel.side != null) {
+    const k = sel.side, sd = S.gw.sides[k], Lr = k < 2 ? S.H : S.W;
+    b.className = 'small';
+    b.innerHTML = `<div class="muted">The ${SIDE_NAMES[k]} side of the box, length ${fmtLen(Lr)}</div>` + bcForm(GBC, sd, 'g_') + `<div class="muted">${[
+      'No flow: no water crosses it. Use it for a groundwater divide, a rock wall, or a symmetry line.',
+      'Held at this water level: a river or lake along the side, or a boundary far enough away that pumping does not change it.',
+      'A fixed inflow per metre of side (m³/s per m): regional groundwater arriving from upstream.'][sd.t]}${gw && sd.t !== 0 && gw.X.sideFree[k] ? ` Through it now: ${gw.info.sideQ[k] >= 0 ? 'in' : 'out'} ${fmtFlow(Math.abs(gw.info.sideQ[k]))}.` : ''}</div>`;
+    $('g_t').onchange = () => { const t = +$('g_t').value; setGwSide(k, t === sd.t ? { ...sd } : GBC[t].def()); };
+    if ($('g_a')) $('g_a').onchange = () => setGwSide(k, { ...sd, a: +$('g_a').value });
+    return true;
+  }
+  if (sel && sel.well != null && S.gw.wells[sel.well]) {
+    const k = sel.well, w = S.gw.wells[k], c = gw ? gw.X.wells[k] : null, wh = gw && gw.wells[k], req = gw ? PEACEMAN(gw.A.g.dx, gw.A.g.dy) : NaN;
+    const dead = c && (Number.isFinite(gw.X.hv[c.c]) || !(gw.X.tr[c.c] > 0));
+    b.className = 'small';
+    b.innerHTML = `<div class="muted">Well W${k + 1} at (${fmtLen(w.x)}, ${fmtLen(w.y)})</div>
+      <label class="row">Pumping rate <span><input type="number" step="any" id="w_Q" value="${w.Q || 0}"> L/s</span></label>
+      <label class="row">Bore radius <span><input type="number" step="any" id="w_rw" value="${w.rw || 0.15}"> m</span></label>
+      <label class="row">x <span><input type="number" step="any" id="w_x" value="${+w.x.toPrecision(6)}"> m</span></label>
+      <label class="row">y <span><input type="number" step="any" id="w_y" value="${+w.y.toPrecision(6)}"> m</span></label>
+      <div class="muted">${dead ? '<span class="badge warn">not pumping</span> It sits in a lake or a barrier, where there is no aquifer to pump from.' : `Positive takes water out, negative injects it. ${wh && Number.isFinite(wh[1]) ? `Steady head in the bore <b>${fmtHead(wh[1])}</b>${gw.h0 ? `, a drawdown of <b>${fmtLen(gw.h0[c.c] - wh[1])}</b>` : ''}; its cell (${fmtLen(gw.A.g.dx)} across) averages ${fmtHead(wh[0])}: the bore is found with Peaceman's equivalent radius r_eq = ${fmtLen(req)}.` : ''}`}</div>
+      <div style="margin-top:6px"><button id="w_del">Remove the well</button></div>`;
+    $('w_Q').onchange = () => setWell(k, { Q: +$('w_Q').value });
+    $('w_rw').onchange = () => setWell(k, { rw: Math.max(0.01, +$('w_rw').value) });
+    $('w_x').onchange = () => setWell(k, { x: Math.min(S.W, Math.max(0, +$('w_x').value)) });
+    $('w_y').onchange = () => setWell(k, { y: Math.min(S.H, Math.max(0, +$('w_y').value)) });
+    $('w_del').onclick = () => removeWell(k);
+    return true;
+  }
+  if (!sel || sel.s == null || sel.e != null || !S.shapes[sel.s]) {
+    if (!sel || !S.shapes[sel.s]) { b.className = 'small muted'; b.innerHTML = `Click a shape to set its soil, a side of the box for its condition, or a well for its pumping rate. The box is ${SOIL[S.gw.soil].name.toLowerCase()} (set in the bar below the canvas).`; return true; }
+    S.sel = sel = { s: sel.s };
+  }
+  const sh = S.shapes[sel.s], key = soilOf(sh), so = SOIL[key], lakeIdx = gw ? gw.X.lakes.findIndex(l => l.s === sel.s) : -1;
+  b.className = 'small';
+  b.innerHTML = `<div class="muted">Shape ${sel.s + 1}: ${sh.pts.length} edges</div>
+    <label class="row">Soil <select id="s_soil">${soilOptions(key)}</select></label>
+    <div class="muted">${so.lake ? `A lake or river: its water level holds the head along its whole outline.${lakeIdx >= 0 && Number.isFinite(gw.F[lakeIdx]) ? ` It ${gw.F[lakeIdx] >= 0 ? '<b>feeds</b> the aquifer' : '<b>gains</b> from the aquifer'} ${fmtFlow(Math.abs(gw.F[lakeIdx]))} in the steady state.` : ''}`
+      : so.barrier ? 'A barrier: no water passes through it (sheet piles, a slurry wall, a clay core).'
+      : `K = ${fmtK(so.K)} (${fmtE(so.K * 86400)} m/day), so T = K·b = ${fmtE(so.K * S.gw.b)} m²/s; specific storage ${fmtE(so.Ss)} /m, porosity ${so.n}.`}</div>
+    ${so.lake ? `<label class="row">Water level <span><input type="number" step="any" id="s_hd" value="${sh.hd ?? 10}"> m</span></label>`
+      : so.barrier ? '' : `<label class="row">Recharge <span><input type="number" step="any" id="s_rc" value="${sh.rc ?? ''}" placeholder="${S.gw.rch || 0}"> mm/year</span></label><div class="muted">Rain that soaks through to the aquifer. Empty: the same as the box (${S.gw.rch || 0} mm/year).</div>`}
+    <div class="small muted" style="margin-top:4px">Source: ${SRC.GW.split(';')[0]}.</div>
+    <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button id="s_front">Bring to front</button><button id="s_del">Delete shape</button></div>`;
+  $('s_soil').onchange = () => { sh.soil = $('s_soil').value; S.touched.material = true; apply(true); };
+  if ($('s_hd')) $('s_hd').onchange = () => { sh.hd = +$('s_hd').value; S.touched.edges = true; apply(true); };
+  if ($('s_rc')) $('s_rc').onchange = () => { const v = $('s_rc').value.trim(); sh.rc = v === '' ? null : +v; apply(true); };
+  $('s_del').onclick = () => { S.shapes.splice(sel.s, 1); S.sel = null; apply(false); };
+  $('s_front').onclick = () => { S.shapes.push(...S.shapes.splice(sel.s, 1)); S.sel = { s: S.shapes.length - 1 }; apply(false); };
+  return true;
 }
 function renderSel() {
   const b = $('selBody'), sel = S.sel;
+  if (S.physics === 'gw' && renderGwSel(b, sel)) return;
   if (sel && sel.side != null && S.physics === 'elec') {
     const k = sel.side, sd = S.elec.sides[k], Lr = k < 2 ? S.H : S.W;
     b.className = 'small';
@@ -2354,6 +2805,9 @@ const VIEW_TXT = {
   e_emag: 'Colours show the <b>field strength |E|</b>, how steeply the potential falls (V/m): strong where conductors are close together or sharp, weak inside a good dielectric.',
   e_ex: 'Colours show <b>Ex</b>, the field along x: positive pushes a positive charge to the right.',
   e_ey: 'Colours show <b>Ey</b>, the field along y: positive pushes a positive charge upwards.',
+  g_head: 'Colours show the <b>head h</b>: the level water would rise to in a pipe pushed down into the aquifer (metres). Groundwater flows downhill in head, across the head contours (tick them to see the lines), fastest where they crowd.',
+  g_draw: 'Colours show the <b>drawdown</b>: how far the wells have lowered the head below where it stood without them. The cone of depression is deepest at the wells and fades with distance.',
+  g_speed: 'Colours show the <b>seepage speed</b>: how fast the water itself moves through the pores, v = q/n, the Darcy flux over the porosity. Even in gravel it is metres per day, not per second.',
 };
 function renderRead() {
   const b = $('readBody'); if (!b) return;
@@ -2385,6 +2839,29 @@ function renderRead() {
       if (pk && pk.g.kind === 'div') L.push('The grid error estimate shows this peak <b>keeps growing</b> as the grid refines: it sits at a sharp inside corner or a point load, where the exact stress is infinite. Real corners are slightly rounded; read stresses a little away from it.');
     }
     L.push(`Largest displacement <b>${fmtLen(dmax)}</b>${dmax ? `, drawn ×${fmtE(defFactor())} so it is visible` : ''}: small next to the part, as linear elasticity assumes.`);
+  } else if (S.physics === 'gw') {
+    if (!gw || !gw.info.ok) { b.innerHTML = '<span class="muted">Fix a water level (a side of the box or a lake) and add a well, recharge or a second level to see what the flow means.</span>'; return; }
+    const sh = gwShown(), A = gw.A, b0 = S.gw.b, T = S.gw.mode === 'pump' && gwTr && gwTr.R.tr;
+    L.push(VIEW_TXT['g_' + S.gw.view] || '');
+    if (S.gw.mode === 'pump') L.push(T ? `This is the pumping test at <b>t = ${fmtTime(sh.t)}</b> after the wells switched on (drag the time slider). Before that the aquifer stood at its unpumped steady state.` : 'Press <b>Run test</b> to switch the wells on at t = 0 and watch the drawdown spread. Until then this is the steady state the test would end in (t → ∞).');
+    gw.X.wells.slice(0, 3).forEach((w, k) => {
+      const Q = (S.gw.wells[k].Q || 0) / 1000; if (!Q || !(gw.X.tr[w.c] > 0) || Number.isFinite(gw.X.hv[w.c])) return;
+      const bore = T ? T.wells[sh.k][k][1] : gw.wells[k][1], h0 = gw.h0 ? gw.h0[w.c] : NaN, s0 = h0 - bore;
+      L.push(`Well W${k + 1} ${Q > 0 ? 'pumps' : 'injects'} <b>${fmtFlow(Math.abs(Q))}</b>: the water in its bore stands at ${fmtHead(bore)}, a ${Q > 0 ? 'drawdown' : 'rise'} of <b>${fmtLen(Math.abs(s0))}</b>${Number.isFinite(s0) && Math.abs(s0) > b0 ? ` <span class="badge warn">more than the aquifer is thick</span> A real confined aquifer would start to drain (become unconfined) long before: this model does not do that.` : ''}. Its cell is ${fmtLen(A.g.dx)} across, far wider than the ${fmtLen(S.gw.wells[k].rw || 0.15)} bore, so the bore head comes from the cell's with Peaceman's equivalent radius.`);
+    });
+    if (T) {
+      const k = sh.k, w0 = gw.X.wells[0], so = SOIL[w0 && gw.A.owner[w0.c] >= 0 ? soilOf(S.shapes[gw.A.owner[w0.c]]) : S.gw.soil];
+      if (so && so.K) { const Tm = so.K * b0, Sc = so.Ss * b0, R = 1.5 * Math.sqrt(Tm * sh.t / Sc);
+        L.push(`The cone of depression has spread about <b>${fmtLen(R)}</b> (Cooper–Jacob radius of influence 1.5√(Tt/S), T = ${fmtE(Tm)} m²/s, S = ${fmtE(Sc)}): it keeps growing until it reaches enough water (a lake, a river, a fixed-head side) to supply the wells.`); }
+      const out = gwTr.R.tr, tot = out.stored[k] + out.side[k].reduce((a, c) => a + c, 0) + (out.F[k] || []).reduce((a, c) => a + c, 0);
+      if (tot > 0) L.push(`Where the pumped water comes from now: <b>${(100 * out.stored[k] / tot).toFixed(0)}%</b> out of storage (the aquifer's water decompressing as the head falls), the rest from the sides${out.F[k] && out.F[k].length ? ' and lakes' : ''}. Early on it is nearly all storage; in the steady state none.`);
+    } else {
+      const inLake = gw.F.reduce((a, f) => a + Math.max(0, f), 0), pumped = gw.info.pumped;
+      if (pumped > 0 && inLake > 0) L.push(`Of the ${fmtFlow(pumped)} pumped, <b>${fmtFlow(inLake)}</b> is drawn in from lakes and rivers (induced infiltration): in the long run a well mostly captures water that would otherwise have reached a river, or pulls it out of one.`);
+      if (gw.rech) L.push(`Recharge adds ${fmtFlow(gw.rech)} over the aquifer (${fmtE(S.gw.rch || 0)} mm/year on the box); in the steady state it all leaves again through the sides, lakes and wells.`);
+    }
+    const sp = T ? sh.speed : gw.speed; let vm = 0, vc = -1; for (let c = 0; c < A.n; c++) if (sp[c] > vm) { vm = sp[c]; vc = c; }
+    if (vc >= 0) L.push(`Fastest groundwater <b>${fmtVel(vm)}</b> at ${at(A, vc)}${S.gw.wells.length ? ', next to a well, where all the flow converges' : ''}: a tracer would take about ${fmtTime(Math.max(S.W, S.H) / 4 / Math.max(vm, 1e-30))} to cover a quarter of the box at that speed.`);
   } else if (S.physics === 'elec') {
     if (!elec || !elec.info.ok) { b.innerHTML = '<span class="muted">Fix a potential (a side of the box or a metal shape) and give something another potential to see what the field means.</span>'; return; }
     L.push(VIEW_TXT['e_' + S.elec.view] || '');
@@ -2413,12 +2890,24 @@ function renderRead() {
   }
   L.push(estimate && estimate.key === estKey() ? 'How far to trust the numbers: see the grid error estimate in Check.'
     : S.physics === 'elec' ? `How far to trust the numbers: ${elec.case ? 'the Check panel compares with the exact answer' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that the charges add up to zero (Gauss's law).`
+    : S.physics === 'gw' ? `How far to trust the numbers: ${gw.case ? 'the Check panel compares with the exact answer' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that the water in equals the water out. The soils are typical values: real aquifers vary over orders of magnitude, so the pattern is more trustworthy than the exact metres.`
     : S.physics !== 'flow' ? ((S.physics === 'heat' ? caseInfo : solid && solid.case && solid.case.kind !== 'hint') ? 'How far to trust the numbers: the Check panel compares with the exact answer.' : 'How far to trust the numbers: press <b>Estimate the grid error</b> in Check.')
     : `How far to trust the numbers: ${flowCase && flowCase.kind !== 'hint' ? 'the Check panel compares with reference results' : 'press <b>Estimate the grid error</b> in Check'}; the status bar checks that air in equals air out.`);
   b.innerHTML = L.filter(Boolean).map(x => `<p style="margin:4px 0">${x}</p>`).join('');
 }
 function renderCheck() {
   const b = $('valBody');
+  if (S.physics === 'gw') {
+    const cs = gw && gw.case;
+    if (!gw || !gw.info.ok) { if (!jobBusy()) $('studyBody').innerHTML = ''; b.innerHTML = '<div class="small muted">Nothing solved yet: fix a water level somewhere (a side or a lake).</div>'; return; }
+    if (!cs) { b.innerHTML = '<div class="small muted">No exact solution matches this setup. The water balance (wells, recharge, lakes and sides add up to zero) is still checked in the status bar, and the grid error can still be estimated below. Examples marked <span class="badge ok">exact</span> compare with textbook answers (Thiem, Theis).</div>'; estimateButton(); return; }
+    const e = cs.transient ? (gwTr && gwTr.R.tr ? gwError(cs, gwTr.R) : null) : gw.err;
+    b.innerHTML = `<div class="small"><span class="badge ok">exact solution</span> ${cs.name}</div><div class="small muted" style="margin:4px 0">${cs.formula}</div>` +
+      (!e ? '<div class="small muted">Press <b>Run test</b> to compare the drawdown with Theis.</div>'
+        : `<div class="big">${!Number.isFinite(e.main) ? '–' : e.main < 1e-6 ? e.main.toExponential(1) : (100 * e.main).toPrecision(2) + '%'} <span class="small muted">${e.label}</span></div><div class="small">${e.extra}</div>`);
+    if (cs.transient) { if (e) estimateButton(); } else studyButton();
+    return;
+  }
   if (S.physics === 'elec') {
     const cs = elec && elec.case, e = elec && elec.err;
     if (!elec || !elec.info.ok) { if (!jobBusy()) $('studyBody').innerHTML = ''; b.innerHTML = '<div class="small muted">Nothing solved yet: fix a potential somewhere (a side or a metal shape).</div>'; return; }
@@ -2570,9 +3059,9 @@ function flowJob(A, cs) {
 }
 
 async function runStudy() {
-  const heat = S.physics === 'heat', el = S.physics === 'elec';
+  const heat = S.physics === 'heat', el = S.physics === 'elec', gwp = S.physics === 'gw';
   if (jobBusy()) return;
-  if (heat ? !caseInfo || caseInfo.model : el ? !(elec && elec.case && elec.info.ok) : !(solid && solid.case && solid.case.kind !== 'hint')) return;
+  if (heat ? !caseInfo || caseInfo.model : el ? !(elec && elec.case && elec.info.ok) : gwp ? !(gw && gw.case && !gw.case.transient && gw.info.ok) : !(solid && solid.case && solid.case.kind !== 'hint')) return;
   S.running = false; setPlay(); studying = true;
   const t = heat ? (get(0) > 0 ? get(0) : 0.02 * Math.min(S.W, S.H) ** 2 / caseInfo.alpha) : 0;
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N].filter(N => { const g = dims(N); return g.nx * g.ny <= 90000; });
@@ -2595,6 +3084,9 @@ async function runStudy() {
       } else if (el) {
         const R = await elecSolveJob(A, onp), e = elecError(elec.case, R);
         st.rows.push({ N, n: R.info.nunk, max: e.main });
+      } else if (gwp) {
+        const R = await gwSolveJob(A, onp, false), e = gwError(gw.case, R);
+        st.rows.push({ N, n: R.info.nunk, max: e.main, bore: e.bore });
       } else {
         let Tf = null;
         if (solid.case.kind === 'tstrip') Tf = (await runJob('heat', heatJob(A, true), onp)).T;
@@ -2609,10 +3101,13 @@ async function runStudy() {
     return null;
   }
   studying = false; study = st;
-  const k = el ? elec.case.kind : solid && solid.case && solid.case.kind;
+  const k = el ? elec.case.kind : gwp ? gw.case.kind : solid && solid.case && solid.case.kind;
   $('studyBody').innerHTML = table() + `<div class="small muted">${heat ? 'Order ≈ 2: the error drops about 4× each time the cells halve in size (second-order finite volumes).'
     : k === 'plates' ? (elec.case.charged ? 'Order ≈ 2: a charged layer bends the potential into a parabola, which the cells follow to second order.' : 'Exact on every grid (layer boundaries on cell faces): in each layer the potential is a straight line, which finite volumes reproduce exactly. What is left is round-off.')
     : k === 'coax' ? (S.elec.smooth === false ? 'Staircase conductors: the error shrinks only slowly and unevenly, because each grid cuts the circles into different steps. Tick smooth conductors for second order.' : 'About second order: the conductors\' true outlines are used where they cut between cell centres (Shortley–Weller), not a staircase. The order wobbles a little because every grid cuts the circles differently.')
+    : k === 'thiem' ? `Order ≈ 2 in the head beyond R/10: the point well's near field shrinks with the cells, and the lake's round rim is placed where it cuts between cell centres (Shortley–Weller). The bore head, through Peaceman's radius, stays within ${st.rows.map(r => (100 * r.bore).toPrecision(2) + '%').join(', ')} of Thiem's.`
+    : k === 'series' || k === 'parallel' ? 'Exact on every grid (layer boundaries on cell faces): in each soil the head is a straight line, and the face rates use the harmonic mean of the two soils. What is left is round-off.'
+    : k === 'mound' ? (gw.case.R ? 'Order ≈ 2: the recharge bends the head into a parabola, which the cells follow to second order.' : 'Exact on every grid: a straight head line is reproduced exactly.')
     : k === 'patch' ? 'Uniform stress is reproduced exactly on every grid (the "patch test"): what is left is round-off.'
     : k === 'bending' ? 'Order ≈ 2: the elements bend exactly; the small error comes from applying the smooth end moment face by face.'
     : k === 'bimetal' ? 'Exact on every grid: away from the free ends the bimetal formula is the exact plane-stress solution and the elements bend exactly, so what is left is the solver tolerance.'
@@ -2627,7 +3122,7 @@ async function runStudy() {
 // band of the user's grid (N). Validated in the self-test and core/tests/grid_estimate.rs on cases
 // whose answer is known (copper plate, L-bracket corner; heated box, heated channel, cavity).
 const gci = WSJobs.gci;
-const estKey = () => JSON.stringify(stateObj()) + '|' + (S.physics === 'flow' || S.physics === 'elec' ? '' : get(0) + '|' + steadied);
+const estKey = () => JSON.stringify(stateObj()) + '|' + (S.physics === 'flow' || S.physics === 'elec' ? '' : S.physics === 'gw' ? !!(S.gw.mode === 'pump' && gwTr) : get(0) + '|' + steadied);
 const flowEstimable = () => !(flowCase && ['hint', 'tg', 'pchannel'].includes(flowCase.kind));
 function estimateButton(append) {
   if (estimate && estimate.key !== estKey()) estimate = null;
@@ -2673,6 +3168,21 @@ async function estimateQuantities(A, onp, cs) {
     q.push({ name: 'largest displacement', unit: 'm', v: dm });
     S.probes.forEach((p, k) => q.push({ name: `von Mises stress at P${k + 1}`, unit: 'Pa', v: interpCells(A, vm, p.x, p.y, c => Number.isFinite(vm[c])) }));
     q.push({ name: 'peak von Mises stress', unit: 'Pa', v: R.vmax, peak: true });
+  } else if (S.physics === 'gw') {
+    const pump = S.gw.mode === 'pump' && !!gwTr, R = await gwSolveJob(A, onp, pump);
+    if (!R.info.ok) { q.failed = 'the water level is not fixed anywhere'; return q; }
+    const any = c => Number.isFinite(R.head[c]), last = pump && R.tr ? R.tr.K - 1 : -1;
+    R.X.wells.slice(0, 3).forEach((w, k) => { if (!(R.X.tr[w.c] > 0)) return; const bore = last >= 0 ? R.tr.wells[last][k][1] : R.wells[k][1];
+      q.push({ name: `drawdown in the bore of W${k + 1}${last >= 0 ? ' at the end of the test' : ''}`, unit: 'm', v: R.h0[w.c] - bore }); });
+    S.probes.forEach((p, k) => {
+      if (last >= 0) { const h = R.tr.th.subarray(last * A.n, (last + 1) * A.n); q.push({ name: `drawdown at P${k + 1} at the end of the test`, unit: 'm', v: interpCells(A, R.h0, p.x, p.y, any) - interpCells(A, h, p.x, p.y, any) }); }
+      else q.push({ name: `head at P${k + 1}`, unit: 'm', v: interpCells(A, R.head, p.x, p.y, any) });
+    });
+    R.X.lakes.slice(0, 3).forEach((l, k) => q.push({ name: `flow from lake ${l.s + 1} into the aquifer`, unit: 'L/s', v: R.F[k] * 1000 }));
+    const sides = R.info.sideQ.reduce((a, v, k) => a + (S.gw.sides[k].t === 1 ? v : 0), 0);
+    if (S.gw.sides.some(s => s.t === 1)) q.push({ name: 'flow in through the fixed-head sides', unit: 'L/s', v: sides * 1000 });
+    q.push({ name: 'fastest seepage speed (cell centres)', unit: 'm/day', v: R.vmax * 86400, peak: true });
+    return q;
   } else if (S.physics === 'elec') {
     const R = await elecSolveJob(A, onp);
     if (!R.info.ok) { q.failed = 'the potential is not fixed anywhere'; return q; }
@@ -2746,7 +3256,8 @@ function fmtQ(v, unit, digits = 6) {
   const a = Math.abs(v);
   if (unit === '') return v.toPrecision(digits);
   if (unit === 'W/m') return v.toPrecision(digits) + ' W/m';
-  if (['V', 'V/m', 'F/m', 'C/m', 'J/m'].includes(unit)) return fmtSI(v, unit, digits);
+  if (['V', 'V/m', 'F/m', 'C/m', 'J/m', 'L/s'].includes(unit)) return fmtSI(v, unit, digits);
+  if (unit === 'm/day') return v.toPrecision(digits) + ' m/day';
   if (unit === 'm/s') { const [d, u] = a >= 1 ? [1, 'm/s'] : a >= 0.01 ? [0.01, 'cm/s'] : [1e-3, 'mm/s']; return (v / d).toPrecision(digits) + ' ' + u; }
   if (unit === 'Pa') { const [d, u] = a >= 1e9 ? [1e9, 'GPa'] : a >= 1e6 ? [1e6, 'MPa'] : a >= 1e3 ? [1e3, 'kPa'] : a >= 1 || a === 0 ? [1, 'Pa'] : [1e-3, 'mPa']; return (v / d).toPrecision(digits) + ' ' + u; }
   const [d, u] = a >= 1 ? [1, 'm'] : a >= 1e-3 ? [1e-3, 'mm'] : a >= 1e-6 ? [1e-6, 'µm'] : [1e-9, 'nm']; return (v / d).toPrecision(digits) + ' ' + u;
@@ -2771,7 +3282,7 @@ function estimateHtml(es) {
 }
 async function runEstimate() {
   if (jobBusy()) return;
-  if (S.physics === 'flow' ? !flow || !flowEstimable() : S.physics === 'elec' ? !(elec && elec.info.ok) : !cur || !cur.nb) return;
+  if (S.physics === 'flow' ? !flow || !flowEstimable() : S.physics === 'elec' ? !(elec && elec.info.ok) : S.physics === 'gw' ? !(gw && gw.info.ok) : !cur || !cur.nb) return;
   if (S.physics === 'heat' && !steadied && !(get(0) > 0)) { flash('Run first (or press Steady state): the estimate is for the moment shown.'); return; }
   const Ns = [Math.max(4, Math.round(S.N / 2)), S.N, 2 * S.N];
   if (Ns.some(N => { const g = dims(N); return g.nx * g.ny > (S.physics === 'flow' ? 160000 : 90000); })) { flash('The finer grid would be too large: pick a coarser grid first.'); return; }
@@ -2806,6 +3317,7 @@ function renderProbes() {
   $('probeList').innerHTML = S.probes.length ? S.probes.map((p, k) => {
     let val = '';
     if (solidMode && solid) { const c = cellAt(solid.A, p.x, p.y), s = solid.stress; val = Number.isFinite(s[4 * c]) ? `: von Mises ${fmtPa(s[4 * c + 3])}, σx ${fmtPa(s[4 * c])}, σy ${fmtPa(s[4 * c + 1])}` : ': outside the solid'; }
+    if (S.physics === 'gw' && gw) { const sh = gwShown(), c = cellAt(gw.A, p.x, p.y); val = Number.isFinite(sh.head[c]) ? `: head ${fmtHead(sh.head[c])}${Number.isFinite(sh.draw[c]) && S.gw.wells.length ? `, drawdown ${fmtLen(sh.draw[c])}` : ''}` : ' (in a barrier)'; }
     if (S.physics === 'elec' && elec) { const c = cellAt(elec.A, p.x, p.y); val = `: φ ${fmtV(elec.phi[c])}${Number.isFinite(elec.emag[c]) ? `, |E| ${fmtEf(elec.emag[c])}` : ' (inside a conductor)'}`; }
     if (S.physics === 'flow' && fu) { const [u, v] = fluidAt(p.x, p.y) ? velAt(p.x, p.y) : [NaN, NaN]; val = Number.isFinite(u) ? `: speed ${fmtSpeed(Math.hypot(u, v))} (u ${fmtSpeed(u)}, v ${fmtSpeed(v)})` : ': inside an obstacle'; }
     return `<div class="probe-row"><span class="dot" style="background:${SERIES[k]}"></span><span>P${k + 1} at (${fmtLen(p.x)}, ${fmtLen(p.y)})${val}</span><button data-rm="${k}" style="margin-left:auto">remove</button></div>`;
@@ -2844,6 +3356,13 @@ function fieldsAt(xs, ys) {
       let ux = 0, uy = 0; for (const [a, b] of [[i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]]) { ux += d[nd(a, b)] / 4; uy += d[nd(a, b) + 1] / 4; } return Math.hypot(ux, uy); });
     const F = { sigma_x_Pa: comp(0), sigma_y_Pa: comp(1), tau_xy_Pa: comp(2), von_Mises_Pa: comp(3), displacement_m: disp };
     for (const [key, a] of Object.entries(F)) { const o = col(key); for (let i = 0; i < n; i++) o[i] = interpCells(A, a, xs[i], ys[i], c => Number.isFinite(st[4 * c])); }
+  } else if (S.physics === 'gw') {
+    if (!gw) return null;
+    const sh = gwShown(), A = gw.A, b0 = S.gw.b, any = c => Number.isFinite(sh.head[c]), free = c => Number.isFinite(sh.qx[c]);
+    const spd = Float64Array.from(sh.speed, v => v * 86400), qx = Float64Array.from(sh.qx, v => v / b0), qy = Float64Array.from(sh.qy, v => v / b0);
+    for (const [key, a, ok] of [['h_m', sh.head, any], ['s_m', sh.draw, any], ['v_m_day', spd, free], ['qx_m_s', qx, free], ['qy_m_s', qy, free]]) {
+      const o = col(key); for (let i = 0; i < n; i++) o[i] = ok(cellAt(A, xs[i], ys[i])) ? interpCells(A, a, xs[i], ys[i], ok) : NaN;
+    }
   } else if (S.physics === 'elec') {
     if (!elec) return null;
     const R = elec, A = R.A, any = c => Number.isFinite(R.phi[c]), free = c => Number.isFinite(R.ex[c]);
@@ -2866,7 +3385,7 @@ function fieldsAt(xs, ys) {
 // samples along line k: distance s from its start, the point, and every quantity
 let lineMemo = null;
 // changes whenever the result on screen does
-const resultStamp = () => S.physics === 'heat' ? `h${get(0)}|${steadied}|${field && field.length}` : S.physics === 'elec' ? `e${elecStamp}` : S.physics === 'flow' ? `f${fget(0)}|${fget(2)}|${flow}` : `s${solidStamp}`;
+const resultStamp = () => S.physics === 'heat' ? `h${get(0)}|${steadied}|${field && field.length}` : S.physics === 'elec' ? `e${elecStamp}` : S.physics === 'gw' ? `g${gwStamp}|${gwTr ? 1 : 0}|${S.gw.tk}|${S.gw.mode}` : S.physics === 'flow' ? `f${fget(0)}|${fget(2)}|${flow}` : `s${solidStamp}`;
 function lineData(k, n = 101) {
   const l = S.lines[k]; if (!l) return null;
   const key = JSON.stringify([k, l, n, S.physics, resultStamp(), S.flow.heat]);
@@ -2882,23 +3401,36 @@ function lineSample(l, n) {
 function viewKey() {
   if (S.physics === 'heat') return 'T_C';
   if (S.physics === 'elec') return { phi: 'phi_V', emag: 'E_V_m', ex: 'Ex_V_m', ey: 'Ey_V_m' }[S.elec.view] || 'phi_V';
+  if (S.physics === 'gw') return { head: 'h_m', draw: 's_m', speed: 'v_m_day' }[S.gw.view] || 'h_m';
   if (S.physics === 'solid') return { vm: 'von_Mises_Pa', sx: 'sigma_x_Pa', sy: 'sigma_y_Pa', txy: 'tau_xy_Pa', disp: 'displacement_m' }[S.solid.view] || 'von_Mises_Pa';
   return { speed: 'speed_m_s', u: 'u_m_s', v: 'v_m_s', p: 'p_Pa', vort: 'vorticity_1_s', temp: 'T_C' }[S.flow.view] || 'speed_m_s';
 }
 const KEY_LABEL = { T_C: 'T (°C)', von_Mises_Pa: 'von Mises (Pa)', sigma_x_Pa: 'σx (Pa)', sigma_y_Pa: 'σy (Pa)', tau_xy_Pa: 'τxy (Pa)', displacement_m: 'displacement (m)',
+  h_m: 'head h (m)', s_m: 'drawdown s (m)', v_m_day: 'seepage speed (m/day)', qx_m_s: 'Darcy flux qx (m/s)', qy_m_s: 'Darcy flux qy (m/s)', s_theis_m: 'Theis drawdown (m)',
   phi_V: 'potential φ (V)', E_V_m: '|E| (V/m)', Ex_V_m: 'Ex (V/m)', Ey_V_m: 'Ey (V/m)',
   speed_m_s: 'speed (m/s)', u_m_s: 'u (m/s)', v_m_s: 'v (m/s)', p_Pa: 'pressure (Pa)', vorticity_1_s: 'vorticity (1/s)' };
 // what the plot menu offers in this physics
 function plotChoices() {
   const c = [];
-  const stat = S.physics === 'solid' || S.physics === 'elec';
-  if (!stat && S.probes.length) c.push(['time', 'probes over time']);
+  const gwT = S.physics === 'gw' && S.gw.mode === 'pump' && gwTr && gwTr.R.tr, stat = S.physics === 'solid' || S.physics === 'elec' || (S.physics === 'gw' && !gwT);
+  if (gwT && (S.probes.length || S.gw.wells.length)) c.push(['time', 'drawdown over time (log time)']);
+  else if (!stat && S.probes.length) c.push(['time', 'probes over time']);
   if (stat && S.probes.length) c.push(['time', 'probe values']);
   (S.lines || []).forEach((_, k) => c.push([`line:${k}`, `along line L${k + 1}`]));
   if (S.physics === 'flow' && S.shapes.some(isObstacle)) c.push(['force', 'drag and lift over time']);
   return c;
 }
 function plotNow() { const c = plotChoices(); return c.some(([v]) => v === S.plot) ? S.plot : c.length ? c[0][0] : 'time'; }
+// the pumping test over time: drawdown at each probe and in each well's bore, and Theis where it applies
+function gwTimeSeries() {
+  const R = gwTr.R, T = R.tr, A = R.A, n = A.n, any = c => Number.isFinite(R.h0[c]), cols = [];
+  S.probes.forEach((p, k) => { const h0 = interpCells(A, R.h0, p.x, p.y, any);
+    cols.push({ name: `P${k + 1}`, key: `P${k + 1}_drawdown_m`, v: T.t.map((_, i) => h0 - interpCells(A, T.th.subarray(i * n, (i + 1) * n), p.x, p.y, any)) }); });
+  R.X.wells.slice(0, 3).forEach((w, k) => cols.push({ name: `W${k + 1} bore`, key: `W${k + 1}_bore_drawdown_m`, v: T.t.map((_, i) => R.h0[w.c] - T.wells[i][k][1]) }));
+  const cs = gw && gw.case && gw.case.kind === 'theis' ? gw.case : null, e = cs && gwError(cs, R);
+  if (e && e.curves) e.curves.slice(0, 2).forEach(cv => cols.push({ name: `Theis ${cv.name}`, key: `${cv.name.replace(' ', '_')}_theis_m`, exact: true, v: cv.ex }));
+  return { t: T.t, cols };
+}
 // rows of the plotted data, first row the header
 function csvRows() {
   const pl = plotNow(), rows = [];
@@ -2911,7 +3443,10 @@ function csvRows() {
     rows.push(['t_s', ...fs.flatMap(b => [`body${b.s + 1}_drag_N_m`, `body${b.s + 1}_lift_N_m`, `body${b.s + 1}_cD`, `body${b.s + 1}_cL`])]);
     const qs = fs.map(b => 0.5 * fluidNow().rho * b.U * b.U * b.D);
     fhist.t.forEach((t, i) => rows.push([t, ...fs.flatMap((b, k) => { const d = (fhist.fd[k] || [])[i], l = (fhist.fl[k] || [])[i]; return [d, l, d / qs[k], l / qs[k]]; })]));
-  } else if (S.physics === 'solid' || S.physics === 'elec') {
+  } else if (S.physics === 'gw' && S.gw.mode === 'pump' && gwTr && gwTr.R.tr) {
+    const d = gwTimeSeries(); rows.push(['t_s', ...d.cols.map(cl => cl.key)]);
+    d.t.forEach((t, i) => rows.push([t, ...d.cols.map(cl => cl.v[i])]));
+  } else if (S.physics === 'solid' || S.physics === 'elec' || S.physics === 'gw') {
     const f = fieldsAt(S.probes.map(p => p.x), S.probes.map(p => p.y)); if (!f) return null;
     const keys = Object.keys(f); rows.push(['probe', 'x_m', 'y_m', ...keys]);
     S.probes.forEach((p, k) => rows.push([`P${k + 1}`, p.x, p.y, ...keys.map(key => f[key][k])]));
@@ -2932,6 +3467,7 @@ function removeProbe(k) { S.probes.splice(k, 1); hist.probes.splice(k, 1); fhist
   $('matTable').innerHTML = `<table><tr><th>material</th><th>k W/mK</th><th>ρ kg/m³</th><th>c J/kgK</th><th>E GPa</th><th>ν</th><th>α 10⁻⁶/K</th><th>yield MPa</th><th>ε_r</th><th>src</th></tr>${Object.keys(MAT).map(k => { const m = MAT[k];
     return `<tr><td>${m.name}</td><td>${m.k}</td><td>${m.rho}</td><td>${m.c}</td><td>${m.fluid ? '–' : +(m.E / 1e9).toPrecision(4)}</td><td>${m.fluid ? '–' : m.nu}</td><td>${m.fluid ? '–' : +(m.at * 1e6).toPrecision(3)}</td><td>${m.fy ? m.fy / 1e6 : m.fluid ? '–' : 'brittle'}</td><td>${m.cond ? 'metal' : m.er}</td><td>[${n(m.th)}]${m.me ? `[${n(m.me)}]` : ''}${m.es ? `[${n(m.es)}]` : ''}</td></tr>`; }).join('')}</table>
     <p class="small" style="margin-top:6px">Box fluids for air flow (300 K):</p><table><tr><th>fluid</th><th>ν m²/s</th><th>ρ kg/m³</th><th>k W/mK</th><th>c_p J/kgK</th><th>α m²/s</th><th>β 1/K</th><th>src</th></tr>${Object.values(FLUIDS).map(f => `<tr><td>${f.name}</td><td>${f.nu.toExponential(3)}</td><td>${f.rho}</td><td>${f.k}</td><td>${f.cp}</td><td>${f.alpha.toExponential(3)}</td><td>${f.beta ? f.beta.toExponential(2) : '1/T'}</td><td>[${n(f.src)}]</td></tr>`).join('')}</table>
+    <p class="small" style="margin-top:6px">Soils for groundwater [${n('GW')}] (the Groundwater tab gives each shape a soil of its own):</p><table><tr><th>soil</th><th>K m/s</th><th>K m/day</th><th>S_s 1/m</th><th>porosity</th></tr>${Object.values(SOIL).filter(so => so.K).map(so => `<tr><td>${so.name}</td><td>${so.K.toExponential(0)}</td><td>${+(so.K * 86400).toPrecision(2)}</td><td>${so.Ss.toExponential(1)}</td><td>${so.n}</td></tr>`).join('')}</table>
     <ol class="small muted" style="padding-left:18px;margin-top:6px">${refs.map(k => `<li>${SRC[k]}</li>`).join('')}</ol>`;
   $('fluid').innerHTML = Object.entries(FLUIDS).map(([k, f]) => `<option value="${k}">${f.name} (ν = ${fmtNu(f.nu)} m²/s)</option>`).join('');
 }
@@ -2949,14 +3485,15 @@ const clampPt = ([x, y]) => [Math.min(S.W, Math.max(0, x)), Math.min(S.H, Math.m
 function evtPt(e) { const r = cv.getBoundingClientRect(); return { px: e.clientX - r.left, py: e.clientY - r.top }; }
 function addShape(pts) {
   if (pts.length < 3 || Math.abs(signedArea(pts)) < 1e-12) return;
-  S.shapes.push({ pts, mat: $('newMat').value, T0: +$('newT0').value, q: 0, V: 0, rq: 0, edges: pts.map(newEdge) });
+  S.shapes.push({ pts, mat: $('newMat').value, T0: +$('newT0').value, q: 0, V: 0, rq: 0, edges: pts.map(newEdge), ...(S.physics === 'gw' ? { soil: S.gw.newSoil || 'gravel', ...(S.gw.newSoil === 'lake' ? { hd: 10 } : {}) } : {}) });
   S.sel = { s: S.shapes.length - 1 };
   apply(false);
 }
 function finishPoly() { if (S.draft && S.draft.kind === 'poly' && S.draft.pts.length >= 3) addShape(S.draft.pts); S.draft = null; }
 function pick(px, py) {
   let best = 9, hit = null;
-  if (S.physics === 'flow' || S.physics === 'elec') { // box sides first; obstacle edges select their shape
+  if (S.physics === 'gw') { const k = wellAt(px, py); if (k >= 0) return { well: k }; }
+  if (S.physics === 'flow' || S.physics === 'elec' || S.physics === 'gw') { // box sides first; obstacle edges select their shape
     for (let k = 0; k < 4; k++) { const [P0, Q0] = sideEnds(k), d = segDist(px, py, toPx(...P0), toPx(...Q0)); if (d < best) { best = d; hit = { side: k }; } }
     if (hit) return hit;
     const [x, y] = fromPx(px, py);
@@ -2984,6 +3521,8 @@ cv.addEventListener('pointerdown', e => {
     if (S.brush && hit && hit.side != null) { paintSide(hit.side); return; }
     if (S.brush && S.physics === 'flow' && hit) flash('Obstacle edges are always walls: paint the sides of the box.');
     if (S.brush && S.physics === 'elec' && hit) flash('Shapes set their own potential (metals) or permittivity: paint the sides of the box.');
+    if (S.brush && S.physics === 'gw' && hit && hit.side == null) flash('Shapes set their own soil or water level: paint the sides of the box.');
+    if (hit && hit.well != null) { S.sel = hit; renderSel(); renderGuide(); return; }
     if (S.brush && hit && hit.e != null) { paintEdge(hit.s, hit.e); return; }
     S.sel = hit; if (hit && hit.e == null) S.touched.material = true;
     if (!S.brush && hit && hit.s != null) {
@@ -2999,6 +3538,11 @@ cv.addEventListener('pointerdown', e => {
     const [x, y] = clampPt(w);
     S.probes.push({ x, y }); hist.probes.push(hist.t.map(() => NaN)); fhist.probes.push(fhist.t.map(() => NaN)); if (hist.t.length) hist.probes[S.probes.length - 1][hist.t.length - 1] = probeValue({ x, y });
     renderProbes(); saveHash(); return;
+  }
+  if (S.tool === 'well') {
+    const k = wellAt(px, py);
+    if (k >= 0) { S.sel = { well: k }; renderSel(); return; }
+    const [x, y] = clampPt(S.snap ? p : w); addWell(x, y); return;
   }
   if (S.tool === 'line') {
     const k = lineAt(px, py);
@@ -3030,6 +3574,7 @@ cv.addEventListener('pointermove', e => {
       if (S.physics === 'solid' && solid) { const s = solid.stress; val = Number.isFinite(s[4 * c]) ? `von Mises ${fmtPa(s[4 * c + 3])} · σx ${fmtPa(s[4 * c])} · σy ${fmtPa(s[4 * c + 1])} · ` : ''; }
       else if (S.physics !== 'flow' && S.physics !== 'elec') val = fmtT(field[c]) + ' · ';
     }
+    if (S.physics === 'gw' && gw) { const sh = gwShown(), cg = cellAt(gw.A, w[0], w[1]); val = Number.isFinite(sh.head[cg]) ? `h ${fmtHead(sh.head[cg])}${S.gw.wells.length && Number.isFinite(sh.draw[cg]) ? ` · drawdown ${fmtLen(sh.draw[cg])}` : ''}${Number.isFinite(sh.speed[cg]) ? ` · ${fmtVel(sh.speed[cg])}` : ''} · ` : ''; }
     if (S.physics === 'elec' && elec) { const ce = cellAt(elec.A, w[0], w[1]); val = `φ ${fmtV(elec.phi[ce])}${Number.isFinite(elec.emag[ce]) ? ` · |E| ${fmtEf(elec.emag[ce])}` : ' (conductor)'} · `; }
     if (S.physics === 'flow' && fu && fluidAt(w[0], w[1])) {
       const [u, v] = velAt(w[0], w[1]), pc = cellAt(fA, w[0], w[1]);
@@ -3037,7 +3582,7 @@ cv.addEventListener('pointermove', e => {
       void pc;
     }
     hv.style.display = 'block'; hv.style.left = (px + 14) + 'px'; hv.style.top = (py + 14) + 'px';
-    const line = S.physics === 'elec' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : mediumNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
+    const line = S.physics === 'gw' ? `${val}${SOIL[own >= 0 ? soilOf(S.shapes[own]) : S.gw.soil].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'elec' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : mediumNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : S.physics === 'flow' ? `${val}${own >= 0 ? MAT[S.shapes[own].mat].name : fluidNow().name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : own >= 0 ? `${val}${MAT[S.shapes[own].mat].name} · (${fmtLen(w[0])}, ${fmtLen(w[1])})` : `outside the body · (${fmtLen(w[0])}, ${fmtLen(w[1])})`;
     const name = S.hover ? describeHit(S.hover) : '';
     hv.innerHTML = (name ? `<b>${name}</b><br><span class="muted">${hoverHelp(S.hover)}</span><br>` : '') + line;
   } else {
@@ -3095,6 +3640,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Escape') { S.draft = null; closeMenu(); if (S.brush) armBrush(null); }
   else if (e.key === 'Enter') finishPoly();
   else if ((e.key === 'Delete' || e.key === 'Backspace') && selShape) deleteShape(S.sel.s);
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel && S.sel.well != null && S.physics === 'gw') removeWell(S.sel.well);
   else if (e.key.startsWith('Arrow') && selShape) {
     e.preventDefault();
     const st = niceStep(Math.max(S.W, S.H) / 40) / (e.shiftKey ? 10 : 1), d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key];
@@ -3102,22 +3648,26 @@ window.addEventListener('keydown', e => {
   }
   else if (e.key === ' ') { e.preventDefault(); toggleRun(); }
   else if (e.key.toLowerCase() === 'v') set3D(!is3D);
-  else { const t ={ s: 'select', r: 'rect', c: 'circle', p: 'poly', t: 'probe', l: 'line' }[e.key.toLowerCase()]; if (t) setTool(t); }
+  else { const t ={ s: 'select', r: 'rect', c: 'circle', p: 'poly', t: 'probe', l: 'line', ...(S.physics === 'gw' ? { w: 'well' } : {}) }[e.key.toLowerCase()]; if (t) setTool(t); }
 });
 
 // ---------------------------------------------------------------- right-click menu
 function describeHit(h) {
   if (!h) return '';
   if (h.probe != null) return `Probe P${h.probe + 1}`;
+  if (h.well != null) { const w = S.gw.wells[h.well]; return w ? `Well W${h.well + 1} · ${(w.Q || 0) < 0 ? 'injects' : 'pumps'} ${fmtE(Math.abs(w.Q || 0))} L/s` : ''; }
+  if (h.side != null && S.physics === 'gw') { const sd = S.gw.sides[h.side]; return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${GBC[sd.t].name}${sd.t === 1 ? ' ' + fmtHead(sd.a) : ''}`; }
   if (h.side != null && S.physics === 'elec') { const sd = S.elec.sides[h.side]; return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${EBC[sd.t].name}${sd.t === 1 ? ' ' + fmtV(sd.a) : ''}`; }
   if (h.side != null) return `${SIDE_NAMES[h.side][0].toUpperCase() + SIDE_NAMES[h.side].slice(1)} side of the box · ${FBC[S.flow.sides[h.side].t].name}`;
   const sh = S.shapes[h.s]; if (!sh) return '';
   if (h.e != null) { const list = S.physics === 'solid' ? MBC : HBC, bc = S.physics === 'solid' ? sh.edges[h.e].m : sh.edges[h.e]; return `Edge ${h.e + 1} of shape ${h.s + 1} · ${list[bc.t].name}`; }
+  if (S.physics === 'gw') return `Shape ${h.s + 1} · ${SOIL[soilOf(sh)].name}${isLake(sh) ? ` (${fmtHead(sh.hd ?? 10)})` : ''}`;
   return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : S.physics === 'elec' ? (isCond(sh) ? ` (conductor, ${fmtV(sh.V || 0)})` : ` (dielectric, ε_r ${MAT[sh.mat].er})`) : ''}`;
 }
 function hoverHelp(h) {
   if (!h) return '';
   if (h.probe != null) return 'right-click to remove';
+  if (h.well != null) return 'click to select · right-click to remove';
   if (h.s != null && h.e == null) return S.brush ? 'the brush paints edges, not shapes' : 'click to select · drag to move · right-click for options';
   return S.brush ? 'click to paint this condition' : 'click to select · right-click to change its condition';
 }
@@ -3149,6 +3699,21 @@ function menuFor(hit, px, py) {
   const w = fromPx(px, py), items = [];
   if (hit && hit.probe != null) {
     items.push({ head: describeHit(hit) }, { label: 'Remove this probe', act: () => removeProbe(hit.probe), danger: true });
+  } else if (hit && hit.well != null) {
+    items.push({ head: describeHit(hit) }, { label: 'Pumping rate…', act: () => { S.sel = { well: hit.well }; focusInspector('w_Q'); } }, { label: 'Remove this well', act: () => removeWell(hit.well), danger: true });
+  } else if (hit && hit.side != null && S.physics === 'gw') {
+    const k = hit.side, sd = S.gw.sides[k];
+    items.push({ head: describeHit(hit) }, ...GBC.map((b, i) => ({ label: b.name, sw: b.col, cur: sd.t === i, act: () => setGwSide(k, sd.t === i ? { ...sd } : b.def()) })),
+      'sep', { label: 'Edit its values in the Inspector…', act: () => focusInspector(GBC[sd.t].p ? 'g_a' : 'g_t') });
+  } else if (hit && hit.s != null && S.physics === 'gw') {
+    const s = hit.s, sh = S.shapes[s];
+    items.push({ head: describeHit(hit) },
+      { label: 'Soil', sub: Object.entries(SOIL).map(([k, so]) => ({ label: so.name, sw: so.col, cur: soilOf(sh) === k, act: () => { sh.soil = k; if (so.lake && sh.hd == null) sh.hd = 10; S.touched.material = true; S.sel = { s }; apply(true); } })) },
+      ...(isLake(sh) ? [{ label: 'Water level…', act: () => focusInspector('s_hd') }] : SOIL[soilOf(sh)].barrier ? [] : [{ label: 'Recharge…', act: () => focusInspector('s_rc') }]), 'sep',
+      { label: 'Duplicate', key: 'Ctrl+D', act: () => duplicateShape(s) },
+      { label: 'Bring to front', act: () => { S.shapes.push(...S.shapes.splice(s, 1)); S.sel = { s: S.shapes.length - 1 }; apply(false); } },
+      { label: 'Send to back', act: () => { S.shapes.unshift(...S.shapes.splice(s, 1)); S.sel = { s: 0 }; apply(false); } }, 'sep',
+      { label: 'Delete shape', key: 'Del', danger: true, act: () => deleteShape(s) });
   } else if (hit && hit.side != null && S.physics === 'elec') {
     const k = hit.side, sd = S.elec.sides[k];
     items.push({ head: describeHit(hit) }, ...EBC.map((b, i) => ({ label: b.name, sw: b.col, cur: sd.t === i, act: () => setElecSide(k, sd.t === i ? { ...sd } : b.def()) })),
@@ -3179,6 +3744,7 @@ function menuFor(hit, px, py) {
   } else {
     const inside = w[0] >= 0 && w[1] >= 0 && w[0] <= S.W && w[1] <= S.H;
     items.push({ head: inside ? `Here: (${fmtLen(w[0])}, ${fmtLen(w[1])})` : 'WorldSim' },
+      ...(inside && S.physics === 'gw' ? [{ label: 'Put a well here', act: () => addWell(w[0], w[1]) }] : []),
       ...(inside ? [{ label: 'Add a probe here', act: () => { if (S.probes.length >= 6) { flash('Up to 6 probes.'); return; } S.probes.push({ x: w[0], y: w[1] }); hist.probes.push(hist.t.map(() => NaN)); fhist.probes.push(fhist.t.map(() => NaN)); renderProbes(); saveHash(); } }] : []),
       { label: 'Draw a rectangle', key: 'R', act: () => setTool('rect') }, { label: 'Draw a circle', key: 'C', act: () => setTool('circle') }, { label: 'Draw a polygon', key: 'P', act: () => setTool('poly') },
       'sep', { label: 'Examples…', act: openExamples });
@@ -3201,7 +3767,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest || !e.targ
 // ---------------------------------------------------------------- undo / redo (whole setups, as in share links)
 let undoStack = [], redoStack = [], restoring = false;
 // what counts as an edit: not the tab, speed or view choices
-const editKey = st => JSON.stringify({ ...st, ph: 0, sp: 0, so: { ...st.so, view: 0, scale: 0 }, fl: { ...st.fl, view: 0, tracers: 0 }, el: { ...st.el, view: 0 } });
+const editKey = st => JSON.stringify({ ...st, ph: 0, sp: 0, so: { ...st.so, view: 0, scale: 0 }, fl: { ...st.fl, view: 0, tracers: 0 }, el: { ...st.el, view: 0 }, gw: { ...st.gw, view: 0, tk: 0 } });
 function recordUndo(st) {
   if (restoring) return;
   const top = undoStack[undoStack.length - 1];
@@ -3232,8 +3798,9 @@ document.querySelectorAll('input[name=view]').forEach(r => r.onchange = () => { 
 // ---------------------------------------------------------------- physics switch
 function setTabs() {
   document.body.className = S.physics;
-  $('isoTxt').textContent = S.physics === 'elec' ? 'equipotentials' : 'isotherms';
-  $('fluxTxt').textContent = S.physics === 'elec' ? 'field arrows' : 'heat flux';
+  $('isoTxt').textContent = S.physics === 'elec' ? 'equipotentials' : S.physics === 'gw' ? 'head contours' : 'isotherms';
+  $('fluxTxt').textContent = S.physics === 'elec' ? 'field arrows' : S.physics === 'gw' ? 'flow arrows' : 'heat flux';
+  if (S.physics !== 'gw' && S.tool === 'well') setTool('select');
   document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', b.dataset.phys === S.physics));
 }
 function setPhysics(p) {
@@ -3245,14 +3812,15 @@ function setPhysics(p) {
   if (S.sel && S.sel.side != null && p !== was) S.sel = null;
   if (p === 'flow' && (flowDirty || !flow)) setupFlow(false);
   if (p === 'flow' && was !== 'flow') autoSpeed(S.preset);
-  solveSolid(); solveElec(); syncFlowControls(); syncElecControls(); renderAll(); setHint(); saveHash();
+  if (S.sel && S.sel.well != null && p !== 'gw') S.sel = null;
+  solveSolid(); solveElec(); solveGw(); syncFlowControls(); syncElecControls(); syncGwControls(); renderAll(); setHint(); saveHash();
   requestAnimationFrame(layout);
 }
 document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.onclick = () => setPhysics(b.dataset.phys));
 
 // ---------------------------------------------------------------- run controls (heat)
 function setPlay() { $('playBtn').textContent = S.running ? 'Pause' : 'Run'; }
-function toggleRun() { if (studying || S.physics === 'solid' || S.physics === 'elec') return; S.running = !S.running; if (!S.running) flowFF = false; lastFrame = performance.now(); setPlay(); }
+function toggleRun() { if (S.physics === 'gw') { if (S.gw.mode === 'pump') gwRunTest(); return; } if (studying || S.physics === 'solid' || S.physics === 'elec') return; S.running = !S.running; if (!S.running) flowFF = false; lastFrame = performance.now(); setPlay(); }
 $('playBtn').onclick = toggleRun;
 $('stepBtn').onclick = () => { if (studying) return; if (S.physics === 'flow') advanceFlow(0.1); else advance(0.1); renderVal(); renderGuide(); };
 $('resetBtn').onclick = () => { S.running = false; flowFF = false; setPlay(); apply(false); };
@@ -3300,7 +3868,7 @@ $('tracers').onchange = () => { S.flow.tracers = $('tracers').checked; };
 $('smoothOut').onchange = () => { S.flow.smooth = $('smoothOut').checked; setupFlow(false); renderAll(); saveHash(); };
 $('csvBtn').onclick = () => {
   const txt = csvText(); if (!txt) { flash('Nothing to export yet: place a probe or a line and run.'); return; }
-  const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : S.physics === 'elec' ? 'worldsim-field-probes' : 'worldsim-probes';
+  const pl = plotNow(), name = pl.startsWith('line:') ? `worldsim-line-L${+pl.slice(5) + 1}` : pl === 'force' ? 'worldsim-forces' : S.physics === 'flow' ? 'worldsim-flow-probes' : S.physics === 'solid' ? 'worldsim-stress-probes' : S.physics === 'elec' ? 'worldsim-field-probes' : S.physics === 'gw' ? 'worldsim-groundwater' : 'worldsim-probes';
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/csv' })); a.download = name + '.csv'; a.click();
 };
 // electric field controls
@@ -3308,6 +3876,20 @@ function syncElecControls() { $('elecView').value = S.elec.view; $('medium').val
 $('elecView').onchange = () => { S.elec.view = $('elecView').value; elecRange(); dirty3D = true; renderVal(); saveHash(); };
 $('medium').onchange = () => { S.elec.medium = $('medium').value; apply(true); };
 $('smoothEl').onchange = () => { S.elec.smooth = $('smoothEl').checked; apply(true); };
+// groundwater controls
+$('gwSoil').innerHTML = soilOptions('csand').replace(/<option value="(barrier|lake)"[^<]*<\/option>/g, '');
+$('newSoil').innerHTML = soilOptions('gravel');
+$('gwDur').innerHTML = DURATIONS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+$('gwView').onchange = () => { S.gw.view = $('gwView').value; gwRange(); dirty3D = true; renderVal(); renderProbes(); saveHash(); };
+$('gwSoil').onchange = () => { S.gw.soil = $('gwSoil').value; S.touched.material = true; apply(true); };
+$('gwB').onchange = () => { S.gw.b = Math.max(0.01, +$('gwB').value || 1); apply(true); };
+$('gwRch').onchange = () => { S.gw.rch = +$('gwRch').value || 0; apply(true); };
+$('gwMode').onchange = () => { S.gw.mode = $('gwMode').value; syncGwControls(); apply(true); };
+$('gwDur').onchange = () => { S.gw.tEnd = +$('gwDur').value; gwTr = null; syncGwControls(); apply(true); };
+$('gwRun').onclick = () => gwRunTest();
+$('gwTime').oninput = () => { S.gw.tk = +$('gwTime').value; gwRange(); syncGwControls(); dirty3D = true; renderVal(); renderProbes(); renderStatus(); };
+$('smoothGw').onchange = () => { S.gw.smooth = $('smoothGw').checked; apply(true); };
+$('newSoil').onchange = () => { S.gw.newSoil = $('newSoil').value; S.touched.material = true; renderGuide(); };
 // deformation controls
 const solidChanged = () => { solveSolid(); renderAll(); saveHash(); };
 $('solidView').onchange = () => { S.solid.view = $('solidView').value; solidRange(); saveHash(); };
@@ -3459,6 +4041,22 @@ const EXAMPLES = [
   { id: 'microstrip', phys: 'elec', badge: null, title: 'Microstrip line', desc: 'A copper strip on an alumina circuit board over a ground plane: the field crowds under the strip and at its corners. No exact answer: estimate the grid error of its capacitance.',
     make: () => ({ W: 0.03, H: 0.015, N: 120, shapes: [{ pts: rect(0.03, 0.003), mat: 'alumina', T0: 20, edges: [E(0), E(0), E(0), E(0)] }, { pts: [[0.0135, 0.003], [0.0165, 0.003], [0.0165, 0.0035], [0.0135, 0.0035]], mat: 'copper', T0: 20, V: 1, edges: [E(0), E(0), E(0), E(0)] }],
       probes: [{ x: 0.015, y: 0.0015 }, { x: 0.015, y: 0.006 }], elec: { view: 'emag', sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 1, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'thiem', phys: 'gw', badge: 'exact', title: 'Well on an island (Thiem)', desc: 'A well pumps 10 L/s from a round island of coarse sand in a lake: the steady cone of depression against Thiem\'s logarithm, and the water level in the bore through Peaceman\'s radius.',
+    make: () => { const c = 500, circ = (R, n) => Array.from({ length: n }, (_, k) => [c + R * Math.cos(2 * Math.PI * k / n), c + R * Math.sin(2 * Math.PI * k / n)]), sh = (pts, mat, x) => ({ pts, mat, T0: 20, edges: pts.map(() => E(0)), ...x });
+      return { W: 1000, H: 1000, N: 80, shapes: [sh(rect(1000, 1000), 'water', { soil: 'lake', hd: 20 }), sh(circ(450, 240), 'concrete', { soil: 'csand' })], probes: [{ x: 600, y: 500 }, { x: 800, y: 500 }],
+        gw: { view: 'draw', soil: 'csand', b: 20, sides: [0, 1, 2, 3].map(() => ({ t: 1, a: 20 })), wells: [{ x: 500, y: 500, Q: 10, rw: 0.15 }] } }; } },
+  { id: 'theis', phys: 'gw', badge: 'exact', title: 'Pumping test (Theis)', desc: 'A well switched on in a sand aquifer at rest: the drawdown spreads out over six hours. Drawdown against time at two observation wells vs the Theis solution, while the box sides are still too far to matter.',
+    make: () => ({ W: 3000, H: 3000, N: 120, shapes: [], probes: [{ x: 1600, y: 1500 }, { x: 1800, y: 1500 }],
+      gw: { view: 'draw', soil: 'csand', b: 10, mode: 'pump', tEnd: 6 * 3600, sides: [0, 1, 2, 3].map(() => ({ t: 1, a: 10 })), wells: [{ x: 1500, y: 1500, Q: 5, rw: 0.15 }] } }) },
+  { id: 'gwlayers', phys: 'gw', badge: 'exact', title: 'Soil layers between two rivers', desc: 'Groundwater flows from a river at 12 m to one at 8 m through coarse sand, a band of fine sand and gravel: the head drops most in the fine sand (Darcy in series), exactly.',
+    make: () => ({ W: 1000, H: 200, N: 80, shapes: [{ pts: [[400, 0], [550, 0], [550, 200], [400, 200]], mat: 'concrete', T0: 20, soil: 'fsand', edges: [E(0), E(0), E(0), E(0)] }, { pts: [[550, 0], [1000, 0], [1000, 200], [550, 200]], mat: 'concrete', T0: 20, soil: 'gravel', edges: [E(0), E(0), E(0), E(0)] }],
+      probes: [{ x: 475, y: 100 }], gw: { view: 'head', soil: 'csand', b: 20, sides: [{ t: 1, a: 12 }, { t: 1, a: 8 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'mound', phys: 'gw', badge: 'exact', title: 'Groundwater mound from rain', desc: 'Rain soaking into fine sand between two rivers (300 mm a year) piles the water table into a mound: the parabola of Dupuit, and all the recharge draining to the rivers.',
+    make: () => ({ W: 1000, H: 200, N: 80, shapes: [], probes: [{ x: 500, y: 100 }], gw: { view: 'head', soil: 'fsand', b: 20, rch: 300, sides: [{ t: 1, a: 10 }, { t: 1, a: 10 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
+  { id: 'riverwell', phys: 'gw', badge: null, title: 'Well beside a river', desc: 'A well pumps 15 L/s from gravel next to a river, with regional groundwater arriving from the right and a clay lens in between: how much of the water is pulled out of the river? No exact answer: estimate the grid error.',
+    make: () => ({ W: 1000, H: 800, N: 100, shapes: [{ pts: [[0, 0], [60, 0], [60, 800], [0, 800]], mat: 'water', T0: 20, soil: 'lake', hd: 10, edges: [E(0), E(0), E(0), E(0)] },
+      { pts: [[420, 250], [560, 300], [600, 430], [470, 470], [400, 360]], mat: 'concrete', T0: 20, soil: 'clay', edges: [E(0), E(0), E(0), E(0), E(0)] }],
+      probes: [{ x: 150, y: 400 }, { x: 700, y: 400 }], gw: { view: 'head', soil: 'gravel', b: 15, sides: [{ t: 1, a: 10 }, { t: 2, a: 1e-5 }, { t: 0, a: 0 }, { t: 0, a: 0 }], wells: [{ x: 250, y: 400, Q: 15, rw: 0.2 }] } }) },
   { id: 'step', phys: 'flow', badge: null, title: 'Backward-facing step', desc: 'Flow over a sudden step separates and forms a recirculation bubble behind it; its length grows with Re.',
     make: () => ({ W: 0.3, H: 0.04, N: 240, shapes: [{ pts: [[0, 0], [0.05, 0], [0.05, 0.02], [0, 0.02]], mat: 'steel', T0: 20, edges: [E(0), E(0), E(0), E(0)] }], probes: [{ x: 0.08, y: 0.005 }], flow: { view: 'u', sides: [{ t: 1, a: 0.03 }, { t: 2, a: 0 }, { t: 0, a: 0 }, { t: 0, a: 0 }] } }) },
 ];
@@ -3471,11 +4069,12 @@ function preset(id) {
   S.solid = { view: 'vm', scale: 0.5, plane: 'stress', gravity: false, thermal: 'none', dT: 100, Tref: 20, ...(p.solid || {}) };
   S.flow = { ...defaultFlow(), ...(p.flow || {}) };
   S.elec = { ...defaultElec(), ...(p.elec || {}) };
+  S.gw = { ...defaultGw(), ...(p.gw || {}) }; gwTr = null;
   S.touched = { material: id !== 'blank', edges: id !== 'blank', fluid: id !== 'blank' };
   S.fit = !!p.fit; $('fitRange').checked = S.fit;
   S.kT = !!p.kT; $('ktChk').checked = S.kT;
   flowFF = false;
-  syncRes(); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls();
+  syncRes(); setPlay(); setTabs(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); syncGwControls();
   cv.classList.remove('brush');
   apply(false);
   if (p.steady) { W.ws_sim_steady(sim); field = readField(sim, cur); steadied = true; updateRange(); solveSolid(); renderAll(); }
@@ -3510,8 +4109,9 @@ function syncRes() {
   r.value = String(S.N);
 }
 function stateObj() {
-  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow, el: S.elec,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.rq ? { r: s.rq } : {}), e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
+  return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow, el: S.elec, gw: S.gw,
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.rq ? { r: s.rq } : {}),
+      ...(s.soil ? { g: s.soil } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
 }
 function saveHash() {
   const st = stateObj();
@@ -3526,13 +4126,14 @@ function loadState(st) {
   {
     S.kT = !!st.kT; $('ktChk').checked = S.kT;
     if (st.ov) { S.iso = !!st.ov[0]; S.hflux = !!st.ov[1]; $('isoChk').checked = S.iso; $('fluxChk').checked = S.hflux; }
-    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, V: s.V || 0, rq: s.r || 0, edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
+    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, V: s.V || 0, rq: s.r || 0, ...(SOIL[s.g] ? { soil: s.g } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
     S.elec = { ...defaultElec(), ...(st.el || {}) };
+    S.gw = { ...defaultGw(), ...(st.gw || {}) }; S.gw.wells = (S.gw.wells || []).filter(w => Number.isFinite(w.x) && Number.isFinite(w.y)); gwTr = null;
     S.touched = { material: true, edges: true, fluid: true };
-    S.physics = ['solid', 'flow', 'elec'].includes(st.ph) ? st.ph : 'heat'; setTabs();
-    syncRes(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); apply(false); setSpeed(st.sp || 10);
+    S.physics = ['solid', 'flow', 'elec', 'gw'].includes(st.ph) ? st.ph : 'heat'; setTabs();
+    syncRes(); layout(); syncSolidControls(); syncFlowControls(); syncElecControls(); syncGwControls(); apply(false); setSpeed(st.sp || 10);
   }
 }
 // ---------------------------------------------------------------- saved projects
@@ -3540,7 +4141,7 @@ function loadState(st) {
 const PROJ_KEY = 'worldsim.projects.v1';
 function listProjects() { try { const a = JSON.parse(localStorage.getItem(PROJ_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } }
 function storeProjects(a) { try { localStorage.setItem(PROJ_KEY, JSON.stringify(a)); return true; } catch { flash('Could not save: the browser storage is full or turned off. Download a file instead.'); return false; } }
-const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field' }[ph] || ph);
+const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field', gw: 'Groundwater' }[ph] || ph);
 function defaultProjName() { const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
 function saveProject(name) {
   name = (name || '').trim() || defaultProjName();
@@ -3605,7 +4206,8 @@ if (+q.get('t') > 0 && cur && cur.nb && S.physics === 'heat') {
   for (const f of [0.25, 0.5, 0.75, 1]) { W.ws_sim_advance(sim, f * +q.get('t'), 1e7); field = readField(sim, cur); sample(); }
   updateRange(); renderVal(); renderGuide();
 }
-if (['solid', 'flow', 'elec'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
+if (['solid', 'flow', 'elec', 'gw'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
+if (q.get('gwrun') && S.physics === 'gw') await gwRunTest();
 if (q.get('line')) { const v = q.get('line').split(',').map(Number); if (v.length === 4 && v.every(Number.isFinite)) S.lines = [{ a: [v[0], v[1]], b: [v[2], v[3]] }]; }
 if (q.get('plot')) S.plot = q.get('plot');
 if (+q.get('t') > 0 && S.physics === 'flow') flowAdvanceTo(+q.get('t'));
@@ -3627,6 +4229,7 @@ window.WorldSim = {
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,
   overlay: () => ({ ...overlayStats }), draw, ffFast: () => ffFast, advanceFlow,
   elec: () => elec, solveElec, setElecSide, EBC, EPS0, elecArrays: () => cur && elecArrays(cur),
+  gw: () => gw, gwTr: () => gwTr, gwShown, solveGw, setGwSide, gwRunTest, addWell, removeWell, setWell, GBC, SOIL, MMYR, gwArrays: () => cur && gwArrays(cur), gwTimeSeries: () => gwTr && gwTimeSeries(), theisW: u => W.ws_theis_w(u), thiemExact,
   flowField: what => { if (!flow) return null; flowBufs(fA); W.ws_flow_field(flow, what, FB.pc); return Array.from(f64(FB.pc, fA.n)); },
   flowState: () => {
     let tspan = NaN;

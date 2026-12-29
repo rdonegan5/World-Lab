@@ -380,6 +380,30 @@ test('electrostatics: layered capacitor exact, coax second order, charges balanc
   assert.ok(e80 < 3e-3 && e160 < 1e-3, `coax C errors ${e80} ${e160}`);
 });
 
+test('groundwater: Thiem steady well, Theis drawdown, layers in series, water balance (shared elliptic solver)', () => {
+  const run = (g, X) => J.groundwater(W, { g, ...X }, () => {});
+  // layers in series between two fixed heads: exact
+  { const nx = 30, ny = 2, d = 10, n = nx * ny, tr = new Float64Array(n), z = new Float64Array(n);
+    for (let c = 0; c < n; c++) tr[c] = (c % nx) < 10 ? 1e-3 : (c % nx) < 20 ? 1e-5 : 3e-4;
+    const R = run({ nx, ny, dx: d, dy: d }, { tr, st: z.map(() => 1e-4), rch: z, hv: z.map(() => NaN), hid: z.map(() => -1), wall: new Float64Array(4 * n).fill(NaN), bt: Float64Array.from([1, 1, 0, 0]), ba: Float64Array.from([10, 4, 0, 0]), nw: 0, wells: null, nf: 0 });
+    const q = 6 / (100 / 1e-3 + 100 / 1e-5 + 100 / 3e-4);
+    assert.equal(R.info[0], 1);
+    assert.ok(Math.abs(R.info[8] / (q * ny * d) - 1) < 1e-9, `inflow ${R.info[8]} vs ${q * ny * d}`);
+    assert.ok(Math.abs(R.qx[15] / q - 1) < 1e-9 && R.info[3] < 1e-10); }
+  // Theis: a well at the centre of a 2 km box, sides at 0 m, T 1e-3 m²/s, S 1e-3, Q 5 L/s; drawdown 100 m away
+  { const N = 101, d = 2000 / N, n = N * N, T = 1e-3, Sc = 1e-3, Q = 0.005, c0 = 50 * N + 50, z = new Float64Array(n);
+    const times = Float64Array.from({ length: 24 }, (_, k) => 100 * 10 ** (k / 10));
+    const R = run({ nx: N, ny: N, dx: d, dy: d }, { tr: z.map(() => T), st: z.map(() => Sc), rch: z, hv: z.map(() => NaN), hid: z.map(() => -1), wall: null, bt: Float64Array.from([1, 1, 1, 1]), ba: new Float64Array(4),
+      nw: 1, wells: Float64Array.from([c0, Q, 0.1]), nf: 0, times, sub: 8 });
+    assert.equal(R.info[13], 1); assert.ok(R.info[15] < 1e-9, `balance ${R.info[15]}`);
+    const k = 50 + Math.round(100 / d), r = (k - 50) * d; let e = 0;
+    R.t.forEach((t, i) => { const u = r * r * Sc / (4 * T * t); if (u < 1) e = Math.max(e, Math.abs(-R.th[i * n + 50 * N + k] - Q / (4 * Math.PI * T) * W.ws_theis_w(u))); });
+    const sEnd = Q / (4 * Math.PI * T) * W.ws_theis_w(r * r * Sc / (4 * T * R.t[R.t.length - 1]));
+    assert.ok(e / sEnd < 5e-3, `Theis error ${e / sEnd}`);
+    assert.ok(Math.abs(R.tstored[R.t.length - 1] / Q - 1) < 1e-4, `storage ${R.tstored[R.t.length - 1]}`); }
+  assert.ok(Math.abs(W.ws_theis_w(1) - 0.2193839343955203) < 1e-14 && Math.abs(W.ws_peaceman(1, 1) - 0.14 * Math.SQRT2) < 1e-15);
+});
+
 const physics = new URL('../../Heat%20Transfer/src/physics.js', import.meta.url);
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
   const { PH } = createRequire(import.meta.url)(physics.pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/%20/g, ' '));

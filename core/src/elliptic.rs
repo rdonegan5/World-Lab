@@ -1,9 +1,11 @@
 //! Steady variable-coefficient Poisson problems on the shared cell grid:
 //!
-//!   −∇·(a ∇u) = f   in the free cells,   u = u_c   in the held cells,
+//!   −∇·(a ∇u) + b u = f   in the free cells,   u = u_c   in the held cells,
 //!
-//! with a > 0 per cell (permittivity for electrostatics, hydraulic conductivity for groundwater)
-//! and f per unit volume (free charge density, recharge). Cells can be *held* at a value
+//! with a > 0 per cell (permittivity for electrostatics, transmissivity for groundwater), b ≥ 0 an
+//! optional storage term (an implicit time step of a diffusion problem puts S/Δt there; empty = 0)
+//! and f per unit volume (free charge density, recharge). A free cell with a ≤ 0 is *inactive*:
+//! left out, with no flux across its faces (an impermeable barrier); its u is NaN. Cells can be *held* at a value
 //! (conductors at a fixed potential, lakes at a fixed head). Each side of the box is a fixed
 //! value, a zero-flux side, or a prescribed flux. One solver for every elliptic domain.
 //!
@@ -39,8 +41,10 @@ pub struct Problem {
     pub ny: usize,
     pub dx: f64,
     pub dy: f64,
-    /// coefficient a per cell (> 0; only free cells use it)
+    /// coefficient a per cell (> 0; only free cells use it; ≤ 0 = inactive, no flux)
     pub a: Vec<f64>,
+    /// storage term b per cell (≥ 0, per unit volume); empty = 0 everywhere
+    pub b: Vec<f64>,
     /// source f per unit volume, per cell (free cells only)
     pub f: Vec<f64>,
     /// held value per cell, NaN = free
@@ -52,12 +56,14 @@ pub struct Problem {
     pub wall: Vec<f64>,
     pub side: [Side; 4],
     pub rtol: f64,
+    /// starting guess for u per cell (the previous time step), or None for zero
+    pub guess: Option<Vec<f64>>,
 }
 
 impl Problem {
     pub fn new(nx: usize, ny: usize, dx: f64, dy: f64) -> Problem {
         let n = nx * ny;
-        Problem { nx, ny, dx, dy, a: vec![1.0; n], f: vec![0.0; n], held: vec![f64::NAN; n], group: vec![-1; n], wall: vec![], side: [Side::Zero; 4], rtol: 1e-12 }
+        Problem { nx, ny, dx, dy, a: vec![1.0; n], b: vec![], f: vec![0.0; n], held: vec![f64::NAN; n], group: vec![-1; n], wall: vec![], side: [Side::Zero; 4], rtol: 1e-12, guess: None }
     }
 
     #[inline]
@@ -82,6 +88,17 @@ impl Problem {
         }
     }
 
+    /// a free cell that takes part in the solve (not held, a > 0)
+    #[inline]
+    fn active(&self, c: usize) -> bool {
+        !self.held[c].is_finite() && self.a[c] > 0.0
+    }
+
+    #[inline]
+    fn bval(&self, c: usize) -> f64 {
+        self.b.get(c).copied().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0)
+    }
+
     fn theta(&self, c: usize, d: usize) -> f64 {
         match self.wall.get(4 * c + d) {
             Some(&t) if t.is_finite() && t > 0.0 => t.clamp(1e-3, 1.0),
@@ -93,12 +110,13 @@ impl Problem {
     fn faces(&self) -> Vec<(usize, usize, f64, Other)> {
         let mut out = Vec::new();
         for c in 0..self.nx * self.ny {
-            if self.held[c].is_finite() {
+            if !self.active(c) {
                 continue;
             }
             for d in 0..4 {
                 let (area, dist) = self.face(d);
                 match self.nb(c, d) {
+                    Some(n) if !self.held[n].is_finite() && self.a[n] <= 0.0 => {} // inactive neighbour: no flux
                     Some(n) if self.held[n].is_finite() => {
                         let g = area * self.a[c] / (self.theta(c, d) * dist);
                         out.push((c, d, g, Other::Held(n)));
@@ -109,8 +127,8 @@ impl Problem {
                     }
                     None => match self.side[d] {
                         Side::Zero => {}
-                        Side::Value(v) => out.push((c, d, area * self.a[c] / (0.5 * dist), Other::SideValue(v))),
-                        Side::Flux(q) => out.push((c, d, 0.0, Other::SideFlux(q * area))),
+                        Side::Value(_) => out.push((c, d, area * self.a[c] / (0.5 * dist), Other::SideValue)),
+                        Side::Flux(_) => out.push((c, d, 0.0, Other::SideFlux)),
                     },
                 }
             }
@@ -119,21 +137,30 @@ impl Problem {
     }
 
     pub fn solve(&self) -> Solution {
+        self.prepare().solve(self)
+    }
+
+    /// Assemble the matrix and its preconditioner once. The returned operator solves any problem with the
+    /// same cells, coefficients a, storage b and kinds of side condition: only f, the held values, the
+    /// side values and the guess may change (a time step at a fixed Δt).
+    pub fn prepare(&self) -> Op {
         let n = self.nx * self.ny;
         let mut map = vec![usize::MAX; n];
         let mut cells = Vec::new();
         for c in 0..n {
-            if !self.held[c].is_finite() {
+            if self.active(c) {
                 map[c] = cells.len();
                 cells.push(c);
             }
         }
         let m = cells.len();
         let faces = self.faces();
-        let anchored = faces.iter().any(|f| matches!(f.3, Other::Held(_) | Other::SideValue(_)));
+        let vol = self.dx * self.dy;
+        let mut diag: Vec<f64> = cells.iter().map(|&c| self.bval(c) * vol).collect();
+        // every connected piece of free cells needs an anchor (a held neighbour, a fixed side or storage);
+        // a piece without one has no unique solution
+        let anchored = m > 0 && self.pieces_anchored(&map, &cells, &faces, &diag);
         let mut rows: Vec<Vec<(usize, f64)>> = (0..m).map(|_| Vec::with_capacity(5)).collect();
-        let mut diag = vec![0.0; m];
-        let mut rhs: Vec<f64> = cells.iter().map(|&c| self.f[c] * self.dx * self.dy).collect();
         for &(c, _, g, o) in &faces {
             let u = map[c];
             match o {
@@ -141,66 +168,165 @@ impl Problem {
                     diag[u] += g;
                     rows[u].push((map[nb], -g));
                 }
-                Other::Held(nb) => {
-                    diag[u] += g;
-                    rhs[u] += g * self.held[nb];
-                }
-                Other::SideValue(v) => {
-                    diag[u] += g;
-                    rhs[u] += g * v;
-                }
-                Other::SideFlux(q) => rhs[u] += q,
+                Other::Held(_) | Other::SideValue => diag[u] += g,
+                Other::SideFlux => {}
             }
         }
-        let mut x = vec![0.0; m];
-        let (mut iters, mut res) = (0, 0.0);
-        if m > 0 && anchored {
+        let mat = if anchored {
             for (u, r) in rows.iter_mut().enumerate() {
                 r.push((u, diag[u]));
             }
             let a = Csr::from_rows(rows);
             let ij: Vec<(usize, usize)> = cells.iter().map(|&c| (c % self.nx, c / self.nx)).collect();
             let pre = Mg::new(&a, &ij);
-            let (it, r) = pcg(&a, &pre, &rhs, &mut x, self.rtol, 20 * m + 200);
+            Some((a, pre))
+        } else {
+            None
+        };
+        let b = cells.iter().map(|&c| self.bval(c)).collect();
+        Op { map, cells, faces, anchored, mat, b }
+    }
+    /// The cell-centre flux density of any field u on this problem (as `Solution::flux_density`), e.g.
+    /// a stored time step: a·∂u/∂n averaged over each cell's faces, pointing down the gradient.
+    pub fn flux_density_of(&self, u: &[f64]) -> Vec<[f64; 2]> {
+        let n = self.nx * self.ny;
+        let mut f = vec![0.0; 4 * n];
+        for (c, d, g, o) in self.faces() {
+            f[4 * c + d] = match o {
+                Other::Free(nb) => g * (u[c] - u[nb]),
+                Other::Held(nb) => g * (u[c] - self.held[nb]),
+                Other::SideValue => g * (u[c] - if let Side::Value(v) = self.side[d] { v } else { 0.0 }),
+                Other::SideFlux => -(if let Side::Flux(q) = self.side[d] { q } else { 0.0 }) * self.face(d).0,
+            };
+        }
+        (0..n)
+            .map(|c| {
+                if !self.active(c) || !u[c].is_finite() {
+                    return [f64::NAN; 2];
+                }
+                let q = &f[4 * c..4 * c + 4];
+                [0.5 * (q[1] - q[0]) / self.dy, 0.5 * (q[3] - q[2]) / self.dx]
+            })
+            .collect()
+    }
+
+    /// Does every connected piece of free cells touch an anchor (a held cell, a fixed-value side or storage)?
+    fn pieces_anchored(&self, map: &[usize], cells: &[usize], faces: &[(usize, usize, f64, Other)], storage: &[f64]) -> bool {
+        let m = cells.len();
+        let mut anchor: Vec<bool> = storage.iter().map(|&s| s > 0.0).collect();
+        for &(c, _, _, o) in faces {
+            if matches!(o, Other::Held(_) | Other::SideValue) {
+                anchor[map[c]] = true;
+            }
+        }
+        let mut seen = vec![false; m];
+        for s in 0..m {
+            if seen[s] {
+                continue;
+            }
+            let (mut stack, mut ok) = (vec![s], false);
+            seen[s] = true;
+            while let Some(u) = stack.pop() {
+                ok |= anchor[u];
+                for d in 0..4 {
+                    if let Some(nb) = self.nb(cells[u], d) {
+                        let k = map[nb];
+                        if k != usize::MAX && !seen[k] {
+                            seen[k] = true;
+                            stack.push(k);
+                        }
+                    }
+                }
+            }
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// A prepared operator (see `Problem::prepare`).
+pub struct Op {
+    map: Vec<usize>,
+    cells: Vec<usize>,
+    faces: Vec<(usize, usize, f64, Other)>,
+    anchored: bool,
+    mat: Option<(Csr, Mg)>,
+    b: Vec<f64>,
+}
+
+impl Op {
+    /// Solve with this operator's matrix and `p`'s sources, held values, side values and guess.
+    pub fn solve(&self, p: &Problem) -> Solution {
+        let n = p.nx * p.ny;
+        let (map, cells, faces, anchored) = (&self.map, &self.cells, &self.faces, self.anchored);
+        let m = cells.len();
+        let vol = p.dx * p.dy;
+        // the side values now (the kinds are the prepared ones)
+        let side_v = |d: usize| match p.side[d] {
+            Side::Value(v) | Side::Flux(v) => v,
+            Side::Zero => 0.0,
+        };
+        let held_v = |o: Other, d: usize| match o {
+            Other::Held(nb) => p.held[nb],
+            _ => side_v(d),
+        };
+        let mut rhs: Vec<f64> = cells.iter().map(|&c| p.f[c] * vol).collect();
+        for &(c, d, g, o) in faces {
+            match o {
+                Other::Held(_) | Other::SideValue => rhs[map[c]] += g * held_v(o, d),
+                Other::SideFlux => rhs[map[c]] += side_v(d) * p.face(d).0,
+                Other::Free(_) => {}
+            }
+        }
+        let mut x: Vec<f64> = match &p.guess {
+            Some(g) => cells.iter().map(|&c| g.get(c).copied().filter(|v| v.is_finite()).unwrap_or(0.0)).collect(),
+            None => vec![0.0; m],
+        };
+        let (mut iters, mut res) = (0, 0.0);
+        if let Some((a, pre)) = &self.mat {
+            let (it, r) = pcg(a, pre, &rhs, &mut x, p.rtol, 20 * m + 200);
             iters = it;
             res = r;
         }
-        let mut u = self.held.clone();
+        let mut u: Vec<f64> = p.held.clone();
         for (k, &c) in cells.iter().enumerate() {
             u[c] = if anchored { x[k] } else { f64::NAN };
         }
         // fluxes out of each free cell through each face; held groups and sides collect what flows into them
         let mut flux = vec![0.0; 4 * n];
-        let ngroups = self.group.iter().map(|&g| g + 1).max().unwrap_or(0).max(0) as usize;
+        let ngroups = p.group.iter().map(|&g| g + 1).max().unwrap_or(0).max(0) as usize;
         let mut group_out = vec![0.0; ngroups];
         let mut side_out = [0.0; 4];
         let mut energy = 0.0;
-        for &(c, d, g, o) in &faces {
+        for &(c, d, g, o) in faces {
             let q = match o {
                 Other::Free(nb) => g * (u[c] - u[nb]),
-                Other::Held(nb) => g * (u[c] - self.held[nb]),
-                Other::SideValue(v) => g * (u[c] - v),
-                Other::SideFlux(qa) => -qa,
+                Other::Held(_) | Other::SideValue => g * (u[c] - held_v(o, d)),
+                Other::SideFlux => -side_v(d) * p.face(d).0,
             };
             flux[4 * c + d] = q;
             match o {
-                Other::Free(_) => energy += 0.25 * q * (u[c] - u[self.nb(c, d).unwrap()]), // each interior face is seen twice
+                Other::Free(nb) => energy += 0.25 * q * (u[c] - u[nb]), // each interior face is seen twice
                 Other::Held(nb) => {
-                    energy += 0.5 * q * (u[c] - self.held[nb]);
-                    let gk = self.group[nb];
+                    energy += 0.5 * q * (u[c] - p.held[nb]);
+                    let gk = p.group[nb];
                     if gk >= 0 {
                         group_out[gk as usize] -= q; // flux out of the held region = into the free cell
                     }
                 }
-                Other::SideValue(v) => {
-                    energy += 0.5 * q * (u[c] - v);
+                Other::SideValue => {
+                    energy += 0.5 * q * (u[c] - side_v(d));
                     side_out[d] -= q;
                 }
-                Other::SideFlux(_) => side_out[d] -= q,
+                Other::SideFlux => side_out[d] -= q,
             }
         }
-        let source: f64 = cells.iter().map(|&c| self.f[c] * self.dx * self.dy).sum();
-        Solution { u, flux, group_out, side_out, energy, source, iters, res, ok: anchored && m > 0 && res.is_finite() && res <= 1e-6, anchored, unknowns: m }
+        let source: f64 = cells.iter().map(|&c| p.f[c] * vol).sum();
+        // what the storage term takes up: Σ b u V (for a time step: the volume going into storage, with the old level in f)
+        let stored: f64 = cells.iter().zip(&self.b).map(|(&c, &b)| b * u[c] * vol).sum();
+        Solution { u, flux, group_out, side_out, energy, source, stored, iters, res, ok: anchored && m > 0 && res.is_finite() && res <= 1e-6, anchored, unknowns: m }
     }
 }
 
@@ -208,8 +334,8 @@ impl Problem {
 enum Other {
     Free(usize),
     Held(usize),
-    SideValue(f64),
-    SideFlux(f64),
+    SideValue,
+    SideFlux,
 }
 
 #[derive(Clone, Debug)]
@@ -227,6 +353,8 @@ pub struct Solution {
     pub energy: f64,
     /// ∫ f over the free cells
     pub source: f64,
+    /// ∫ b u over the free cells (0 without a storage term)
+    pub stored: f64,
     pub iters: usize,
     pub res: f64,
     pub ok: bool,
@@ -240,7 +368,7 @@ impl Solution {
     /// must add up to zero (exactly, up to the linear solver). Returns the mismatch relative to the
     /// largest term.
     pub fn balance(&self) -> f64 {
-        let terms: Vec<f64> = self.group_out.iter().copied().chain(self.side_out.iter().copied()).chain(std::iter::once(self.source)).collect();
+        let terms: Vec<f64> = self.group_out.iter().copied().chain(self.side_out.iter().copied()).chain([self.source, -self.stored]).collect();
         let s: f64 = terms.iter().sum();
         let big = terms.iter().fold(0.0f64, |m, t| m.max(t.abs()));
         if big > 0.0 {
@@ -256,7 +384,7 @@ impl Solution {
         let n = p.nx * p.ny;
         (0..n)
             .map(|c| {
-                if p.held[c].is_finite() || !self.u[c].is_finite() {
+                if !p.active(c) || !self.u[c].is_finite() {
                     return [f64::NAN; 2];
                 }
                 let f = &self.flux[4 * c..4 * c + 4];

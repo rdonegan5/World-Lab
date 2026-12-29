@@ -10,7 +10,7 @@
   color-scheme: dark;
   --page: #0b0b0b; --surface: #191919; --surface-2: #222; --surface-3: #2a2a2a; --ink: #efefef; --ink-2: #9c9c9c;
   --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --accent: #338ced;
-  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05;
+  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05; --gw: #2fa4c7;
   --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   /* the feedback tab (feedback.js, slotted in the header) takes its look from these */
@@ -122,12 +122,14 @@ details p, details li { color: #cfcfcf; }
 .probe-row .dot { width: 10px; height: 10px; border-radius: 50%; }
 kbd { border: 1px solid var(--axis); border-radius: 4px; padding: 0 4px; font-size: 11px; }
 code { font-size: 12px; }
-.only-heat, .only-solid, .only-flow, .only-elec, .only-run { display: none; }
-body.heat .only-heat, body.solid .only-solid, body.flow .only-flow, body.elec .only-elec, body.heat .only-run, body.flow .only-run { display: revert; }
-body.heat .bar.only-heat, body.solid .bar.only-solid, body.flow .bar.only-flow, body.elec .bar.only-elec, body.heat .bar.only-run, body.flow .bar.only-run { display: flex; }
+.only-heat, .only-solid, .only-flow, .only-elec, .only-gw, .only-run { display: none; }
+body.heat .only-heat, body.solid .only-solid, body.flow .only-flow, body.elec .only-elec, body.gw .only-gw, body.heat .only-run, body.flow .only-run { display: revert; }
+body.heat .bar.only-heat, body.solid .bar.only-solid, body.flow .bar.only-flow, body.elec .bar.only-elec, body.gw .bar.only-gw, body.heat .bar.only-run, body.flow .bar.only-run { display: flex; }
+body.gw #newMat { display: none; }
 body.heat canvas.chart.only-run, body.flow canvas.chart.only-run { display: block; }
 .tag.flow { border-color: var(--air); color: var(--air); }
 .tag.elec { border-color: var(--elec); color: var(--elec); }
+.tag.gw { border-color: var(--gw); color: var(--gw); }
 /* examples */
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--ring); border-radius: 12px; padding: 16px; max-width: 920px; width: 92vw; }
 dialog::backdrop { background: rgba(0,0,0,.6); }
@@ -151,6 +153,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     <button data-phys="solid" title="Deformation: stresses and displacements under loads"><span class="dot" style="background:var(--solid)"></span>Deformation</button>
     <button data-phys="flow" title="Air flow: incompressible flow around the shapes, with tracer particles"><span class="dot" style="background:var(--air)"></span>Air flow</button>
     <button data-phys="elec" title="Electric field: potentials, fields and charges around metal conductors and dielectrics (electrostatics)"><span class="dot" style="background:var(--elec)"></span>Electric field</button>
+    <button data-phys="gw" title="Groundwater: heads, wells and the flow through soils (Darcy), steady or a pumping test"><span class="dot" style="background:var(--gw)"></span>Groundwater</button>
   </div>
   <span class="right">
     <button id="exBtn" class="primary">Examples</button>
@@ -178,10 +181,12 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <button data-tool="poly" class="tool" title="Click points; click the first point or press Enter to close (P)">Polygon</button>
       <button data-tool="probe" class="tool" title="Click to place a probe (T)">Probe</button>
       <button data-tool="line" class="tool" title="Drag a line to plot the result along it (L)">Line</button>
+      <button data-tool="well" class="tool only-gw" title="Click to place a pumping well (W)">Well</button>
       <label class="small"><input type="checkbox" id="snap" checked> snap</label>
       <span class="sep"></span>
       <label class="small">New shape:
         <select id="newMat"></select>
+        <select id="newSoil" class="only-gw" title="Soil of the zones you draw next (a lake holds a water level; a barrier lets nothing through)"></select>
         <span class="only-heat"><input type="number" id="newT0" value="20" step="any" title="Initial temperature of new shapes, °C"> °C</span>
       </label>
       <button id="svgBtn" title="Import polygons, rects, circles and simple paths from an SVG file">Import SVG</button>
@@ -249,6 +254,23 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <span class="sep"></span>
         <label class="small">box filled with <select id="medium"><option value="air">air (ε_r = 1.0006)</option><option value="vacuum">vacuum (ε_r = 1)</option></select></label>
         <span class="small muted">metal shapes are conductors; others are dielectrics</span>
+      </div>
+      <div class="bar only-gw">
+        <label class="small">show <select id="gwView">
+          <option value="head">head h</option><option value="draw">drawdown s</option><option value="speed">seepage speed</option></select></label>
+        <label class="small" title="Lakes keep their true outline: where it cuts between two cell centres the solver puts the water level exactly there (Shortley–Weller), instead of a staircase of whole cells"><input type="checkbox" id="smoothGw" checked> smooth lake shores</label>
+        <span class="sep"></span>
+        <label class="small" title="The soil that fills the box (shapes are zones of another soil, lakes or barriers)">aquifer <select id="gwSoil"></select></label>
+        <label class="small" title="Thickness b of the confined aquifer: transmissivity T = K·b, storativity S = S_s·b"><input type="number" id="gwB" value="20" min="0.01" step="any" style="width:56px"> m thick</label>
+        <label class="small" title="Rain that soaks through to the aquifer, spread over the box (zones can have their own)">recharge <input type="number" id="gwRch" value="0" step="any" style="width:56px"> mm/year</label>
+        <span class="sep"></span>
+        <label class="small" title="Steady: where the heads settle with the wells running. Pumping test: the wells switch on at t = 0 and the drawdown spreads over time">
+          <select id="gwMode"><option value="steady">steady state</option><option value="pump">pumping test</option></select></label>
+        <span id="gwPump" class="small" style="display:none">
+          for <select id="gwDur"></select>
+          <button id="gwRun" class="primary" title="Run the pumping test in the background">Run test</button>
+          <input type="range" id="gwTime" min="0" max="0" step="1" value="0" title="Time since pumping began (log scale)"> <span id="gwTimeTxt" class="muted"></span>
+        </span>
       </div>
       <div class="bar only-solid">
         <label class="small">show <select id="solidView">
@@ -375,6 +397,23 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       </details>
       <details><summary>Sharp corners and sparks</summary>
         <p>The field crowds at the corners and edges of conductors; at a perfectly sharp corner it is infinite, so its peak keeps growing as the grid refines (the grid error estimate says so). Charges and capacitances still converge. Dry air breaks down at about 3 MV/m (3 kV per millimetre) in a uniform field: above that a real gap sparks over.</p>
+      </details>
+      </div>
+      <div class="only-gw">
+      <details open><summary>What is being solved</summary>
+        <p>Groundwater in a <b>confined aquifer</b>, a layer of soil or rock between two impermeable beds, seen from above. Water flows from high <b>head</b> h to low (Darcy's law, <code>q = −K∇h</code>), and none is lost: <code>S ∂h/∂t = ∇·(T∇h) + R − ΣQ</code>, with transmissivity <code>T = K·b</code> (hydraulic conductivity times the aquifer's thickness), storativity <code>S = S_s·b</code>, recharge R from rain and wells pumping Q. The head is the level water would rise to in a pipe pushed down into the aquifer. The box is the aquifer, filled with one soil; shapes are zones of another soil, <b>lakes and rivers</b> held at their water level, or <b>barriers</b> (sheet piles, cut-off walls). Each side of the box is held at a head, sealed (no flow), or brings in a fixed flow.</p>
+      </details>
+      <details><summary>The same solver as the electric field</summary>
+        <p>Steady groundwater is the same equation as electrostatics with other names: head for potential, transmissivity for permittivity, recharge and wells for charge, lakes for conductors held at a potential. Both run on one finite-volume solver: harmonic means of T across soil boundaries, true lake shores where they cut between cell centres (Shortley–Weller), conjugate gradients with a multigrid preconditioner. A pumping test adds the storage term: each time step (BDF2, second order) is one such solve with S/Δt on the diagonal.</p>
+      </details>
+      <details><summary>Wells and Peaceman's radius</summary>
+        <p>A well is far thinner than a cell, so it is a sink in the cell that holds it. That cell's head is an average over the cell, not the level in the bore: around a well the head falls with ln r, and Peaceman (1978) showed the cell's head equals the true head at <code>r_eq ≈ 0.2 Δx</code>. The bore head follows from Thiem's logarithm between r_eq and the bore radius: <code>h_bore = h_cell − Q/(2πT)·ln(r_eq/r_w)</code>. So the drawdown in the well is right even though the well is not drawn to scale.</p>
+      </details>
+      <details><summary>Thiem and Theis: the checks</summary>
+        <p><b>Thiem (1906)</b>: in the steady state, a well in a circular aquifer held at h_R on its rim gives <code>h = h_R − Q/(2πT)·ln(R/r)</code>. <b>Theis (1935)</b>: a well switched on in an endless aquifer at rest gives the drawdown <code>s = Q/(4πT)·W(u)</code>, <code>u = r²S/(4Tt)</code>, with the well function W (the exponential integral E₁). The box has sides, so Theis holds only until the cone of depression reaches them: the check uses each time only while the nearest image well would add less than 0.1%. Layers between two rivers are checked against Darcy in series and in parallel, and recharge between two rivers against the parabolic groundwater mound.</p>
+      </details>
+      <details><summary>Water balance</summary>
+        <p>What the wells pump must come from somewhere: out of storage (the water and soil decompress as the head falls), through the sides, or from lakes and rivers. The status bar adds it all up every solve. In the long run a well takes almost nothing from storage: it captures water that would have reached a river, or draws it out of one.</p>
       </details>
       </div>
       <details id="matLib"><summary>Material library</summary>
