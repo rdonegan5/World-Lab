@@ -21,8 +21,34 @@
 //! Outputs, all per metre of depth: the field u, the flux through every face, the net flux out of
 //! each held group and each side (for electrostatics: the charge on each conductor), and the
 //! "energy" ½ Σ g (Δu)² = ½ ∫ a |∇u|².
+//!
+//! Geometry (`Problem::geom`): the box is either a slice of something that runs on unchanged along
+//! the depth (`Planar`, everything per metre of depth), or a half-plane through a body of revolution
+//! (`Axisymmetric`: x is the distance r from the axis, which runs along the −x side, y is the height
+//! z; every cell is a ring, so volumes are 2πr·dr·dz and face areas 2πr·dz or 2πr·dr, and the outputs
+//! are totals for the whole body, not per metre). `AxisFlux` is the form magnetostatics needs for
+//! rings of current: the unknown is ψ = r·A_φ (Stokes flux / 2π), the equation −∇·((a/r)∇ψ) = f on
+//! the plain (r, z) plane, with ψ = 0 on the axis.
 
 use crate::sparse::{pcg, Csr, Mg};
+
+/// How the 2D grid maps to space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geometry {
+    /// a slice of an object that is the same all along its depth (per metre of depth)
+    Planar,
+    /// a body of revolution about the −x side (x = r, y = z): ring volumes 2πr dr dz, totals for the body
+    Axisymmetric,
+    /// the flux-function form −∇·((a/r)∇ψ) = f on the (r, z) half-plane, axis along the −x side; a fixed
+    /// value on the −x side is ψ on the axis (0), with the exact near-axis conductance (ψ ∝ r² there)
+    AxisFlux,
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Geometry::Planar
+    }
+}
 
 /// Condition on one side of the box (sides: 0 −x, 1 +x, 2 −y, 3 +y).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,12 +84,55 @@ pub struct Problem {
     pub rtol: f64,
     /// starting guess for u per cell (the previous time step), or None for zero
     pub guess: Option<Vec<f64>>,
+    /// planar slice or body of revolution (see the module notes)
+    pub geom: Geometry,
 }
 
 impl Problem {
     pub fn new(nx: usize, ny: usize, dx: f64, dy: f64) -> Problem {
         let n = nx * ny;
-        Problem { nx, ny, dx, dy, a: vec![1.0; n], b: vec![], f: vec![0.0; n], held: vec![f64::NAN; n], group: vec![-1; n], wall: vec![], side: [Side::Zero; 4], rtol: 1e-12, guess: None }
+        Problem { nx, ny, dx, dy, a: vec![1.0; n], b: vec![], f: vec![0.0; n], held: vec![f64::NAN; n], group: vec![-1; n], wall: vec![], side: [Side::Zero; 4], rtol: 1e-12, guess: None, geom: Geometry::Planar }
+    }
+
+    /// distance of cell c's centre from the axis (axisymmetric geometries; the axis is the −x side)
+    #[inline]
+    pub fn radius(&self, c: usize) -> f64 {
+        ((c % self.nx) as f64 + 0.5) * self.dx
+    }
+
+    /// volume of cell c (per metre of depth, or the whole ring)
+    #[inline]
+    pub fn volume(&self, c: usize) -> f64 {
+        match self.geom {
+            Geometry::Axisymmetric => 2.0 * std::f64::consts::PI * self.radius(c) * self.dx * self.dy,
+            _ => self.dx * self.dy,
+        }
+    }
+
+    /// area of face d of cell c (per metre of depth, or the whole ring: 0 on the axis)
+    #[inline]
+    pub fn area(&self, c: usize, d: usize) -> f64 {
+        match self.geom {
+            Geometry::Axisymmetric => {
+                let tau = 2.0 * std::f64::consts::PI;
+                let i = (c % self.nx) as f64;
+                match d {
+                    0 => tau * i * self.dx * self.dy,
+                    1 => tau * (i + 1.0) * self.dx * self.dy,
+                    _ => tau * self.radius(c) * self.dx,
+                }
+            }
+            _ => self.face(d).0,
+        }
+    }
+
+    /// the coefficient the faces see: a, or a/r in the flux-function form
+    #[inline]
+    fn coef(&self, c: usize) -> f64 {
+        match self.geom {
+            Geometry::AxisFlux => self.a[c] / self.radius(c),
+            _ => self.a[c],
+        }
     }
 
     #[inline]
@@ -114,20 +183,29 @@ impl Problem {
                 continue;
             }
             for d in 0..4 {
-                let (area, dist) = self.face(d);
+                let dist = self.face(d).1;
+                let area = self.area(c, d);
+                if area <= 0.0 {
+                    continue; // the axis itself (a ring of radius 0): nothing crosses it
+                }
+                let ac = self.coef(c);
                 match self.nb(c, d) {
                     Some(n) if !self.held[n].is_finite() && self.a[n] <= 0.0 => {} // inactive neighbour: no flux
                     Some(n) if self.held[n].is_finite() => {
-                        let g = area * self.a[c] / (self.theta(c, d) * dist);
+                        let g = area * ac / (self.theta(c, d) * dist);
                         out.push((c, d, g, Other::Held(n)));
                     }
                     Some(n) => {
-                        let g = area / (0.5 * dist / self.a[c] + 0.5 * dist / self.a[n]);
+                        let g = area / (0.5 * dist / ac + 0.5 * dist / self.coef(n));
                         out.push((c, d, g, Other::Free(n)));
                     }
                     None => match self.side[d] {
                         Side::Zero => {}
-                        Side::Value(_) => out.push((c, d, area * self.a[c] / (0.5 * dist), Other::SideValue)),
+                        Side::Value(_) => {
+                            // flux form on the axis: ψ ≈ ψ_c (r/r_c)² near r = 0, so the flux (a/r)∂ψ/∂r = 2aψ_c/r_c²
+                            let g = if self.geom == Geometry::AxisFlux && d == 0 { 2.0 * area * ac / self.radius(c) } else { area * ac / (0.5 * dist) };
+                            out.push((c, d, g, Other::SideValue))
+                        }
                         Side::Flux(_) => out.push((c, d, 0.0, Other::SideFlux)),
                     },
                 }
@@ -155,8 +233,7 @@ impl Problem {
         }
         let m = cells.len();
         let faces = self.faces();
-        let vol = self.dx * self.dy;
-        let mut diag: Vec<f64> = cells.iter().map(|&c| self.bval(c) * vol).collect();
+        let mut diag: Vec<f64> = cells.iter().map(|&c| self.bval(c) * self.volume(c)).collect();
         // every connected piece of free cells needs an anchor (a held neighbour, a fixed side or storage);
         // a piece without one has no unique solution
         let anchored = m > 0 && self.pieces_anchored(&map, &cells, &faces, &diag);
@@ -196,7 +273,7 @@ impl Problem {
                 Other::Free(nb) => g * (u[c] - u[nb]),
                 Other::Held(nb) => g * (u[c] - self.held[nb]),
                 Other::SideValue => g * (u[c] - if let Side::Value(v) = self.side[d] { v } else { 0.0 }),
-                Other::SideFlux => -(if let Side::Flux(q) = self.side[d] { q } else { 0.0 }) * self.face(d).0,
+                Other::SideFlux => -(if let Side::Flux(q) = self.side[d] { q } else { 0.0 }) * self.area(c, d),
             };
         }
         (0..n)
@@ -204,10 +281,23 @@ impl Problem {
                 if !self.active(c) || !u[c].is_finite() {
                     return [f64::NAN; 2];
                 }
-                let q = &f[4 * c..4 * c + 4];
-                [0.5 * (q[1] - q[0]) / self.dy, 0.5 * (q[3] - q[2]) / self.dx]
+                self.cell_density(c, &f[4 * c..4 * c + 4])
             })
             .collect()
+    }
+
+    /// The cell-centre flux density from the four face fluxes out of cell c: each face's flux per its own
+    /// area, out through + minus out through −, halved (a face of zero area, the axis, counts as 0).
+    fn cell_density(&self, c: usize, q: &[f64]) -> [f64; 2] {
+        let per = |d: usize| {
+            let a = self.area(c, d);
+            if a > 0.0 {
+                q[d] / a
+            } else {
+                0.0
+            }
+        };
+        [0.5 * (per(1) - per(0)), 0.5 * (per(3) - per(2))]
     }
 
     /// Does every connected piece of free cells touch an anchor (a held cell, a fixed-value side or storage)?
@@ -262,7 +352,6 @@ impl Op {
         let n = p.nx * p.ny;
         let (map, cells, faces, anchored) = (&self.map, &self.cells, &self.faces, self.anchored);
         let m = cells.len();
-        let vol = p.dx * p.dy;
         // the side values now (the kinds are the prepared ones)
         let side_v = |d: usize| match p.side[d] {
             Side::Value(v) | Side::Flux(v) => v,
@@ -272,11 +361,11 @@ impl Op {
             Other::Held(nb) => p.held[nb],
             _ => side_v(d),
         };
-        let mut rhs: Vec<f64> = cells.iter().map(|&c| p.f[c] * vol).collect();
+        let mut rhs: Vec<f64> = cells.iter().map(|&c| p.f[c] * p.volume(c)).collect();
         for &(c, d, g, o) in faces {
             match o {
                 Other::Held(_) | Other::SideValue => rhs[map[c]] += g * held_v(o, d),
-                Other::SideFlux => rhs[map[c]] += side_v(d) * p.face(d).0,
+                Other::SideFlux => rhs[map[c]] += side_v(d) * p.area(c, d),
                 Other::Free(_) => {}
             }
         }
@@ -304,7 +393,7 @@ impl Op {
             let q = match o {
                 Other::Free(nb) => g * (u[c] - u[nb]),
                 Other::Held(_) | Other::SideValue => g * (u[c] - held_v(o, d)),
-                Other::SideFlux => -side_v(d) * p.face(d).0,
+                Other::SideFlux => -side_v(d) * p.area(c, d),
             };
             flux[4 * c + d] = q;
             match o {
@@ -323,9 +412,9 @@ impl Op {
                 Other::SideFlux => side_out[d] -= q,
             }
         }
-        let source: f64 = cells.iter().map(|&c| p.f[c] * vol).sum();
+        let source: f64 = cells.iter().map(|&c| p.f[c] * p.volume(c)).sum();
         // what the storage term takes up: Σ b u V (for a time step: the volume going into storage, with the old level in f)
-        let stored: f64 = cells.iter().zip(&self.b).map(|(&c, &b)| b * u[c] * vol).sum();
+        let stored: f64 = cells.iter().zip(&self.b).map(|(&c, &b)| b * u[c] * p.volume(c)).sum();
         Solution { u, flux, group_out, side_out, energy, source, stored, iters, res, ok: anchored && m > 0 && res.is_finite() && res <= 1e-6, anchored, unknowns: m }
     }
 }
@@ -387,9 +476,8 @@ impl Solution {
                 if !p.active(c) || !self.u[c].is_finite() {
                     return [f64::NAN; 2];
                 }
-                let f = &self.flux[4 * c..4 * c + 4];
                 // out through +x minus out through −x, per face area
-                [0.5 * (f[1] - f[0]) / p.dy, 0.5 * (f[3] - f[2]) / p.dx]
+                p.cell_density(c, &self.flux[4 * c..4 * c + 4])
             })
             .collect()
     }

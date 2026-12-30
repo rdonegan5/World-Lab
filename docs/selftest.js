@@ -612,7 +612,44 @@
       check('electromagnet: the grid estimate of the inductance converges', lr && ['mono', 'osc', 'exact'].includes(lr.g.kind), lr && `${lr.g.kind} ${lr.f}`);
       check('material library: every material has a permeability with a source', Object.values(WS.MAT).every(m => WS.SRC[m.ms] && m.mu > 0));
       WS.openExamples(); await tick();
-      check('examples dialog lists the magnetism examples with their tag', $('exGrid').querySelectorAll('.tag.mag').length === 6, $('exGrid').querySelectorAll('.tag.mag').length); $('exDlg').close();
+      check('examples dialog lists the magnetism examples with their tag', $('exGrid').querySelectorAll('.tag.mag').length === 9, $('exGrid').querySelectorAll('.tag.mag').length); $('exDlg').close();
+      WS.setPhysics('heat'); WS.preset('blank'); await tick();
+    }
+    // 28c. round (axisymmetric r-z) mode of both field tabs: the charged sphere, a disc capacitor, a loop, a Helmholtz pair, a solenoid
+    {
+      WS.setPhysics('elec'); WS.preset('sphere'); await tick();
+      let R = WS.elec();
+      check('round mode: the sphere preset switches the Electric field tab to round, with its explanation', S.elec.rz && $('elecGeom').value === 'rz' && /axis/.test($('elecGeomTxt').textContent) && R.X.rz && R.info.ok, $('elecGeomTxt').textContent.slice(0, 60));
+      const Csph = 4 * Math.PI * WS.EPS0 * WS.MAT.pyrex.er * 0.01 * 0.04 / 0.03;
+      check('charged sphere: detected, C within 0.3% of 4πε₀ε_r·ab/(b − a) (a whole-object capacitance, in F)', R.case && R.case.kind === 'sphere' && R.err.main < 3e-3 && Math.abs(R.cap / Csph - 1) < 3e-3, `${R.cap} ${Csph} ${R.err && R.err.main}`);
+      check('charged sphere: Gauss balance, the shell carries the opposite charge', R.info.bal < 1e-9 && Math.abs(R.Q[0] + R.Q[1]) < 1e-9 * Math.abs(R.Q[1]), R.info.bal);
+      WS.renderStatus();
+      check('round mode: status reads whole-object charges (C, not C/m)', /whole object/.test($('status').textContent) && !/C\/m/.test($('status').textContent), $('status').textContent.slice(0, 160));
+      const st = await WS.runStudy(), so = st && st.rows.length >= 3 && Math.log2(st.rows[1].max / st.rows[2].max);
+      check('charged sphere: the convergence study shrinks the capacitance error (order > 1)', st && so > 1, so);
+      WS.setTool('select'); WS.armBrush(1); WS.paintSide(0); WS.armBrush(null);
+      check('round mode: the axis cannot be painted', S.elec.sides[0].t !== 1 || !WS.elec().X.sideFree[0], JSON.stringify(S.elec.sides[0]));
+      WS.saveHash(); const linkR = location.hash; WS.preset('plates'); history.replaceState(null, '', linkR); WS.loadHash(); await tick();
+      check('share link restores round mode', S.elec.rz && $('elecGeom').value === 'rz' && WS.elec().case && WS.elec().case.kind === 'sphere', `${S.elec.rz}`);
+      // the plates example spun round the axis: a disc capacitor, exact
+      WS.preset('plates'); $('elecGeom').value = 'rz'; $('elecGeom').dispatchEvent(new Event('change')); await tick(); R = WS.elec();
+      const Cdisc = WS.EPS0 * Math.PI * 0.02 * 0.02 / (0.004 / WS.MAT.glass.er + 0.006 / 1.00059);
+      check('switch to round: the plates become a disc capacitor, C = ε₀πR²/Σ(t/ε_r) exactly', R.X.rz && R.case && R.case.kind === 'plates' && /disc/i.test(R.case.name) && Math.abs(R.cap / Cdisc - 1) < 1e-9 && R.err.main < 1e-9, `${R.cap} ${Cdisc}`);
+      $('elecGeom').value = '2d'; $('elecGeom').dispatchEvent(new Event('change')); await tick(); R = WS.elec();
+      check('switch back to 2D: the plates are per metre again', !S.elec.rz && R.case && R.case.kind === 'plates' && !/disc/i.test(R.case.name), R.case && R.case.name);
+      // magnetism: coils round the axis against the exact on-axis formula
+      WS.setPhysics('mag'); WS.preset('loop'); await tick();
+      let M = WS.mag();
+      check('round loop: detected, B on the axis within 1% of the exact loop formula over its section', M.X.rz && M.case && M.case.kind === 'axis' && M.err.main < 0.01, M.err && M.err.main);
+      check('round loop: B points up through a + (anticlockwise) coil, Ampère balance holds', M.err.B > 0 && Math.abs(M.err.B / M.case.Bc - 1) < 0.01 && M.info.bal < 1e-9, `${M.err.B} ${M.case.Bc}`);
+      check('round loop: one coil gives L/N² from its energy', Number.isFinite(M.L) && M.L > 0, M.L);
+      WS.preset('helmholtz'); M = WS.mag();
+      const Bh = 0.8 ** 1.5 * WS.MU0 * 500 / 0.05;
+      check('Helmholtz pair: detected by name, on-axis error < 1%, middle field near (4/5)^{3/2}μ₀NI/R', M.case && M.case.name === 'Helmholtz pair' && M.err.main < 0.01 && Math.abs(M.err.B / Bh - 1) < 0.01, `${M.err.main} ${M.err.B} ${Bh}`);
+      WS.preset('rsolenoid'); M = WS.mag();
+      check('finite solenoid: detected, on-axis error < 1%, the middle below μ₀nI', M.case && M.case.name === 'Finite solenoid' && M.err.main < 0.01 && M.err.B < WS.MU0 * 2000 / 0.1, `${M.err.main} ${M.err.B}`);
+      $('magGeom').value = '2d'; $('magGeom').dispatchEvent(new Event('change')); await tick(); M = WS.mag();
+      check('switch the solenoid to 2D: no longer the round case (two long busbars instead)', !S.mag.rz && M.info.ok && (!M.case || M.case.kind !== 'axis'), M.case && M.case.kind);
       WS.setPhysics('heat'); WS.preset('blank'); await tick();
     }
     // 28. groundwater: the shared elliptic solver with storage, against Thiem, Theis, layers in series and the recharge mound

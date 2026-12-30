@@ -37,6 +37,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 12px; pa
 .panel { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; }
 #left { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; }
+.bar .geomTxt { flex-basis: 100%; min-width: 0; }
 /* guide */
 #guide { display: flex; align-items: stretch; gap: 0; padding: 0; overflow: hidden; }
 #steps { display: flex; }
@@ -273,17 +274,21 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <div class="bar only-elec">
         <label class="small">show <select id="elecView">
           <option value="phi">potential φ</option><option value="emag">field strength |E|</option><option value="ex">Ex (field along x)</option><option value="ey">Ey (field along y)</option></select></label>
+        <label class="small" title="2D slice: the shapes run on unchanged in and out of the page (long cables, strips, plates); results per metre. Round: the left side is an axis and every shape is spun round it (spheres, discs, rings); results for the whole object.">geometry <select id="elecGeom"><option value="2d">2D slice (long objects)</option><option value="rz">round about the left side (axisymmetric)</option></select></label>
         <label class="small" title="Metal conductors keep their true outline: where it cuts between two cell centres the solver puts the fixed potential exactly there (Shortley–Weller), instead of a staircase of whole cells. Second order for curved conductors; untick for the staircase."><input type="checkbox" id="smoothEl" checked> smooth conductors</label>
         <span class="sep"></span>
         <label class="small">box filled with <select id="medium"><option value="air">air (ε_r = 1.0006)</option><option value="vacuum">vacuum (ε_r = 1)</option></select></label>
         <span class="small muted">metal shapes are conductors; others are dielectrics</span>
+        <div class="small muted geomTxt" id="elecGeomTxt"></div>
       </div>
       <div class="bar only-mag">
         <label class="small">show <select id="magView">
           <option value="bmag">flux density |B|</option><option value="A">vector potential A (field lines)</option><option value="bx">Bx (field along x)</option><option value="by">By (field along y)</option><option value="hmag">field strength |H|</option></select></label>
+        <label class="small" title="2D slice: the shapes run on unchanged in and out of the page (long wires, cables, coils seen end-on); results per metre. Round: the left side is an axis and every shape is spun round it (loops, solenoids, rod magnets); currents run round the axis; results for the whole object.">geometry <select id="magGeom"><option value="2d">2D slice (long objects)</option><option value="rz">round about the left side (axisymmetric)</option></select></label>
         <span class="sep"></span>
         <label class="small">box filled with <select id="magMedium"><option value="air">air (μ_r = 1.0000004)</option><option value="vacuum">vacuum (μ_r = 1)</option></select></label>
         <span class="small muted">give metal shapes a current; iron guides the field; magnets have their own</span>
+        <div class="small muted geomTxt" id="magGeomTxt"></div>
       </div>
       <div class="bar only-gw">
         <label class="small">show <select id="gwView">

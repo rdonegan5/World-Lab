@@ -6,7 +6,13 @@
 //! The charge on a conductor is the electric flux leaving it (Gauss), summed over its faces with the
 //! same face conductances the solve uses, so charges, side charges and the free charge balance exactly.
 
-use crate::elliptic::{Problem, Side, Solution};
+//!
+//! Axisymmetric mode (`Electro::axisymmetric`): the box is a half-plane through a body of revolution,
+//! x = r from the axis (the left side), y = z. Every cell is a ring, so the same equation is solved with
+//! ring volumes and areas; charges, side charges and energy are then totals for the whole body (C, J),
+//! and a sphere or a disc on the axis is modelled as itself rather than as an endless cylinder or slab.
+
+use crate::elliptic::{Geometry, Problem, Side, Solution};
 
 /// Vacuum permittivity, F/m (CODATA 2018)
 pub const EPS0: f64 = 8.854_187_812_8e-12;
@@ -22,6 +28,14 @@ impl Electro {
         let mut p = Problem::new(nx, ny, dx, dy);
         p.a = vec![EPS0; nx * ny];
         Electro { p, er: vec![1.0; nx * ny] }
+    }
+
+    /// The same box as a body of revolution about its left side (x = r, y = z). The left side is the
+    /// axis: no field crosses it, whatever condition was set there.
+    pub fn axisymmetric(nx: usize, ny: usize, dr: f64, dz: f64) -> Electro {
+        let mut e = Electro::new(nx, ny, dr, dz);
+        e.p.geom = Geometry::Axisymmetric;
+        e
     }
 
     /// Cell c: dielectric with relative permittivity `er` and free charge density `rho` (C/m³).
@@ -41,6 +55,7 @@ impl Electro {
     }
 
     pub fn solve(&self) -> ElectroResult {
+        // (axisymmetric: the left side is the axis, a ring of zero area, so its condition never enters)
         let sol = self.p.solve();
         let d = sol.flux_density(&self.p);
         let e = d.iter().zip(&self.er).map(|(dv, &er)| [dv[0] / (EPS0 * er), dv[1] / (EPS0 * er)]).collect();
@@ -146,4 +161,20 @@ pub fn coax_phi(r: f64, a: f64, b: f64, va: f64, vb: f64) -> f64 {
 
 pub fn coax_capacitance(a: f64, b: f64, er: f64) -> f64 {
     2.0 * std::f64::consts::PI * EPS0 * er / (b / a).ln()
+}
+
+/// Spherical capacitor: inner sphere radius `a` at `va`, outer sphere radius `b` at `vb`, filled with ε_r:
+/// φ(ρ) at distance ρ from the centre.
+pub fn sphere_phi(rho: f64, a: f64, b: f64, va: f64, vb: f64) -> f64 {
+    vb + (va - vb) * (1.0 / rho - 1.0 / b) / (1.0 / a - 1.0 / b)
+}
+
+/// Capacitance of that spherical capacitor, 4πε ab/(b − a) (F); b = ∞ gives the isolated sphere 4πεa.
+pub fn sphere_capacitance(a: f64, b: f64, er: f64) -> f64 {
+    let k = 4.0 * std::f64::consts::PI * EPS0 * er;
+    if b.is_finite() {
+        k * a * b / (b - a)
+    } else {
+        k * a
+    }
 }

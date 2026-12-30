@@ -42,12 +42,13 @@
     } finally { W.ws_solid_free(h); }
   }
 
-  // Electrostatics (shared elliptic solver). J: { g, er, rho, cv, cid, wall, st, sa, nc }: per-cell ε_r, free charge
-  // density, conductor potential (NaN = dielectric) and number, wall fractions (4 per cell), the box sides, the number of conductors.
+  // Electrostatics (shared elliptic solver). J: { g, er, rho, cv, cid, wall, st, sa, nc, rz }: per-cell ε_r, free charge
+  // density, conductor potential (NaN = dielectric) and number, wall fractions (4 per cell), the box sides, the number of conductors,
+  // and rz = 1 for round (axisymmetric about the left side).
   function electro(W, J, progress) {
     const { nx, ny, dx, dy } = J.g, n = nx * ny, M = mem(W);
     progress(0, 'solving');
-    const h = W.ws_es_solve(nx, ny, dx, dy, ...['er', 'rho', 'cv', 'cid', 'wall', 'st', 'sa'].map(k => M.put(J[k])));
+    const h = W.ws_es_solve(nx, ny, dx, dy, ...['er', 'rho', 'cv', 'cid', 'wall', 'st', 'sa'].map(k => M.put(J[k])), J.rz ? 1 : 0);
     M.release();
     try {
       const fld = k => M.take(n, p => W.ws_es_field(h, k, p));
@@ -60,7 +61,7 @@
   function magneto(W, J, progress) {
     const { nx, ny, dx, dy } = J.g, n = nx * ny, M = mem(W);
     progress(0, 'solving');
-    const h = W.ws_mg_solve(nx, ny, dx, dy, ...['mur', 'jz', 'brx', 'bry', 'st', 'sa'].map(k => M.put(J[k])));
+    const h = W.ws_mg_solve(nx, ny, dx, dy, ...['mur', 'jz', 'brx', 'bry', 'st', 'sa'].map(k => M.put(J[k])), J.rz ? 1 : 0);
     M.release();
     try {
       const fld = k => M.take(n, p => W.ws_mg_field(h, k, p));

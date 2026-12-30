@@ -539,15 +539,16 @@ use crate::electro::{self, Electro, ElectroResult};
 /// number (≥ 0, for its charge). `wall`: null, or 4n values, the fraction of the distance from a
 /// free cell's centre to its neighbour's at which a conductor's true outline crosses (faces −x, +x,
 /// −y, +y; NaN = the shared face). `st`, `sa`: the four box sides (left, right, bottom, top):
-/// 0 insulating, 1 fixed potential a (V), 2 surface charge a (C/m²).
+/// 0 insulating, 1 fixed potential a (V), 2 surface charge a (C/m²). `rz` 1: the box is a half-plane
+/// through a body of revolution about its left side (x = r, y = z); charges and energy are then totals (C, J).
 ///
 /// # Safety
 /// Pointers must reference arrays of the sizes above.
 #[no_mangle]
-pub unsafe extern "C" fn ws_es_solve(nx: u32, ny: u32, dx: f64, dy: f64, er: *const f64, rho: *const f64, cv: *const f64, cid: *const f64, wall: *const f64, st: *const f64, sa: *const f64) -> *mut ElectroResult {
+pub unsafe extern "C" fn ws_es_solve(nx: u32, ny: u32, dx: f64, dy: f64, er: *const f64, rho: *const f64, cv: *const f64, cid: *const f64, wall: *const f64, st: *const f64, sa: *const f64, rz: u32) -> *mut ElectroResult {
     let (nx, ny) = (nx as usize, ny as usize);
     let n = nx * ny;
-    let mut es = Electro::new(nx, ny, dx, dy);
+    let mut es = if rz == 1 { Electro::axisymmetric(nx, ny, dx, dy) } else { Electro::new(nx, ny, dx, dy) };
     let (er, rho, cv, cid) = (sl(er, n), sl(rho, n), sl(cv, n), sl(cid, n));
     for c in 0..n {
         if cv[c].is_finite() {
@@ -648,14 +649,16 @@ use crate::magneto::{self, Magneto, MagnetoResult};
 /// `jz` current density along z (A/m², + = out of the page), `brx`, `bry` remanent flux density of a permanent
 /// magnet (T; 0 elsewhere). `st`, `sa`: the four box sides (left, right, bottom, top): 0 the field crosses at
 /// right angles (∂A/∂n = 0), 1 A fixed at a (Wb/m: the field runs along the side), 2 tangential H = a (A/m).
+/// `rz` 1: round the left side as the axis (x = r, y = z): `jz` is then J_φ (+ = into the page), `brx`, `bry`
+/// are B_r, B_z, the left side is the axis (its condition is ignored), and the potential is the flux 2πψ (Wb).
 ///
 /// # Safety
 /// Pointers must reference arrays of the sizes above.
 #[no_mangle]
-pub unsafe extern "C" fn ws_mg_solve(nx: u32, ny: u32, dx: f64, dy: f64, mur: *const f64, jz: *const f64, brx: *const f64, bry: *const f64, st: *const f64, sa: *const f64) -> *mut MagnetoResult {
+pub unsafe extern "C" fn ws_mg_solve(nx: u32, ny: u32, dx: f64, dy: f64, mur: *const f64, jz: *const f64, brx: *const f64, bry: *const f64, st: *const f64, sa: *const f64, rz: u32) -> *mut MagnetoResult {
     let (nx, ny) = (nx as usize, ny as usize);
     let n = nx * ny;
-    let mut m = Magneto::new(nx, ny, dx, dy);
+    let mut m = if rz == 1 { Magneto::axisymmetric(nx, ny, dx, dy) } else { Magneto::new(nx, ny, dx, dy) };
     let (mur, jz, brx, bry) = (sl(mur, n), sl(jz, n), sl(brx, n), sl(bry, n));
     for c in 0..n {
         m.set(c, mur[c], jz[c], [brx[c], bry[c]]);
@@ -688,7 +691,7 @@ pub unsafe extern "C" fn ws_mg_field(h: *mut MagnetoResult, what: u32, out: *mut
     for (c, v) in o.iter_mut().enumerate() {
         let (b, hh) = (r.b[c], r.h[c]);
         *v = match what {
-            0 => r.sol.u[c],
+            0 => r.potential(c),
             1 => b[0],
             2 => b[1],
             3 => b[0].hypot(b[1]),

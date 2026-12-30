@@ -404,6 +404,32 @@ test('magnetostatics: flat solenoid exact, wire by Ampère, coax inductance, Amp
   assert.ok(Math.abs(2 * C.info[3] / 1e4 / Lex - 1) < 0.01, `L ${2 * C.info[3] / 1e4} vs ${Lex}`);
 });
 
+test('round (r-z) mode: disc capacitor exact, uniform axial field exact, loop on its axis (rz flag of ws_es_solve / ws_mg_solve)', () => {
+  const eps0 = W.ws_eps0(), mu0 = W.ws_mu0();
+  // disc capacitor radius 3 cm, gap 1 cm of air, insulating rim: C = ε₀πR²/h for the whole disc
+  const nx = 12, ny = 20, n = nx * ny, R0 = 0.03, h = 0.01, nan = new Float64Array(n).fill(NaN);
+  const D = J.electro(W, { g: { nx, ny, dx: R0 / nx, dy: h / ny }, er: new Float64Array(n).fill(1), rho: new Float64Array(n), cv: nan, cid: new Float64Array(n).fill(-1), wall: null,
+    st: Float64Array.from([1, 0, 1, 1]), sa: Float64Array.from([55, 0, 0, 100]), nc: 0, rz: 1 }, () => {});
+  const Cd = eps0 * Math.PI * R0 * R0 / h;
+  assert.ok(D.info[0] === 1 && Math.abs(-D.info[10] / 100 / Cd - 1) < 1e-10 && D.info[4] < 1e-10, `C ${-D.info[10] / 100} vs ${Cd}`);
+  // the same arrays without the flag are a slab per metre (a different answer: the flag is read)
+  const P = J.electro(W, { g: { nx, ny, dx: R0 / nx, dy: h / ny }, er: new Float64Array(n).fill(1), rho: new Float64Array(n), cv: nan, cid: new Float64Array(n).fill(-1), wall: null,
+    st: Float64Array.from([0, 0, 1, 1]), sa: Float64Array.from([0, 0, 0, 100]), nc: 0 }, () => {});
+  assert.ok(Math.abs(-P.info[10] / 100 / (eps0 * R0 / h) - 1) < 1e-10);
+  // uniform axial field B₀ from a sheet current round the outer side: B exact, the potential is the flux πr²B₀
+  const b0 = 0.2, mn = 10 * 8, z = new Float64Array(mn);
+  const U = J.magneto(W, { g: { nx: 10, ny: 8, dx: 0.005, dy: 0.005 }, mur: new Float64Array(mn).fill(1), jz: z, brx: z, bry: z, st: Float64Array.from([1, 2, 0, 0]), sa: Float64Array.from([0, b0 / mu0, 0, 0]), rz: 1 }, () => {});
+  for (let c = 0; c < mn; c++) { const r = (c % 10 + 0.5) * 0.005; assert.ok(Math.abs(U.by[c] / b0 - 1) < 1e-9 && Math.abs(U.bx[c]) < 1e-9 * b0 && Math.abs(U.A[c] / (Math.PI * r * r * b0) - 1) < 1e-8, `cell ${c}: ${U.by[c]} ${U.A[c]}`); }
+  // a ring coil (r 4.5–5.5 cm, 1 cm tall, 1000 A-turns) in a 0.4 × 0.8 m box: B at its centre vs the exact section integral
+  const N = 160, M = 2 * N, d = 0.0025, m = N * M, jj = new Float64Array(m), zz = new Float64Array(m);
+  for (let c = 0; c < m; c++) { const r = (c % N + 0.5) * d, y = (Math.floor(c / N) + 0.5) * d; if (r > 0.045 && r < 0.055 && y > 0.395 && y < 0.405) jj[c] = 1000 / 1e-4; }
+  const L = J.magneto(W, { g: { nx: N, ny: M, dx: d, dy: d }, mur: new Float64Array(m).fill(1), jz: jj, brx: zz, bry: zz, st: Float64Array.from([1, 1, 1, 1]), sa: new Float64Array(4), rz: 1 }, () => {});
+  const F = (dd, r1, r2) => dd === 0 ? 0 : dd * Math.log((r2 + Math.hypot(r2, dd)) / (r1 + Math.hypot(r1, dd)));
+  const Bex = 0.5 * mu0 * 1e7 * (F(0.00125 + 0.005, 0.045, 0.055) - F(0.00125 - 0.005, 0.045, 0.055)); // the cell centre just above the middle
+  const bc = L.by[160 * N]; // row 160: y = 0.40125
+  assert.ok(L.info[0] === 1 && L.info[4] < 1e-9 && Math.abs(bc / Bex - 1) < 5e-3, `loop B ${bc} vs ${Bex}`);
+});
+
 test('groundwater: Thiem steady well, Theis drawdown, layers in series, water balance (shared elliptic solver)', () => {
   const run = (g, X) => J.groundwater(W, { g, ...X }, () => {});
   // layers in series between two fixed heads: exact
