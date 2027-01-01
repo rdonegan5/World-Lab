@@ -564,6 +564,34 @@
       check('material library: every material has an electrical property with a source', Object.values(WS.MAT).every(m => WS.SRC[m.es] && (m.cond || m.er >= 1)));
       WS.setPhysics('heat'); WS.preset('blank'); await tick();
     }
+    // 27d. floating conductors: isolated metal with a fixed charge, its potential found by the solve
+    {
+      WS.setPhysics('elec'); WS.preset('floatplate'); await tick();
+      let R = WS.elec();
+      check('floating plate: solved, detected as the exact chain of capacitors', R && R.info.ok && R.case && R.case.kind === 'fplates', R && R.case && R.case.kind);
+      check('uncharged floating plate: sits at the potential of the field there (37.5 V), exact to round-off', Math.abs(R.Vc[0] - 37.5) < 1e-8 && R.err.main < 1e-9 && Math.abs(R.Q[0]) < 1e-15, `${R.Vc[0]} ${R.err && R.err.main}`);
+      check('uncharged floating plate: C between the electrodes is the two gaps in series, ε₀·width/(a + b)', Math.abs(R.cap / (WS.EPS0 * 1.00059 * 0.02 / 0.008) - 1) < 1e-9, R.cap);
+      WS.setTool('select'); click(0.01, 0.004); await tick();
+      check('inspector: a floating conductor offers its charge, not a potential', S.sel && S.sel.s === 0 && $('s_fl') && $('s_fl').checked && $('s_Qf') && !$('s_V') && /37\.5/.test($('selBody').textContent), JSON.stringify(S.sel));
+      const q = 1e-9; $('s_Qf').value = String(q); $('s_Qf').dispatchEvent(new Event('change')); await tick(); R = WS.elec();
+      const eps = WS.EPS0 * 1.00059, Vex = (q / 0.02 + eps * 100 / 0.005) / (eps / 0.003 + eps / 0.005);
+      check('charged floating plate: rises to (σ + ε·V/b)/(ε/a + ε/b), exact; its charge comes back as set', Math.abs(R.Vc[0] / Vex - 1) < 1e-9 && R.err.main < 1e-9 && Math.abs(R.Q[0] / q - 1) < 1e-9 && R.info.bal < 1e-9, `${R.Vc[0]} ${Vex} ${R.Q[0]}`);
+      WS.renderStatus();
+      check('status and reading: the floating plate and its potential', /floating, found at/.test($('status').textContent) && /floats/.test($('readBody').textContent), $('status').textContent.slice(0, 160));
+      WS.saveHash(); const linkF = location.hash; WS.preset('plates'); history.replaceState(null, '', linkF); WS.loadHash(); await tick();
+      check('share link restores a floating conductor and its charge', S.shapes[0].fl === true && S.shapes[0].Qf === q && WS.elec().case.kind === 'fplates', JSON.stringify({ fl: S.shapes[0].fl, Qf: S.shapes[0].Qf }));
+      WS.setTool('select'); click(0.01, 0.004); await tick(); $('s_fl').checked = false; $('s_fl').dispatchEvent(new Event('change')); await tick(); R = WS.elec();
+      check('untick floating: the plate is held at its potential again (0 V), no longer the floating case', !S.shapes[0].fl && R.info.ok && R.X.conds[0].fl === false && Math.abs(R.Vc[0]) < 1e-12 && (!R.case || R.case.kind !== 'fplates'), R.case && R.case.kind);
+      // curved: a charged floating sphere in round mode
+      WS.preset('floatsphere'); await tick(); R = WS.elec();
+      const Cs = 4 * Math.PI * WS.EPS0 * WS.MAT.pyrex.er * 0.01 * 0.04 / 0.03;
+      check('charged floating sphere: V = Q/C found within 0.3%, detected as the sphere case', R.info.ok && R.case && R.case.kind === 'sphere' && R.case.fl && Math.abs(R.Vc[1] / (1e-10 / Cs) - 1) < 3e-3 && R.err.main < 3e-3, `${R.Vc[1]} ${1e-10 / Cs}`);
+      check('charged floating sphere: the shell carries −Q, C = Q/V', Math.abs(R.Q[0] + 1e-10) < 1e-17 && Math.abs(R.cap / Cs - 1) < 3e-3, `${R.Q[0]} ${R.cap}`);
+      // a lone floating conductor has no defined potential
+      WS.preset('floatplate'); S.elec.sides[2] = { t: 0, a: 0 }; S.elec.sides[3] = { t: 0, a: 0 }; WS.apply(true); R = WS.elec(); WS.renderStatus();
+      check('lone floating conductor: reported, not solved', !R.info.ok && /floating conductor needs something at a fixed potential/.test($('status').textContent), $('status').textContent.slice(0, 120));
+      WS.setPhysics('heat'); WS.preset('blank'); await tick();
+    }
     // 28b. magnetostatics: the shared elliptic solver for the vector potential A, against Ampère, the coax, a shield and a magnet
     {
       WS.setPhysics('mag'); WS.preset('solenoid'); await tick();
@@ -792,6 +820,43 @@
       // leaving the tab: the grid page is back and still works
       WS.setPhysics('heat'); WS.preset('plate'); await tick();
       check('back to Heat: the grid page returns and solves', document.body.className === 'heat' && !WS.circMode() && WS.state().cells > 0 && $('stage').getBoundingClientRect().width > 0);
+      WS.preset('blank'); await tick();
+    }
+    // ---------------- coupled tab: DC current → Joule heat → heat → thermal stress
+    {
+      const KP = WS.cpl();
+      WS.setPhysics('cpl'); await tick();
+      check('coupled tab: its own page replaces the grid page', document.body.className === 'cpl' && getComputedStyle($('cplMain')).display === 'grid' && $('stage').getBoundingClientRect().width === 0 && WS.cplMode() && !WS.circMode());
+      for (const [id, kind] of [['cpl-busbar', 'adiabatic-free'], ['cpl-walls', 'adiabatic-walls'], ['cpl-ends', 'ends-free']]) {
+        WS.preset(id); await tick();
+        const c = KP.check();
+        check(`coupled example ${id}: every link matches its closed form (${kind})`, KP.result() && KP.result().ok && c && c.id === kind && c.pass && c.rows.length >= 4, c ? c.rows.map(r => `${r.name}: ${r.err.toExponential(1)}`).join('; ') : 'no result');
+      }
+      WS.preset('cpl-fuse'); await tick();
+      {
+        const R = KP.result(), c = KP.check(), g = R.g, q = (i, j) => R.F.q[j * g.nx + i];
+        check('fuse link: energy balance P = V·I, and the neck runs hottest', R.ok && c.pass && q(g.nx >> 1, 1) > 2 * q(3, 1) && R.F.T[g.nx + (g.nx >> 1)] > R.F.T[g.nx + 3], c.rows[0].err);
+      }
+      // the panels and the guide
+      WS.preset('cpl-busbar'); await tick();
+      check('coupled guide: starts at the current step and steps on', KP.K.guide === 1 && /current solve/.test($('kNextTxt').textContent));
+      $('kNextBtn').click(); await tick();
+      check('coupled guide: Next moves to the heat source, naming the registry link', KP.K.guide === 2 && /heat\/source/.test($('kNextTxt').textContent));
+      check('coupled: reading the result explains the current, temperature and stress', /Current\./.test($('kRead').textContent) && /Temperature\./.test($('kRead').textContent) && /Stress\./.test($('kRead').textContent));
+      // an edit through the setup panel re-runs the chain: doubling V makes q four times larger
+      const q1 = KP.result().F.q[0];
+      $('kV').value = '20'; $('kV').dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 120));
+      check('coupled setup: doubling the voltage quadruples the Joule heat', Math.abs(KP.result().F.q[0] / q1 - 4) < 1e-9 && KP.check().pass, KP.result().F.q[0] / q1);
+      // share link round trip
+      const st = JSON.stringify(KP.state());
+      WS.saveHash(); const kh = location.hash; WS.preset('cpl-ends'); await tick(); history.replaceState(null, '', kh); WS.loadHash(); await tick();
+      check('share link: the hash reopens the same coupled setup', JSON.stringify(KP.state()) === st && WS.cplMode());
+      WS.openExamples(); await tick();
+      check('examples dialog lists the coupled examples with their tag', /I²R-heated bus bar/.test($('exGrid').textContent) && $('exGrid').querySelectorAll('.tag.cpl').length === KP.EXAMPLES.length); $('exDlg').close();
+      WS.setPhysics('circ'); await tick();
+      check('coupled → circuits: only one own page at a time', document.body.className === 'circ' && WS.circMode() && !WS.cplMode() && getComputedStyle($('cplMain')).display === 'none');
+      WS.setPhysics('heat'); WS.preset('plate'); await tick();
+      check('back to Heat from the coupled tab: the grid page returns and solves', document.body.className === 'heat' && !WS.cplMode() && WS.state().cells > 0 && $('stage').getBoundingClientRect().width > 0);
       WS.preset('blank'); await tick();
     }
     void dE; void qin;

@@ -14,10 +14,7 @@
 
 use crate::sparse::{bicgstab, pcg, Csr, Ilu0, Mg, Mic0, Precond};
 
-pub const XM: usize = 0;
-pub const XP: usize = 1;
-pub const YM: usize = 2;
-pub const YP: usize = 3;
+pub use crate::cells::{XM, XP, YM, YP};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {

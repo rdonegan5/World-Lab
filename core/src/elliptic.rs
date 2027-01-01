@@ -29,7 +29,16 @@
 //! are totals for the whole body, not per metre). `AxisFlux` is the form magnetostatics needs for
 //! rings of current: the unknown is ψ = r·A_φ (Stokes flux / 2π), the equation −∇·((a/r)∇ψ) = f on
 //! the plain (r, z) plane, with ψ = 0 on the axis.
+//!
+//! Floating groups (`Problem::floating`): a held group whose value is *unknown* and whose net flux out
+//! is prescribed instead (an isolated conductor carrying a fixed charge; a well with a fixed total
+//! rate and one common level). The problem is linear in the held values, so it is solved by
+//! superposition on one prepared operator: one solve with every floating group at 0, one per floating
+//! group at 1 with no sources (the capacitance matrix), a small dense solve for the levels, and a final
+//! solve at those levels. The fluxes then match the prescribed ones up to the linear solver tolerance.
 
+pub use crate::bc::Side;
+use crate::cells::CellGrid;
 use crate::sparse::{pcg, Csr, Mg};
 
 /// How the 2D grid maps to space.
@@ -50,16 +59,6 @@ impl Default for Geometry {
     }
 }
 
-/// Condition on one side of the box (sides: 0 −x, 1 +x, 2 −y, 3 +y).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Side {
-    /// zero normal flux (symmetry line, insulating side, no-flow boundary)
-    Zero,
-    /// u held at this value on the side
-    Value(f64),
-    /// prescribed flux into the domain per unit area (surface charge density σ, recharge)
-    Flux(f64),
-}
 
 #[derive(Clone, Debug)]
 pub struct Problem {
@@ -86,12 +85,15 @@ pub struct Problem {
     pub guess: Option<Vec<f64>>,
     /// planar slice or body of revolution (see the module notes)
     pub geom: Geometry,
+    /// floating groups: (group, prescribed net flux out of it). Their cells must be held (any value);
+    /// the solve finds the one common value that gives that flux. Empty = every held value is fixed.
+    pub floating: Vec<(i32, f64)>,
 }
 
 impl Problem {
     pub fn new(nx: usize, ny: usize, dx: f64, dy: f64) -> Problem {
         let n = nx * ny;
-        Problem { nx, ny, dx, dy, a: vec![1.0; n], b: vec![], f: vec![0.0; n], held: vec![f64::NAN; n], group: vec![-1; n], wall: vec![], side: [Side::Zero; 4], rtol: 1e-12, guess: None, geom: Geometry::Planar }
+        Problem { nx, ny, dx, dy, a: vec![1.0; n], b: vec![], f: vec![0.0; n], held: vec![f64::NAN; n], group: vec![-1; n], wall: vec![], side: [Side::Zero; 4], rtol: 1e-12, guess: None, geom: Geometry::Planar, floating: vec![] }
     }
 
     /// distance of cell c's centre from the axis (axisymmetric geometries; the axis is the −x side)
@@ -135,26 +137,21 @@ impl Problem {
         }
     }
 
+    /// the shared cell grid this problem lives on
+    #[inline]
+    pub fn cells(&self) -> CellGrid {
+        CellGrid::new(self.nx, self.ny, self.dx, self.dy)
+    }
+
     #[inline]
     fn nb(&self, c: usize, d: usize) -> Option<usize> {
-        let (i, j) = (c % self.nx, c / self.nx);
-        match d {
-            0 if i > 0 => Some(c - 1),
-            1 if i + 1 < self.nx => Some(c + 1),
-            2 if j > 0 => Some(c - self.nx),
-            3 if j + 1 < self.ny => Some(c + self.nx),
-            _ => None,
-        }
+        self.cells().neighbor(c, d)
     }
 
     /// (face area per unit depth, centre-to-centre distance) for direction d
     #[inline]
     fn face(&self, d: usize) -> (f64, f64) {
-        if d < 2 {
-            (self.dy, self.dx)
-        } else {
-            (self.dx, self.dy)
-        }
+        self.cells().face(d)
     }
 
     /// a free cell that takes part in the solve (not held, a > 0)
@@ -215,7 +212,81 @@ impl Problem {
     }
 
     pub fn solve(&self) -> Solution {
-        self.prepare().solve(self)
+        let op = self.prepare();
+        if self.floating.is_empty() {
+            op.solve(self)
+        } else {
+            self.solve_floating(&op)
+        }
+    }
+
+    /// Set every held cell of floating group k to `vals[k]`.
+    fn set_floating(&self, p: &mut Problem, vals: &[f64]) {
+        for c in 0..p.held.len() {
+            if p.held[c].is_finite() {
+                if let Some(k) = self.floating.iter().position(|f| f.0 == p.group[c]) {
+                    p.held[c] = vals[k];
+                }
+            }
+        }
+    }
+
+    /// Floating groups by superposition (see the module notes).
+    fn solve_floating(&self, op: &Op) -> Solution {
+        let m = self.floating.len();
+        let flux_of = |s: &Solution, k: usize| s.group_out.get(self.floating[k].0.max(0) as usize).copied().unwrap_or(0.0);
+        // 1. every floating group at 0, everything else as given
+        let mut p0 = self.clone();
+        p0.floating.clear();
+        self.set_floating(&mut p0, &vec![0.0; m]);
+        let s0 = op.solve(&p0);
+        // 2. the response to each floating group at 1 with nothing else driving: column j of the
+        //    capacitance matrix C (flux out of group k per unit value of group j)
+        let mut pu = p0.clone();
+        pu.f.iter_mut().for_each(|v| *v = 0.0);
+        for h in pu.held.iter_mut().filter(|h| h.is_finite()) {
+            *h = 0.0;
+        }
+        for sd in pu.side.iter_mut() {
+            *sd = match *sd {
+                Side::Value(_) => Side::Value(0.0),
+                Side::Flux(_) => Side::Flux(0.0),
+                Side::Zero => Side::Zero,
+            };
+        }
+        pu.guess = None;
+        let mut cm = vec![vec![0.0; m]; m];
+        for j in 0..m {
+            let mut e = vec![0.0; m];
+            e[j] = 1.0;
+            let mut pj = pu.clone();
+            self.set_floating(&mut pj, &e);
+            let sj = op.solve(&pj);
+            for (k, row) in cm.iter_mut().enumerate() {
+                row[j] = flux_of(&sj, k);
+            }
+        }
+        // 3. C·V = Q − q0
+        let rhs: Vec<f64> = (0..m).map(|k| self.floating[k].1 - flux_of(&s0, k)).collect();
+        // the conductance from each floating group into its neighbouring cells: the scale a pivot of C
+        // is measured against (C is singular, up to round-off, when nothing else fixes the level)
+        let scale = op.faces.iter().fold(0.0f64, |s, &(_, _, g, o)| match o {
+            Other::Held(nb) if self.floating.iter().any(|f| f.0 == self.group[nb]) => s.max(g),
+            _ => s,
+        });
+        let v = dense_solve(cm, rhs, scale);
+        // 4. the solve at those levels
+        let mut pf = p0;
+        let ok = v.iter().all(|x| x.is_finite());
+        self.set_floating(&mut pf, &if ok { v.clone() } else { vec![0.0; m] });
+        let mut sol = op.solve(&pf);
+        if !ok {
+            // nothing ties a floating group to a fixed value: its level is undetermined
+            sol.ok = false;
+            sol.u.iter_mut().for_each(|x| *x = f64::NAN);
+        }
+        sol.floating_v = if ok { v } else { vec![f64::NAN; m] };
+        sol
     }
 
     /// Assemble the matrix and its preconditioner once. The returned operator solves any problem with the
@@ -415,7 +486,7 @@ impl Op {
         let source: f64 = cells.iter().map(|&c| p.f[c] * p.volume(c)).sum();
         // what the storage term takes up: Σ b u V (for a time step: the volume going into storage, with the old level in f)
         let stored: f64 = cells.iter().zip(&self.b).map(|(&c, &b)| b * u[c] * p.volume(c)).sum();
-        Solution { u, flux, group_out, side_out, energy, source, stored, iters, res, ok: anchored && m > 0 && res.is_finite() && res <= 1e-6, anchored, unknowns: m }
+        Solution { u, flux, group_out, side_out, energy, source, stored, iters, res, ok: anchored && m > 0 && res.is_finite() && res <= 1e-6, anchored, unknowns: m, floating_v: vec![] }
     }
 }
 
@@ -450,6 +521,8 @@ pub struct Solution {
     /// false when no held cell and no fixed-value side touches the free cells (u is undetermined)
     pub anchored: bool,
     pub unknowns: usize,
+    /// the value found for each floating group (in `Problem::floating` order); empty without any
+    pub floating_v: Vec<f64>,
 }
 
 impl Solution {
@@ -481,4 +554,32 @@ impl Solution {
             })
             .collect()
     }
+}
+
+/// Solve a small dense system by Gaussian elimination with partial pivoting; NaN when it is singular
+/// (a pivot below 1e-9 of `scale`, the largest single conductance into the groups).
+fn dense_solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>, scale: f64) -> Vec<f64> {
+    let m = b.len();
+    let big = scale;
+    for col in 0..m {
+        let piv = (col..m).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs())).unwrap();
+        if !(a[piv][col].abs() > 1e-9 * big) {
+            return vec![f64::NAN; m];
+        }
+        a.swap(col, piv);
+        b.swap(col, piv);
+        for r in col + 1..m {
+            let f = a[r][col] / a[col][col];
+            for k in col..m {
+                a[r][k] -= f * a[col][k];
+            }
+            b[r] -= f * b[col];
+        }
+    }
+    let mut x = vec![0.0; m];
+    for r in (0..m).rev() {
+        let s: f64 = (r + 1..m).map(|k| a[r][k] * x[k]).sum();
+        x[r] = (b[r] - s) / a[r][r];
+    }
+    x
 }

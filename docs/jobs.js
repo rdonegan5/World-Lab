@@ -48,11 +48,13 @@
   function electro(W, J, progress) {
     const { nx, ny, dx, dy } = J.g, n = nx * ny, M = mem(W);
     progress(0, 'solving');
-    const h = W.ws_es_solve(nx, ny, dx, dy, ...['er', 'rho', 'cv', 'cid', 'wall', 'st', 'sa'].map(k => M.put(J[k])), J.rz ? 1 : 0);
+    const fl = J.fq && Array.prototype.some.call(J.fq, Number.isFinite); // floating conductors (fixed charge, potential found)
+    const args = [nx, ny, dx, dy, ...['er', 'rho', 'cv', 'cid', 'wall', 'st', 'sa'].map(k => M.put(J[k])), J.rz ? 1 : 0];
+    const h = fl ? W.ws_es_solve_f(...args, M.put(J.fq), J.fq.length) : W.ws_es_solve(...args);
     M.release();
     try {
       const fld = k => M.take(n, p => W.ws_es_field(h, k, p));
-      return { phi: fld(0), ex: fld(1), ey: fld(2), emag: fld(3), info: Array.from({ length: 13 }, (_, i) => W.ws_es_get(h, i)), Q: Array.from({ length: J.nc }, (_, k) => W.ws_es_charge(h, k)) };
+      return { phi: fld(0), ex: fld(1), ey: fld(2), emag: fld(3), info: Array.from({ length: 13 }, (_, i) => W.ws_es_get(h, i)), Q: Array.from({ length: J.nc }, (_, k) => W.ws_es_charge(h, k)), Vc: Array.from({ length: J.nc }, (_, k) => W.ws_es_potential(h, k)) };
     } finally { W.ws_es_free(h); }
   }
 

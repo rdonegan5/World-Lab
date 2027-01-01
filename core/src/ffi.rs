@@ -546,6 +546,17 @@ use crate::electro::{self, Electro, ElectroResult};
 /// Pointers must reference arrays of the sizes above.
 #[no_mangle]
 pub unsafe extern "C" fn ws_es_solve(nx: u32, ny: u32, dx: f64, dy: f64, er: *const f64, rho: *const f64, cv: *const f64, cid: *const f64, wall: *const f64, st: *const f64, sa: *const f64, rz: u32) -> *mut ElectroResult {
+    ws_es_solve_f(nx, ny, dx, dy, er, rho, cv, cid, wall, st, sa, rz, std::ptr::null(), 0)
+}
+
+/// As `ws_es_solve`, with floating conductors: `fq` holds `nf` values, one per conductor number
+/// (0..nf): NaN = held at its potential in `cv`, a number = the conductor floats with that charge
+/// (C/m, or C in round mode) and its potential is found (`ws_es_potential`). `fq` may be null.
+///
+/// # Safety
+/// As `ws_es_solve`; `fq` null or `nf` values.
+#[no_mangle]
+pub unsafe extern "C" fn ws_es_solve_f(nx: u32, ny: u32, dx: f64, dy: f64, er: *const f64, rho: *const f64, cv: *const f64, cid: *const f64, wall: *const f64, st: *const f64, sa: *const f64, rz: u32, fq: *const f64, nf: u32) -> *mut ElectroResult {
     let (nx, ny) = (nx as usize, ny as usize);
     let n = nx * ny;
     let mut es = if rz == 1 { Electro::axisymmetric(nx, ny, dx, dy) } else { Electro::new(nx, ny, dx, dy) };
@@ -563,6 +574,13 @@ pub unsafe extern "C" fn ws_es_solve(nx: u32, ny: u32, dx: f64, dy: f64, er: *co
     let (t, a) = (sl(st, 4), sl(sa, 4));
     for k in 0..4 {
         es.p.side[k] = electro::side_of(t[k] as u32, if a[k].is_finite() { a[k] } else { 0.0 });
+    }
+    if !fq.is_null() {
+        for (k, &q) in sl(fq, nf as usize).iter().enumerate() {
+            if q.is_finite() {
+                es.set_floating(k as i32, q);
+            }
+        }
     }
     Box::into_raw(Box::new(es.solve()))
 }
@@ -631,6 +649,15 @@ pub unsafe extern "C" fn ws_es_get(h: *mut ElectroResult, what: u32) -> f64 {
 #[no_mangle]
 pub unsafe extern "C" fn ws_es_charge(h: *mut ElectroResult, k: u32) -> f64 {
     (*h).charge(k as usize)
+}
+
+/// Potential of conductor k (V): the one it is held at, or the one found when it floats.
+///
+/// # Safety
+/// `h` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ws_es_potential(h: *mut ElectroResult, k: u32) -> f64 {
+    (*h).potential(k as usize)
 }
 
 /// Vacuum permittivity ε₀ (F/m), so the page uses the same constant as the solver.
@@ -1323,4 +1350,157 @@ pub extern "C" fn ws_ckt_exact(kind: u32, a: f64, b: f64, c: f64, d: f64, e: f64
         7 => circuit::VT27,
         _ => f64::NAN,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Coupled chain: DC current → Joule heat → heat → thermal stress (coupling level 1).
+// ---------------------------------------------------------------------------
+
+use crate::couple::{chain_current, joule_chain, ChainInput};
+
+pub struct ChainOut {
+    nx: usize,
+    ny: usize,
+    /// the registry's fields at the end, in `ws_chain_field` order
+    fields: Vec<Vec<f64>>,
+    /// per frame: t, T max, T mean, von Mises max, T min
+    hist: [Vec<f64>; 5],
+    /// ok, power, side currents ×4, t, frames, dc iterations, heat steps, solid CG iterations, steady
+    scal: [f64; 12],
+}
+
+/// Run the chain. Per-cell arrays (n = nx·ny): inside 0/1, σ (S/m), k (W/mK), ρc (J/m³K), E (Pa), ν,
+/// α (1/K). `cfg` (28 values): [0..4] electrode voltage per side −x,+x,−y,+y (NaN = insulating);
+/// [4..8] heat condition per side (0 insulated, 1 fixed T = a, 2 flux q = a, 3 convection h = a to b °C),
+/// [8..12] its a, [12..16] its b; [16..19] the same (type, a, b) for the body's other outer faces;
+/// [19] unused; [20..24] mechanical condition per side (0 free, 1 fixed, 2 roller); [24] flags (bit0
+/// plane strain, bit1 free body); [25] T₀ (°C, also the stress-free temperature); [26] end time (s; not
+/// finite or ≤ 0 = steady state); [27] frames (transient: equal steps, each one a history point).
+///
+/// # Safety
+/// Pointers must reference arrays of the sizes above.
+#[no_mangle]
+pub unsafe extern "C" fn ws_chain_run(nx: u32, ny: u32, dx: f64, dy: f64, inside: *const f64, sigma: *const f64, k: *const f64, rhoc: *const f64, e: *const f64, nu: *const f64, alpha: *const f64, cfg: *const f64) -> *mut ChainOut {
+    let (nx, ny) = (nx as usize, ny as usize);
+    let n = nx * ny;
+    let cf = sl(cfg, 28);
+    let hbc = |t: f64, a: f64, b: f64| match t as i32 {
+        1 => Bc::Fixed(a),
+        2 => Bc::Flux(a),
+        3 => Bc::Convection { h: a, tinf: b },
+        _ => Bc::Insulated,
+    };
+    let mbc = |t: f64| match t as i32 {
+        1 => MBc::Fixed,
+        2 => MBc::Roller,
+        _ => MBc::Free,
+    };
+    let inp = ChainInput {
+        nx,
+        ny,
+        dx,
+        dy,
+        inside: sl(inside, n).iter().map(|v| *v > 0.5).collect(),
+        sigma: sl(sigma, n).to_vec(),
+        k: sl(k, n).to_vec(),
+        rhoc: sl(rhoc, n).to_vec(),
+        e: sl(e, n).iter().map(|v| v.max(1.0)).collect(),
+        nu: sl(nu, n).to_vec(),
+        alpha: sl(alpha, n).to_vec(),
+        volt: std::array::from_fn(|s| Some(cf[s]).filter(|v| v.is_finite())),
+        heat_side: std::array::from_fn(|s| hbc(cf[4 + s], cf[8 + s], cf[12 + s])),
+        heat_surface: hbc(cf[16], cf[17], cf[18]),
+        mech_side: std::array::from_fn(|s| mbc(cf[20 + s])),
+        free_body: (cf[24] as u32) & 2 != 0,
+        plane_strain: (cf[24] as u32) & 1 != 0,
+        t0: cf[25],
+    };
+    let steady = !(cf[26].is_finite() && cf[26] > 0.0);
+    let frames = if steady { 1 } else { (cf[27] as usize).clamp(1, 400) };
+    let dt = if steady { 0.0 } else { cf[26] / frames as f64 };
+    let cur = chain_current(&inp).solve();
+    let mut sc = joule_chain(&inp, steady);
+    let mut hist: [Vec<f64>; 5] = Default::default();
+    let mut ok = cur.sol.ok;
+    let (mut heat_steps, mut cg, mut t) = (0usize, 0usize, 0.0);
+    let push = |hist: &mut [Vec<f64>; 5], t: f64, reg: &crate::field::Registry| {
+        let temp: Vec<f64> = reg.get("heat/temperature").map(|v| v.iter().copied().filter(|x| x.is_finite()).collect()).unwrap_or_default();
+        let vm = reg.get("solid/von_mises").map(|v| v.iter().copied().filter(|x| x.is_finite()).fold(0.0, f64::max)).unwrap_or(f64::NAN);
+        let m = temp.len().max(1) as f64;
+        hist[0].push(t);
+        hist[1].push(temp.iter().copied().fold(f64::MIN, f64::max));
+        hist[2].push(temp.iter().sum::<f64>() / m);
+        hist[3].push(vm);
+        hist[4].push(temp.iter().copied().fold(f64::MAX, f64::min));
+    };
+    if !steady {
+        // the starting state: uniform T₀, no stress
+        for (v, x) in hist.iter_mut().zip([0.0, inp.t0, inp.t0, 0.0, inp.t0]) {
+            v.push(x);
+        }
+    }
+    for _ in 0..frames {
+        let rep = sc.step(dt);
+        ok &= rep.iter().all(|r| r.ok);
+        heat_steps += rep[1].work;
+        cg += rep[2].work;
+        t = rep[1].t;
+        push(&mut hist, t, &sc.reg);
+    }
+    let names = ["dc/potential", "dc/jx", "dc/jy", "dc/joule", "heat/temperature", "solid/sx", "solid/sy", "solid/txy", "solid/von_mises", "solid/ux", "solid/uy"];
+    let fields = names.iter().map(|f| sc.reg.get(f).map(|v| v.to_vec()).unwrap_or_default()).collect();
+    let scal = [ok as u32 as f64, cur.power, cur.side_current(0), cur.side_current(1), cur.side_current(2), cur.side_current(3), t, frames as f64, cur.sol.iters as f64, heat_steps as f64, cg as f64, steady as u32 as f64];
+    Box::into_raw(Box::new(ChainOut { nx, ny, fields, hist, scal }))
+}
+
+/// # Safety
+/// `h` must come from `ws_chain_run`.
+#[no_mangle]
+pub unsafe extern "C" fn ws_chain_free(h: *mut ChainOut) {
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
+}
+
+/// A field: 0 potential (V), 1/2 current density Jx/Jy (A/m²), 3 Joule heat (W/m³), 4 temperature (°C),
+/// 5–8 σx, σy, τxy, von Mises (Pa), all per cell (nx·ny, NaN outside); 9/10 displacement ux/uy (m) per
+/// grid node ((nx+1)·(ny+1)). Returns the number of values written.
+///
+/// # Safety
+/// `out` must hold (nx+1)·(ny+1) f64.
+#[no_mangle]
+pub unsafe extern "C" fn ws_chain_field(h: *mut ChainOut, what: u32, out: *mut f64) -> u32 {
+    let r = &*h;
+    let Some(f) = r.fields.get(what as usize) else { return 0 };
+    let want = if what >= 9 { (r.nx + 1) * (r.ny + 1) } else { r.nx * r.ny };
+    let o = std::slice::from_raw_parts_mut(out, want);
+    for (k, v) in o.iter_mut().enumerate() {
+        *v = f.get(k).copied().unwrap_or(f64::NAN);
+    }
+    want as u32
+}
+
+/// 0 ok, 1 Joule power (W/m), 2–5 current into the body through each side (A/m), 6 end time (s),
+/// 7 frames, 8 current-solve CG iterations, 9 heat time steps, 10 solid CG iterations, 11 steady (1/0).
+///
+/// # Safety
+/// `h` must come from `ws_chain_run`.
+#[no_mangle]
+pub unsafe extern "C" fn ws_chain_get(h: *mut ChainOut, what: u32) -> f64 {
+    (*h).scal.get(what as usize).copied().unwrap_or(f64::NAN)
+}
+
+/// History (one value per frame, the start included for a transient): 0 t, 1 T max, 2 T mean,
+/// 3 von Mises max, 4 T min. Returns the number of frames; `out` may be null to ask only that.
+///
+/// # Safety
+/// `out` null or holding that many f64.
+#[no_mangle]
+pub unsafe extern "C" fn ws_chain_hist(h: *mut ChainOut, what: u32, out: *mut f64) -> u32 {
+    let r = &*h;
+    let Some(v) = r.hist.get(what as usize) else { return 0 };
+    if !out.is_null() {
+        std::slice::from_raw_parts_mut(out, v.len()).copy_from_slice(v);
+    }
+    v.len() as u32
 }

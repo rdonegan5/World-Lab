@@ -10,7 +10,7 @@
   color-scheme: dark;
   --page: #0b0b0b; --surface: #191919; --surface-2: #222; --surface-3: #2a2a2a; --ink: #efefef; --ink-2: #9c9c9c;
   --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --accent: #338ced;
-  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05; --mag: #c45ad6; --gw: #2fa4c7; --circ: #e24d8b;
+  --heat: #e76624; --solid: #9887ef; --air: #00a888; --elec: #d28e05; --mag: #c45ad6; --gw: #2fa4c7; --circ: #e24d8b; --cpl: #7fe0ff;
   --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   /* the feedback tab (feedback.js, slotted in the header) takes its look from these */
@@ -137,6 +137,27 @@ body.heat canvas.chart.only-run, body.flow canvas.chart.only-run { display: bloc
 #circMain { display: none; }
 body.circ > main:not(#circMain) { display: none; }
 body.circ #circMain { display: grid; }
+/* coupled tab: the current → heat → stress chain, its own page */
+#cplMain { display: none; }
+body.cpl > main:not(#cplMain) { display: none; }
+body.cpl #cplMain { display: grid; }
+.tag.cpl { border-color: var(--cpl); color: var(--cpl); }
+#kLeft { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+#kGuide { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+#kSteps { display: flex; border-bottom: 1px solid var(--ring); flex-wrap: wrap; }
+#kSteps button { border: 0; border-right: 1px solid var(--ring); border-radius: 0; background: transparent; padding: 8px 12px; display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
+#kSteps button .n { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; border: 1px solid var(--axis); }
+#kSteps button.done { color: var(--ink); }
+#kSteps button.done .n { background: var(--good); border-color: var(--good); color: #fff; }
+#kSteps button.cur { color: var(--ink); background: var(--surface-3); }
+#kSteps button.cur .n { border-color: var(--accent); color: var(--accent); }
+#kNext { display: flex; align-items: center; gap: 12px; padding: 8px 12px; min-height: 56px; }
+#kNext .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); font-weight: 700; }
+#kNext .txt { flex: 1; min-width: 0; }
+#kStageWrap { position: relative; flex: 1; min-height: 360px; }
+#kCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border-radius: 8px; }
+#kHint { position: absolute; left: 10px; bottom: 6px; color: var(--ink-2); font-size: 12px; pointer-events: none; }
+@media (max-width: 1050px) { #kStageWrap { height: 70vh; } }
 #cLeft { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 #cGuide { display: flex; align-items: stretch; padding: 0; overflow: hidden; }
 #cSteps { display: flex; }
@@ -178,6 +199,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
     <button data-phys="mag" title="Magnetism: the magnetic field of currents, coils and permanent magnets, guided by iron (magnetostatics)"><span class="dot" style="background:var(--mag)"></span>Magnetism</button>
     <button data-phys="gw" title="Groundwater: heads, wells and the flow through soils (Darcy), steady or a pumping test"><span class="dot" style="background:var(--gw)"></span>Groundwater</button>
     <button data-phys="circ" title="Circuits: resistors, capacitors, coils, sources, diodes and switches; DC, transient and AC (modified nodal analysis, as SPICE)"><span class="dot" style="background:var(--circ)"></span>Circuits</button>
+    <button data-phys="cpl" title="Coupled: a current heats a metal bar (Joule), the heat raises its temperature, the temperature makes it grow or pushes on what holds it; four solvers chained through the field registry"><span class="dot" style="background:var(--cpl)"></span>Coupled</button>
   </div>
   <span class="right">
     <button id="exBtn" class="primary">Examples</button>
@@ -502,6 +524,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 <script src="view3d.js"></script>
 <script src="jobs.js"></script>
 <script src="circuit.js"></script>
+<script src="coupled.js"></script>
 <script src="app.js"></script>
 <script src="feedback-config.js"></script>
 </body>

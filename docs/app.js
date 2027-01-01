@@ -122,6 +122,10 @@ const q0 = new URLSearchParams(location.search);
 // the Circuits tab (docs/circuit.js) has its own editor and state; the grid physics stay as they were while it is open
 let circMode = false;
 if (window.WSCircuit) WSCircuit.init(W, { saveHash: () => saveHash() });
+// the Coupled tab (docs/coupled.js): the DC current → Joule heat → heat → stress chain, its own page too
+let cplMode = false;
+const ownPage = () => circMode || cplMode;
+if (window.WSCoupled) WSCoupled.init(W, { saveHash: () => saveHash(), MAT });
 function withBufs(arrays, fn) { // copy JS arrays into fresh WASM buffers for one call
   const ptrs = arrays.map(a => { const p = W.ws_alloc(a.length); f64(p, a.length).set(a); return p; });
   try { return fn(...ptrs); } finally { ptrs.forEach((p, i) => W.ws_free(p, arrays[i].length)); }
@@ -1297,10 +1301,10 @@ function topAt(x, y) { for (let s = S.shapes.length - 1; s >= 0; s--) if (pip(x,
 function elecArrays(A) {
   const { nx, ny, dx, dy } = A.g, n = A.n, er = new Float64Array(n), rho = new Float64Array(n), cv = new Float64Array(n).fill(NaN), cid = new Float64Array(n).fill(-1), wall = new Float64Array(4 * n).fill(NaN);
   const conds = [], cnum = new Map(), med = mediumNow().er;
-  S.shapes.forEach((sh, s) => { if (isCond(sh)) { cnum.set(s, conds.length); conds.push({ s, V: sh.V || 0 }); } });
+  S.shapes.forEach((sh, s) => { if (isCond(sh)) { cnum.set(s, conds.length); conds.push({ s, V: sh.V || 0, fl: !!sh.fl, Q: sh.Qf || 0 }); } });
   for (let c = 0; c < n; c++) {
     const s = A.owner[c], sh = s >= 0 ? S.shapes[s] : null;
-    if (sh && isCond(sh)) { cv[c] = sh.V || 0; cid[c] = cnum.get(s); continue; }
+    if (sh && isCond(sh)) { cv[c] = sh.fl ? 0 : sh.V || 0; cid[c] = cnum.get(s); continue; }
     er[c] = sh ? MAT[sh.mat].er : med; rho[c] = sh ? sh.rq || 0 : 0;
   }
   // true conductor outlines: along the line between a free cell's centre and a conductor neighbour's, bisect for the
@@ -1323,13 +1327,16 @@ function elecArrays(A) {
   const rz = elecRZ(), sideFree = [0, 1, 2, 3].map(k => !(rz && k === 0) && sideCells(k).some(c => !Number.isFinite(cv[c])));
   const st = Float64Array.from(S.elec.sides.map(s => s.t)), sa = Float64Array.from(S.elec.sides.map(s => s.a));
   if (rz) { st[0] = 0; sa[0] = 0; } // the axis
-  return { er, rho, cv, cid, wall, conds, sideFree, st, sa, rz };
+  // floating conductors: a fixed charge (C/m, or C in round mode), the potential found by the solve
+  const fq = Float64Array.from(conds, k => k.fl ? k.Q : NaN);
+  return { er, rho, cv, cid, wall, conds, sideFree, st, sa, rz, fq };
 }
-const elecJob = (A, X) => ({ g: A.g, er: X.er, rho: X.rho, cv: X.cv, cid: X.cid, wall: X.wall, st: X.st, sa: X.sa, nc: X.conds.length, rz: X.rz ? 1 : 0 });
+const elecJob = (A, X) => ({ g: A.g, er: X.er, rho: X.rho, cv: X.cv, cid: X.cid, wall: X.wall, st: X.st, sa: X.sa, nc: X.conds.length, rz: X.rz ? 1 : 0, fq: X.fq });
 // the solve's output (jobs.js electro) with names
 function elecResult(A, X, out) {
   const g = out.info, info = { ok: g[0] === 1, cg: g[1], res: g[2], energy: g[3], bal: g[4], nunk: g[5], anch: g[6] === 1, free: g[7], sideQ: g.slice(8, 12), nc: g[12] };
-  const R = { A, X, phi: out.phi, ex: out.ex, ey: out.ey, emag: out.emag, Q: out.Q, info };
+  const R = { A, X, phi: out.phi, ex: out.ex, ey: out.ey, emag: out.emag, Q: out.Q, Vc: out.Vc || X.conds.map(c => c.V), info };
+  R.floats = X.conds.map((c, k) => c.fl ? { s: c.s, k, Q: c.Q, V: R.Vc[k] } : null).filter(Boolean);
   let em = 0, ec = -1; for (let c = 0; c < A.n; c++) if (R.emag[c] > em) { em = R.emag[c]; ec = c; }
   R.emax = em; R.emaxAt = ec; R.groups = elecGroups(R); R.cap = elecCap(R);
   return R;
@@ -1339,14 +1346,19 @@ async function elecSolveJob(A, onp) { const X = elecArrays(A); return elecResult
 // everything held at a fixed potential (conductors, and fixed-potential sides that touch the field), grouped by potential with its charge
 function elecGroups(R) {
   const g = new Map(), add = (V, Q, what) => { const k = +V.toPrecision(12), e = g.get(k) || { V, Q: 0, items: [] }; e.Q += Q; e.items.push(what); g.set(k, e); };
-  R.X.conds.forEach((c, k) => add(c.V, R.Q[k], `shape ${c.s + 1}`));
+  R.X.conds.forEach((c, k) => { if (!c.fl) add(c.V, R.Q[k], `shape ${c.s + 1}`); });
   S.elec.sides.forEach((sd, k) => { if (sd.t === 1 && R.X.sideFree[k]) add(sd.a, R.info.sideQ[k], `${SIDE_NAMES[k]} side`); });
   return [...g.values()].sort((a, b) => a.V - b.V);
 }
 // capacitance per metre of depth: defined when exactly two potentials face each other and no other charge is around
 const freeCharge = () => S.shapes.some(sh => !isCond(sh) && sh.rq) || S.elec.sides.some((sd, k) => sd.t === 2 && sd.a && !(elecRZ() && k === 0));
 function elecCap(R) {
-  if (!R.info.ok || freeCharge() || R.groups.length !== 2) return NaN;
+  if (!R.info.ok || freeCharge()) return NaN;
+  const charged = R.floats.filter(f => f.Q !== 0);
+  // a charged floating conductor against one fixed potential: C = Q/(V − V₀)
+  if (charged.length === 1 && R.floats.length === 1 && R.groups.length === 1) return charged[0].Q / (charged[0].V - R.groups[0].V);
+  // two fixed potentials (uncharged floating conductors between them only change the field's path)
+  if (charged.length || R.groups.length !== 2) return NaN;
   const [lo, hi] = R.groups; return hi.Q / (hi.V - lo.V);
 }
 function solveElec() {
@@ -1392,7 +1404,7 @@ function layered(edges, er, rho, v0, v1) {
 }
 function detectElecCase() {
   const sd = S.elec.sides, conds = S.shapes.filter(isCond), rz = elecRZ();
-  if (!conds.length) {
+  if (conds.every(sh => sh.fl)) { // no conductors, or only floating metal bands between the plates
     // plates: one pair of opposite sides at fixed potentials, the other pair insulating, every shape a band right across
     // (round: only the bottom and top can be plates, the axis counts as insulating: a disc capacitor)
     for (const [p, q, ax] of [[2, 3, 'y'], [0, 1, 'x']]) {
@@ -1406,9 +1418,10 @@ function detectElecCase() {
       for (let k = 0; k + 1 < cuts.length; k++) {
         const a = cuts[k], b = cuts[k + 1]; if (b - a <= 1e-12 * L) continue;
         const m = 0.5 * (a + b); let s = -1; for (let i = bands.length - 1; i >= 0; i--) if (bands[i][0] < m && m < bands[i][1]) { s = i; break; }
-        const er = s >= 0 ? MAT[S.shapes[s].mat].er : mediumNow().er, rho = s >= 0 ? S.shapes[s].rq || 0 : 0, last = layers[layers.length - 1];
-        if (last && last.er === er && last.rho === rho) last.b = b; else layers.push({ a, b, er, rho, name: s >= 0 ? MAT[S.shapes[s].mat].name.toLowerCase() : mediumNow().name });
+        const metal = s >= 0 && isCond(S.shapes[s]), er = metal ? NaN : s >= 0 ? MAT[S.shapes[s].mat].er : mediumNow().er, rho = s >= 0 && !metal ? S.shapes[s].rq || 0 : 0, last = layers[layers.length - 1];
+        if (last && last.metal === metal && (metal ? last.s === s : last.er === er && last.rho === rho)) last.b = b; else layers.push({ a, b, er, rho, metal, s, name: s >= 0 ? MAT[S.shapes[s].mat].name.toLowerCase() : mediumNow().name });
       }
+      if (layers.some(l => l.metal)) { const fc = floatPlatesCase(layers, p, q, ax, L, rz); if (fc) return fc; continue; }
       const charged = layers.some(l => l.rho);
       if (sd[p].a === sd[q].a && !charged) continue; // no field at all
       const g = dims(S.N), h = ax === 'y' ? g.dy : g.dx, onFaces = layers.every(l => Math.abs(l.a / h - Math.round(l.a / h)) < 1e-6);
@@ -1428,25 +1441,60 @@ function detectElecCase() {
     if (S.shapes.length !== 3) return null;
     const [o, d, i] = S.shapes, cd = axisCircleOf(d), ci = axisCircleOf(i), tol = 1e-5 * Math.max(S.W, S.H);
     if (!(isCond(o) && isBox(o, 0, 0, S.W, S.H) && !isCond(d) && !d.rq && isCond(i) && cd && ci && near(cd.cy, ci.cy, tol) && ci.R < cd.R
-      && cd.cy - cd.R > -tol && cd.cy + cd.R < S.H + tol && cd.R < S.W + tol && (i.V || 0) !== (o.V || 0))) return null;
-    const er = MAT[d.mat].er, a = ci.R, b = cd.R;
-    return { kind: 'sphere', badge: 'exact', a, b, cy: ci.cy, er, Va: i.V || 0, Vb: o.V || 0, inner: 2, outer: 0, Cex: 4 * Math.PI * EPS0 * er * a * b / (b - a), Ciso: 4 * Math.PI * EPS0 * a,
-      name: 'Spherical capacitor (a charged sphere)', formula: `A metal sphere of radius a = ${fmtLen(a)} at ${fmtV(i.V || 0)} inside a grounded spherical shell of radius b = ${fmtLen(b)} at ${fmtV(o.V || 0)}, filled with ${MAT[d.mat].name.toLowerCase()} (ε_r ${er}), both centred on the axis: by Gauss, φ(ρ) = V_b + (V_a − V_b)(1/ρ − 1/b)/(1/a − 1/b) at distance ρ from the centre, and <b>C = 4πε₀ε_r·ab/(b − a)</b> for the whole sphere. As b grows this tends to the isolated sphere's 4πε₀a = ${fmtSI(4 * Math.PI * EPS0 * a, 'F')}. The circles are compared as true circles.` };
+      && cd.cy - cd.R > -tol && cd.cy + cd.R < S.H + tol && cd.R < S.W + tol && !o.fl && (i.fl ? (i.Qf || 0) !== 0 : (i.V || 0) !== (o.V || 0)))) return null;
+    const er = MAT[d.mat].er, a = ci.R, b = cd.R, Cex = 4 * Math.PI * EPS0 * er * a * b / (b - a);
+    return { kind: 'sphere', badge: 'exact', a, b, cy: ci.cy, er, fl: !!i.fl, Va: i.fl ? (o.V || 0) + (i.Qf || 0) / Cex : i.V || 0, Vb: o.V || 0, inner: 2, outer: 0, Cex, Ciso: 4 * Math.PI * EPS0 * a,
+      name: i.fl ? 'Charged floating sphere' : 'Spherical capacitor (a charged sphere)', formula: `${i.fl ? `An isolated metal sphere carrying ${fmtSI(i.Qf || 0, 'C')} rises to V_a = V_b + Q/C = ${fmtV((o.V || 0) + (i.Qf || 0) / Cex)}. ` : ''}A metal sphere of radius a = ${fmtLen(a)} at ${i.fl ? 'that potential' : fmtV(i.V || 0)} inside a grounded spherical shell of radius b = ${fmtLen(b)} at ${fmtV(o.V || 0)}, filled with ${MAT[d.mat].name.toLowerCase()} (ε_r ${er}), both centred on the axis: by Gauss, φ(ρ) = V_b + (V_a − V_b)(1/ρ − 1/b)/(1/a − 1/b) at distance ρ from the centre, and <b>C = 4πε₀ε_r·ab/(b − a)</b> for the whole sphere. As b grows this tends to the isolated sphere's 4πε₀a = ${fmtSI(4 * Math.PI * EPS0 * a, 'F')}. The circles are compared as true circles.` };
   }
   // coax: a metal box filling the domain, a dielectric disc on it, a metal disc at its centre
   if (S.shapes.length === 3) {
     const [o, d, i] = S.shapes, cd = circleOf(d), ci = circleOf(i), tol = 1e-5 * Math.max(S.W, S.H);
     if (isCond(o) && isBox(o, 0, 0, S.W, S.H) && !isCond(d) && !d.rq && isCond(i) && cd && ci && near(cd.cx, ci.cx, tol) && near(cd.cy, ci.cy, tol) && ci.R < cd.R
-      && cd.cx - cd.R > -tol && cd.cy - cd.R > -tol && cd.cx + cd.R < S.W + tol && cd.cy + cd.R < S.H + tol && (i.V || 0) !== (o.V || 0)) {
-      const er = MAT[d.mat].er, a = ci.R, b = cd.R;
-      return { kind: 'coax', badge: 'exact', a, b, cx: ci.cx, cy: ci.cy, er, Va: i.V || 0, Vb: o.V || 0, inner: 2, outer: 0, Cex: 2 * Math.PI * EPS0 * er / Math.log(b / a), M: Math.min(ci.n, cd.n),
-        name: 'Coaxial capacitor (a cable)', formula: `Inner conductor radius a = ${fmtLen(a)} at ${fmtV(i.V || 0)}, outer radius b = ${fmtLen(b)} at ${fmtV(o.V || 0)}, filled with ${MAT[d.mat].name.toLowerCase()} (ε_r ${er}): φ(r) = V_b + (V_a − V_b)·ln(b/r)/ln(b/a), C = 2πε₀ε_r/ln(b/a) per metre. The circles are drawn as ${Math.min(ci.n, cd.n)}-sided polygons and compared as circles.` };
+      && cd.cx - cd.R > -tol && cd.cy - cd.R > -tol && cd.cx + cd.R < S.W + tol && cd.cy + cd.R < S.H + tol && !o.fl && (i.fl ? (i.Qf || 0) !== 0 : (i.V || 0) !== (o.V || 0))) {
+      const er = MAT[d.mat].er, a = ci.R, b = cd.R, Cex = 2 * Math.PI * EPS0 * er / Math.log(b / a);
+      return { kind: 'coax', badge: 'exact', a, b, cx: ci.cx, cy: ci.cy, er, fl: !!i.fl, Va: i.fl ? (o.V || 0) + (i.Qf || 0) / Cex : i.V || 0, Vb: o.V || 0, inner: 2, outer: 0, Cex, M: Math.min(ci.n, cd.n),
+        name: i.fl ? 'Charged floating core in a cable' : 'Coaxial capacitor (a cable)', formula: `${i.fl ? `An isolated core carrying ${fmtSI(i.Qf || 0, 'C/m')} rises to V_a = V_b + Q/C = ${fmtV((o.V || 0) + (i.Qf || 0) / Cex)}. ` : ''}Inner conductor radius a = ${fmtLen(a)} at ${fmtV(i.V || 0)}, outer radius b = ${fmtLen(b)} at ${fmtV(o.V || 0)}, filled with ${MAT[d.mat].name.toLowerCase()} (ε_r ${er}): φ(r) = V_b + (V_a − V_b)·ln(b/r)/ln(b/a), C = 2πε₀ε_r/ln(b/a) per metre. The circles are drawn as ${Math.min(ci.n, cd.n)}-sided polygons and compared as circles.` };
     }
   }
   return null;
 }
+// plates with floating metal slabs right across (each its own fixed charge) and uncharged dielectric layers between: the
+// gaps are capacitors in a chain, C = 1/Σ(t/ε) per unit area, meeting at the slabs, so σ_k = C_k−1(V_k − V_k−1) + C_k(V_k − V_k+1)
+// gives every slab's potential (a tridiagonal system), and φ is straight in each layer of each gap
+function floatPlatesCase(layers, p, q, ax, L, rz) {
+  const sd = S.elec.sides;
+  if (layers[0].metal || layers[layers.length - 1].metal || layers.some(l => !l.metal && l.rho)) return null;
+  const width = rz ? Math.PI * S.W * S.W : ax === 'y' ? S.W : S.H, regs = layers.filter(l => l.metal), m = regs.length;
+  // elastance (1/C per unit area) of each gap between consecutive metal surfaces (plate, slabs, plate)
+  const gaps = Array.from({ length: m + 1 }, () => 0); let g = 0;
+  layers.forEach(l => { if (l.metal) g++; else gaps[g] += (l.b - l.a) / (EPS0 * l.er); });
+  const sig = regs.map(r => (S.shapes[r.s].Qf || 0) / width), V0 = sd[p].a, V1 = sd[q].a;
+  // Thomas algorithm on the slabs' equations
+  const a = [], b = [], c = [], d = [];
+  for (let k = 0; k < m; k++) { const cl = 1 / gaps[k], cr = 1 / gaps[k + 1]; a.push(-cl); b.push(cl + cr); c.push(-cr); d.push(sig[k] + (k === 0 ? cl * V0 : 0) + (k === m - 1 ? cr * V1 : 0)); }
+  for (let k = 1; k < m; k++) { const w = a[k] / b[k - 1]; b[k] -= w * c[k - 1]; d[k] -= w * d[k - 1]; }
+  const V = new Array(m); for (let k = m - 1; k >= 0; k--) V[k] = (d[k] - (k < m - 1 ? c[k] * V[k + 1] : 0)) / b[k];
+  const nodes = [V0, ...V, V1];
+  const phi = s => { let gi = 0, at = nodes[0];
+    for (const l of layers) { if (l.metal) { gi++; at = nodes[gi]; if (s <= l.b) return at; continue; }
+      const D = (nodes[gi] - nodes[gi + 1]) / gaps[gi], e = Math.min(s, l.b) - l.a; at -= D * e / (EPS0 * l.er); if (s <= l.b) return at; }
+    return at; };
+  const gd = dims(S.N), h = ax === 'y' ? gd.dy : gd.dx, onFaces = layers.every(l => Math.abs(l.a / h - Math.round(l.a / h)) < 1e-6);
+  const names = regs.map(r => `shape ${r.s + 1}`);
+  return { kind: 'fplates', badge: 'exact', ax, p, q, L, layers, regs, Vf: V, phi, onFaces, width,
+    name: `Floating ${m > 1 ? `plates (${m})` : 'plate'} in a ${rz ? 'disc' : 'parallel-plate'} capacitor`,
+    formula: `Plates on the ${SIDE_NAMES[p]} (${fmtV(V0)}) and ${SIDE_NAMES[q]} (${fmtV(V1)}) sides with ${m > 1 ? `${m} isolated metal slabs` : 'an isolated metal slab'} right across the gap (${names.map((n, k) => `${n}: charge ${fmtSI(S.shapes[regs[k].s].Qf || 0, elecU().C)}`).join('; ')}). The gaps are capacitors in a chain, C = ε₀/Σ(t/ε_r) per unit area each, meeting at the slabs: each slab's charge is what its two gaps hold, σ = C₁(V − V₁) + C₂(V − V₂), which fixes its potential (exact: ${V.map(v => fmtV(v)).join(', ')}). An uncharged slab just sits at the potential the field had there.` };
+}
 function elecError(cs, R) {
   const { nx, dx, dy } = R.A.g, free = c => Number.isFinite(R.ex[c]);
+  if (cs.kind === 'fplates') {
+    const V0 = S.elec.sides[cs.p].a, nodes = [V0, S.elec.sides[cs.q].a, ...cs.Vf], span = Math.max(...nodes) - Math.min(...nodes) || 1;
+    let e = 0;
+    for (let c = 0; c < R.A.n; c++) { if (!free(c)) continue; const s = cs.ax === 'y' ? (Math.floor(c / nx) + 0.5) * dy : (c % nx + 0.5) * dx; e = Math.max(e, Math.abs(R.phi[c] - cs.phi(s))); }
+    const found = cs.regs.map(r => R.Vc[R.X.conds.findIndex(k => k.s === r.s)]), ev = Math.max(...found.map((v, k) => Math.abs(v - cs.Vf[k])));
+    return { main: Math.max(e, ev) / span, label: 'max potential error (field and floating plates), of the largest potential difference', C: NaN, Cex: NaN,
+      extra: `Floating potential${found.length > 1 ? 's' : ''} found ${found.map(v => fmtV(v)).join(', ')} vs exact ${cs.Vf.map(v => fmtV(v)).join(', ')}; the field within ${fmtV(e)} everywhere. Each slab's charge comes back as set (mismatch ${(Math.max(...cs.regs.map(r => Math.abs(R.Q[R.X.conds.findIndex(k => k.s === r.s)] - (S.shapes[r.s].Qf || 0)))) / (Math.max(...R.info.sideQ.map(Math.abs)) || 1)).toExponential(1)} of the plates' charge). ${cs.onFaces ? 'Every surface falls on a cell face, so the straight-line potential is reproduced exactly: what is left is round-off.' : '<span class="badge warn">off-grid layer</span> A surface cuts through cells: refine the grid or snap it to a cell face.'}` };
+  }
   if (cs.kind === 'plates') {
     let e = 0, span = 0;
     for (let c = 0; c < R.A.n; c++) { if (!free(c)) continue; const s = cs.ax === 'y' ? (Math.floor(c / nx) + 0.5) * dy : (c % nx + 0.5) * dx, v = cs.ex.phi(s);
@@ -1459,16 +1507,16 @@ function elecError(cs, R) {
   if (cs.kind === 'sphere') {
     let e = 0; const dV = cs.Va - cs.Vb, ex = r => cs.Vb + dV * (1 / r - 1 / cs.b) / (1 / cs.a - 1 / cs.b);
     for (let c = 0; c < R.A.n; c++) { if (!free(c)) continue; const r = Math.hypot((c % nx + 0.5) * dx, (Math.floor(c / nx) + 0.5) * dy - cs.cy); if (r > cs.a && r < cs.b) e = Math.max(e, Math.abs(R.phi[c] - ex(r))); }
-    const qi = R.Q[R.X.conds.findIndex(k => k.s === cs.inner)], qo = R.Q[R.X.conds.findIndex(k => k.s === cs.outer)], C = qi / dV;
+    const ki = R.X.conds.findIndex(k => k.s === cs.inner), qi = R.Q[ki], qo = R.Q[R.X.conds.findIndex(k => k.s === cs.outer)], C = qi / (cs.fl ? R.Vc[ki] - cs.Vb : dV);
     return { main: Math.abs(C / cs.Cex - 1), label: 'capacitance error', C, Cex: cs.Cex,
-      extra: `C = ${fmtSI(C, 'F')} vs exact ${fmtSI(cs.Cex, 'F')} for the whole sphere (an isolated sphere of the same size would have ${fmtSI(cs.Ciso, 'F')}). Potential within ${(100 * e / Math.abs(dV)).toPrecision(2)}% of ΔV everywhere between the spheres. Charge ${fmtSI(qi, 'C')} on the inner sphere, ${fmtSI(qo, 'C')} on the shell (equal and opposite).${S.elec.smooth === false ? ' <span class="badge warn">staircase</span> The spheres are whole cells here: tick smooth conductors for their true outlines.' : ''}` };
+      extra: `${cs.fl ? `Floating potential found ${fmtV(R.Vc[ki])} vs exact ${fmtV(cs.Va)}. ` : ''}C = ${fmtSI(C, 'F')} vs exact ${fmtSI(cs.Cex, 'F')} for the whole sphere (an isolated sphere of the same size would have ${fmtSI(cs.Ciso, 'F')}). Potential within ${(100 * e / Math.abs(dV)).toPrecision(2)}% of ΔV everywhere between the spheres. Charge ${fmtSI(qi, 'C')} on the inner sphere, ${fmtSI(qo, 'C')} on the shell (equal and opposite).${S.elec.smooth === false ? ' <span class="badge warn">staircase</span> The spheres are whole cells here: tick smooth conductors for their true outlines.' : ''}` };
   }
   let e = 0; const dV = cs.Va - cs.Vb;
   for (let c = 0; c < R.A.n; c++) { if (!free(c)) continue; const r = Math.hypot((c % nx + 0.5) * dx - cs.cx, (Math.floor(c / nx) + 0.5) * dy - cs.cy);
     if (r > cs.a && r < cs.b) e = Math.max(e, Math.abs(R.phi[c] - (cs.Vb + dV * Math.log(cs.b / r) / Math.log(cs.b / cs.a)))); }
-  const qi = R.Q[R.X.conds.findIndex(k => k.s === cs.inner)], qo = R.Q[R.X.conds.findIndex(k => k.s === cs.outer)], C = qi / dV;
+  const ki = R.X.conds.findIndex(k => k.s === cs.inner), qi = R.Q[ki], qo = R.Q[R.X.conds.findIndex(k => k.s === cs.outer)], C = qi / (cs.fl ? R.Vc[ki] - cs.Vb : dV);
   return { main: Math.abs(C / cs.Cex - 1), label: 'capacitance error', C, Cex: cs.Cex,
-    extra: `C = ${fmtSI(C, 'F/m')} vs exact ${fmtSI(cs.Cex, 'F/m')} per metre of cable. Potential within ${(100 * e / Math.abs(dV)).toPrecision(2)}% of ΔV everywhere between the conductors. Charge ${fmtSI(qi, 'C/m')} on the inner conductor, ${fmtSI(qo, 'C/m')} on the outer (equal and opposite: every field line runs from one to the other).${S.elec.smooth === false ? ' <span class="badge warn">staircase</span> The conductors are whole cells here: tick smooth conductors for their true outlines.' : ''}` };
+    extra: `${cs.fl ? `Floating potential found ${fmtV(R.Vc[ki])} vs exact ${fmtV(cs.Va)}. ` : ''}C = ${fmtSI(C, 'F/m')} vs exact ${fmtSI(cs.Cex, 'F/m')} per metre of cable. Potential within ${(100 * e / Math.abs(dV)).toPrecision(2)}% of ΔV everywhere between the conductors. Charge ${fmtSI(qi, 'C/m')} on the inner conductor, ${fmtSI(qo, 'C/m')} on the outer (equal and opposite: every field line runs from one to the other).${S.elec.smooth === false ? ' <span class="badge warn">staircase</span> The conductors are whole cells here: tick smooth conductors for their true outlines.' : ''}` };
 }
 function drawElec(x0, y0, wpx, hpx) {
   const R = elec, { nx, ny, dx, dy } = R.A.g, vals = elecValues(), L = elecLut(), [lo, hi] = erange, inv = 255 / (hi - lo), mat = S.view === 'mat';
@@ -2885,7 +2933,7 @@ function advance(dtReal) {
 }
 function frame() {
   const now = performance.now(), dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
-  if (circMode) { requestAnimationFrame(frame); return; }
+  if (ownPage()) { requestAnimationFrame(frame); return; }
   if (S.running && S.physics === 'heat') { advance(dt); renderVal(); renderGuide(); }
   if (S.running && S.physics === 'flow') { advanceFlow(dt); renderVal(); renderGuide(); renderProbes(); }
   if (is3D && v3) {
@@ -2927,7 +2975,8 @@ function renderStatus() {
     const i = elec.info;
     if (!i.anch) { $('status').innerHTML = '<span><b style="color:var(--crit)">not solved</b>: nothing fixes the potential. Set a side to a fixed potential or draw a metal shape (a conductor).</span>'; return; }
     const u = elecU();
-    const qs = elec.X.conds.slice(0, 4).map((c, k) => `shape ${c.s + 1} (${fmtV(c.V)}): <b>${fmtSI(elec.Q[k], u.C)}</b>`);
+    if (!i.ok && elec.floats.length && !elec.groups.length) { $('status').innerHTML = '<span><b style="color:var(--crit)">not solved</b>: a floating conductor needs something at a fixed potential near it (a side or another metal shape); alone its potential is undefined.</span>'; return; }
+    const qs = elec.X.conds.slice(0, 4).map((c, k) => c.fl ? `shape ${c.s + 1} (floating, found at <b>${fmtV(elec.Vc[k])}</b>): ${fmtSI(c.Q, u.C)} (fixed)` : `shape ${c.s + 1} (${fmtV(c.V)}): <b>${fmtSI(elec.Q[k], u.C)}</b>`);
     const sq = S.elec.sides.map((sd, k) => sd.t === 1 && elec.X.sideFree[k] ? `${SIDE_NAMES[k]} side: ${fmtSI(i.sideQ[k], u.C)}` : '').filter(Boolean);
     $('status').innerHTML = [i.ok ? `solved${elec.X.rz ? ' (round)' : ''}: <b>${i.nunk}</b> unknowns, ${i.cg} CG iterations (residual ${i.res.toExponential(1)})` : '<b style="color:var(--crit)">the solve did not converge</b>',
       `charges ${elec.X.rz ? '(whole object)' : 'per metre'}: ${[...qs, ...sq].join(' · ') || 'none'}`, i.free ? `free charge ${fmtSI(i.free, u.C)}` : '',
@@ -2967,7 +3016,7 @@ function renderStatus() {
     `energy: stored ${fmtE(dE)} J/m vs in ${fmtE(qin)} J/m (mismatch ${qin || dE ? mis.toExponential(1) : '0'})`].map(s => `<span>${s}</span>`).join('');
 }
 let flashTimer;
-function flash(msg) { if (circMode && window.WSCircuit) { WSCircuit.flash(msg); return; } $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
+function flash(msg) { if (circMode && window.WSCircuit) { WSCircuit.flash(msg); return; } if (cplMode && window.WSCoupled) { WSCoupled.flash(msg); return; } $('hint').textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(setHint, 5000); }
 function setHint() {
   $('hint').textContent = S.brush ? `Painting "${bcList()[S.brush.t].name}": click ${boxPhys() ? 'sides of the box' : 'edges'}. Esc or right-click stops.` : {
     select: `Click to select · drag a shape to move it · right-click anything for options · Ctrl+Z undoes.`, rect: 'Drag to draw a rectangle. Right-click or Esc cancels.',
@@ -2997,8 +3046,8 @@ function flowGuide() {
 }
 function elecGuide() {
   const sd = S.elec.sides, conds = S.shapes.filter(isCond);
-  const levels = new Set([...conds.map(s => s.V || 0), ...sd.filter((s, k) => s.t === 1 && (!elec || elec.X.sideFree[k])).map(s => s.a)]);
-  const anchored = !!(elec ? elec.info.anch : conds.length || sd.some(s => s.t === 1)), driven = levels.size >= 2 || freeCharge();
+  const levels = new Set([...conds.filter(s => !s.fl).map(s => s.V || 0), ...sd.filter((s, k) => s.t === 1 && (!elec || elec.X.sideFree[k])).map(s => s.a)]);
+  const anchored = !!(elec ? elec.info.anch : conds.length || sd.some(s => s.t === 1)), driven = levels.size >= 2 || freeCharge() || conds.some(s => s.fl && s.Qf);
   const st = { shape: true, material: !S.shapes.length || S.touched.material, edges: anchored && driven, run: !!(elec && elec.info.ok && driven), check: !!(elec && elec.case && elec.info.ok) };
   let next;
   if (!st.material) next = { step: 'material', txt: 'Click a shape to choose its material: metals are conductors held at a potential, everything else is a dielectric with its own permittivity ε_r.', act: ['Choose material', () => { setTool('select'); S.sel = { s: 0 }; S.touched.material = true; renderAll(); }] };
@@ -3249,7 +3298,9 @@ function renderSel() {
     b.innerHTML = `<div class="muted">Shape ${sel.s + 1}: ${sh.pts.length} edges</div>
       <label class="row">Material <select id="s_mat">${matOptions(sh.mat)}</select></label><div id="s_matCard" style="margin:2px 0 6px">${matCard(sh.mat)}</div>
       <div class="muted">${props}</div>
-      ${S.physics === 'elec' ? (m.cond ? `<label class="row">Potential <span><input type="number" step="any" id="s_V" value="${sh.V || 0}"> V</span></label>`
+      ${S.physics === 'elec' ? (m.cond ? `<label class="row"><span><input type="checkbox" id="s_fl" ${sh.fl ? 'checked' : ''}> floating (isolated metal)</span></label>` + (sh.fl
+          ? `<label class="row">Charge <span><input type="number" step="any" id="s_Qf" value="${sh.Qf || 0}"> ${elecU().C}</span></label><div class="muted">An isolated piece of metal keeps its charge (0 = uncharged) and takes whatever potential that charge gives it${elec && elec.floats ? (f => f && Number.isFinite(f.V) ? `: here <b>${fmtV(f.V)}</b>` : '')(elec.floats.find(f => f.s === S.shapes.indexOf(sh))) : ''}. ${elecRZ() ? 'The whole object\'s charge, in coulombs.' : 'Charge per metre of depth.'}</div>`
+          : `<label class="row">Potential <span><input type="number" step="any" id="s_V" value="${sh.V || 0}"> V</span></label>`)
         : `<label class="row">Free charge density <span><input type="number" step="any" id="s_rq" value="${sh.rq || 0}"> C/m³</span></label><div class="muted">Charge fixed in the material (trapped ions, a space charge). 0 for an ordinary insulator.</div>`) : ''}
       ${S.physics === 'mag' ? (isMagnet(sh) ? `<label class="row">Magnetised towards <span><input type="number" step="any" id="s_md" value="${sh.md ?? 90}"> °</span></label><div class="muted">The direction of its north pole: 0° = +x (right), 90° = +y (up).</div>`
         : carries(sh) ? `<label class="row">Current <span><input type="number" step="any" id="s_I" value="${sh.I || 0}"> A</span></label><div class="muted">${magRZ() ? 'The ampere-turns round the axis (turns × current): + runs anticlockwise seen from above (into the page on this side of the axis), spread evenly over the coil\'s section.' : 'The total current through the shape along z: + comes out of the page, − goes into it, spread evenly over the shape. For a coil side, the number of turns × the current.'}</div>` : '') : ''}
@@ -3266,6 +3317,8 @@ function renderSel() {
     $('s_mat').onchange = () => { sh.mat = $('s_mat').value; S.touched.material = true; apply(true); };
     $('s_q').onchange = () => { sh.q = +$('s_q').value; apply(true); };
     if ($('s_V')) $('s_V').onchange = () => { sh.V = +$('s_V').value; S.touched.edges = true; apply(true); };
+    if ($('s_fl')) $('s_fl').onchange = () => { sh.fl = $('s_fl').checked; if (sh.fl && sh.Qf == null) sh.Qf = 0; S.touched.edges = true; apply(true); };
+    if ($('s_Qf')) $('s_Qf').onchange = () => { sh.Qf = +$('s_Qf').value; S.touched.edges = true; apply(true); };
     if ($('s_rq')) $('s_rq').onchange = () => { sh.rq = +$('s_rq').value; apply(true); };
     if ($('s_I')) $('s_I').onchange = () => { sh.I = +$('s_I').value; S.touched.edges = true; apply(true); };
     if ($('s_md')) $('s_md').onchange = () => { sh.md = +$('s_md').value; S.touched.edges = true; apply(true); };
@@ -3372,9 +3425,12 @@ function renderRead() {
     }
     const pk = estimate && estimate.key === estKey() && estimate.rows.find(r => r.peak);
     if (pk && pk.g.kind === 'div') L.push('The grid error estimate shows the peak field <b>keeps growing</b> as the grid refines: it sits at a sharp corner, where the exact field is infinite. Capacitances and charges still converge.');
-    if (Number.isFinite(elec.cap)) { const [lo, hi] = elec.groups, dV = hi.V - lo.V;
+    if (Number.isFinite(elec.cap) && elec.groups.length === 1) { const f = elec.floats[0], dV = f.V - elec.groups[0].V;
+      L.push(`Capacitance <b>C = Q/ΔV = ${fmtSI(elec.cap, elecU().F)}</b> ${elecU().per}: the floating shape ${f.s + 1} carries ${fmtSI(f.Q, elecU().C)} and rose to ${fmtV(f.V)}, ${fmtV(dV)} above the ${fmtV(elec.groups[0].V)} around it. The field stores ½QΔV = ${fmtSI(0.5 * f.Q * dV, elecU().J)}.`); }
+    else if (Number.isFinite(elec.cap)) { const [lo, hi] = elec.groups, dV = hi.V - lo.V;
       L.push(`Capacitance <b>C = Q/ΔV = ${fmtSI(elec.cap, elecU().F)}</b> ${elecU().per}: ${fmtSI(hi.Q, elecU().C)} sits on the ${fmtV(hi.V)} side (${hi.items.join(', ')}) and the same, negative, on the ${fmtV(lo.V)} side. The field stores ½CΔV² = ${fmtSI(0.5 * elec.cap * dV * dV, elecU().J)}.`); }
-    else if (elec.groups.length > 2) L.push(`${elec.groups.length} different potentials: each conductor's charge is in the status bar (a capacitance needs exactly two).`);
+    if (elec.floats.length) L.push(`${elec.floats.length === 1 ? 'One conductor floats' : `${elec.floats.length} conductors float`}: isolated metal keeps a fixed charge and settles at whatever potential makes the field round it carry exactly that charge (${elec.floats.map(f => `shape ${f.s + 1}: ${fmtSI(f.Q, elecU().C)} → <b>${fmtV(f.V)}</b>`).join('; ')}). Inside, the metal is all at that one potential, so no field lines cross it: an uncharged plate between two electrodes just takes the potential the field had there.`);
+    if (!Number.isFinite(elec.cap) && elec.groups.length > 2) L.push(`${elec.groups.length} different potentials: each conductor's charge is in the status bar (a capacitance needs exactly two).`);
     const diel = S.shapes.filter(sh => !isCond(sh) && MAT[sh.mat].er > 1.5);
     if (diel.length) { const m = MAT[diel[0].mat]; L.push(`In the ${m.name.toLowerCase()} (ε_r = ${m.er}) the field is weaker: its molecules line up against the field, so the same charge makes less field, and a capacitor filled with it holds ${m.er}× the charge.`); }
   } else if (S.physics === 'mag') {
@@ -3739,7 +3795,7 @@ async function estimateQuantities(A, onp, cs) {
     if (!R.info.ok) { q.failed = 'the potential is not fixed anywhere'; return q; }
     const free = c => Number.isFinite(R.ex[c]), any = c => Number.isFinite(R.phi[c]);
     if (Number.isFinite(R.cap)) q.push(R.X.rz ? { name: 'capacitance', unit: 'F', v: R.cap } : { name: 'capacitance per metre of depth', unit: 'F/m', v: R.cap });
-    R.X.conds.slice(0, 3).forEach((c, k) => q.push({ name: `charge on shape ${c.s + 1} (${fmtV(c.V)})`, unit: R.X.rz ? 'C' : 'C/m', v: R.Q[k] }));
+    R.X.conds.slice(0, 3).forEach((c, k) => q.push(c.fl ? { name: `potential of floating shape ${c.s + 1}`, unit: 'V', v: R.Vc[k] } : { name: `charge on shape ${c.s + 1} (${fmtV(c.V)})`, unit: R.X.rz ? 'C' : 'C/m', v: R.Q[k] }));
     S.probes.forEach((p, k) => { const c = cellAt(A, p.x, p.y);
       q.push({ name: `potential at P${k + 1}`, unit: 'V', v: interpCells(A, R.phi, p.x, p.y, any) }, { name: `field strength at P${k + 1}`, unit: 'V/m', v: free(c) ? interpCells(A, R.emag, p.x, p.y, free) : NaN, why: 'inside a conductor' }); });
     q.push({ name: 'field energy', unit: R.X.rz ? 'J' : 'J/m', v: R.info.energy }, { name: 'strongest field (cell centres)', unit: 'V/m', v: R.emax, peak: true });
@@ -4191,7 +4247,7 @@ function duplicateShape(s) {
 }
 function deleteShape(s) { S.shapes.splice(s, 1); S.sel = null; apply(false); flash('Deleted. Ctrl+Z brings it back.'); }
 window.addEventListener('keydown', e => {
-  if (circMode) return;
+  if (ownPage()) return;
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   const mod = e.ctrlKey || e.metaKey, selShape = S.sel && S.sel.s != null && S.sel.e == null && S.shapes[S.sel.s];
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -4225,7 +4281,7 @@ function describeHit(h) {
   const sh = S.shapes[h.s]; if (!sh) return '';
   if (h.e != null) { const list = S.physics === 'solid' ? MBC : HBC, bc = S.physics === 'solid' ? sh.edges[h.e].m : sh.edges[h.e]; return `Edge ${h.e + 1} of shape ${h.s + 1} · ${list[bc.t].name}`; }
   if (S.physics === 'gw') return `Shape ${h.s + 1} · ${SOIL[soilOf(sh)].name}${isLake(sh) ? ` (${fmtHead(sh.hd ?? 10)})` : ''}`;
-  return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : S.physics === 'elec' ? (isCond(sh) ? ` (conductor, ${fmtV(sh.V || 0)})` : ` (dielectric, ε_r ${MAT[sh.mat].er})`) : S.physics === 'mag' ? (isMagnet(sh) ? ` (magnet, B_r ${MAT[sh.mat].br} T)` : carries(sh) && sh.I ? ` (current ${fmtI(sh.I)})` : ` (μ_r ${muOf(sh.mat)})`) : ''}`;
+  return `Shape ${h.s + 1} · ${MAT[sh.mat].name}${S.physics === 'flow' ? (isObstacle(sh) ? ' (obstacle)' : ' (fluid)') : S.physics === 'elec' ? (isCond(sh) ? (sh.fl ? ` (floating conductor, charge ${fmtSI(sh.Qf || 0, elecU().C)})` : ` (conductor, ${fmtV(sh.V || 0)})`) : ` (dielectric, ε_r ${MAT[sh.mat].er})`) : S.physics === 'mag' ? (isMagnet(sh) ? ` (magnet, B_r ${MAT[sh.mat].br} T)` : carries(sh) && sh.I ? ` (current ${fmtI(sh.I)})` : ` (μ_r ${muOf(sh.mat)})`) : ''}`;
 }
 function hoverHelp(h) {
   if (!h) return '';
@@ -4365,15 +4421,25 @@ document.querySelectorAll('input[name=view]').forEach(r => r.onchange = () => { 
 
 // ---------------------------------------------------------------- physics switch
 function setTabs() {
-  document.body.className = circMode ? 'circ' : S.physics;
+  document.body.className = circMode ? 'circ' : cplMode ? 'cpl' : S.physics;
   $('isoTxt').textContent = S.physics === 'elec' ? 'equipotentials' : S.physics === 'mag' ? 'field lines' : S.physics === 'gw' ? 'head contours' : 'isotherms';
   $('fluxTxt').textContent = S.physics === 'elec' ? 'field arrows' : S.physics === 'mag' ? 'B arrows' : S.physics === 'gw' ? 'flow arrows' : 'heat flux';
   if (S.physics !== 'gw' && S.tool === 'well') setTool('select');
-  document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', circMode ? b.dataset.phys === 'circ' : b.dataset.phys === S.physics));
+  document.querySelectorAll('#physTabs button[data-phys]').forEach(b => b.classList.toggle('on', circMode ? b.dataset.phys === 'circ' : cplMode ? b.dataset.phys === 'cpl' : b.dataset.phys === S.physics));
+}
+// open or leave the Coupled tab
+function setCpl(on) {
+  if (on === cplMode) return;
+  if (on) setCirc(false);
+  cplMode = on;
+  if (on) { S.running = false; flowFF = false; setPlay(); cancelJob(); if (is3D) set3D(false); }
+  setTabs();
+  if (on) WSCoupled.show(); else { WSCoupled.hide(); requestAnimationFrame(layout); }
 }
 // open or leave the Circuits tab
 function setCirc(on) {
   if (on === circMode) return;
+  if (on) setCpl(false);
   circMode = on;
   if (on) { S.running = false; flowFF = false; setPlay(); cancelJob(); if (is3D) set3D(false); }
   setTabs();
@@ -4381,7 +4447,8 @@ function setCirc(on) {
 }
 function setPhysics(p) {
   if (p === 'circ') { setCirc(true); saveHash(); return; }
-  const wasC = circMode; setCirc(false);
+  if (p === 'cpl') { setCpl(true); saveHash(); return; }
+  const wasC = ownPage(); setCirc(false); setCpl(false);
   const was = wasC ? null : S.physics;
   S.physics = p; setTabs();
   if (p !== was) { S.running = false; flowFF = false; setPlay(); }
@@ -4643,6 +4710,11 @@ const EXAMPLES = [
   { id: 'sphere', phys: 'elec', badge: 'exact', title: 'Charged sphere (round)', desc: 'A copper sphere at 100 V inside a grounded copper shell, glass between, in round (axisymmetric) mode: the half-plane through the axis is solved and spun round it. Capacitance 4πε·ab/(b − a) and the 1/r potential vs the exact solution.',
     make: () => { const half = (R, n) => Array.from({ length: n + 1 }, (_, k) => { const t = -Math.PI / 2 + Math.PI * k / n; return [Math.max(0, R * Math.cos(t)), 0.05 + R * Math.sin(t)]; }), sh = (pts, mat, V) => ({ pts, mat, T0: 20, V, edges: pts.map(() => E(0)) });
       return { W: 0.05, H: 0.1, N: 100, shapes: [sh(rect(0.05, 0.1), 'copper', 0), sh(half(0.04, 480), 'pyrex', 0), sh(half(0.01, 240), 'copper', 100)], probes: [{ x: 0.02, y: 0.05 }, { x: 0.001, y: 0.07 }], elec: { view: 'phi', rz: true } }; } },
+  { id: 'floatplate', phys: 'elec', badge: 'exact', title: 'Floating plate between electrodes', desc: 'An isolated copper plate, uncharged, between plates at 0 and 100 V: it takes the potential the field had there (37.5 V), and the field outside it is unchanged. Give it a charge in the Inspector and watch it rise. Exact vs a chain of capacitors.',
+    make: () => ({ W: 0.02, H: 0.01, N: 80, shapes: [{ pts: [[0, 0.003], [0.02, 0.003], [0.02, 0.005], [0, 0.005]], mat: 'copper', T0: 20, fl: true, Qf: 0, edges: [E(0), E(0), E(0), E(0)] }], probes: [{ x: 0.01, y: 0.0015 }, { x: 0.01, y: 0.007 }], elec: { view: 'phi', sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 1, a: 0 }, { t: 1, a: 100 }] } }) },
+  { id: 'floatsphere', phys: 'elec', badge: 'exact', title: 'Charged floating sphere (round)', desc: 'An isolated copper sphere carrying 0.1 nC inside a grounded shell, glass between, in round mode: its potential is not set but found, V = Q/C, vs the exact 4πε·ab/(b − a).',
+    make: () => { const half = (R, n) => Array.from({ length: n + 1 }, (_, k) => { const t = -Math.PI / 2 + Math.PI * k / n; return [Math.max(0, R * Math.cos(t)), 0.05 + R * Math.sin(t)]; }), sh = (pts, mat, V) => ({ pts, mat, T0: 20, V, edges: pts.map(() => E(0)) });
+      return { W: 0.05, H: 0.1, N: 100, shapes: [sh(rect(0.05, 0.1), 'copper', 0), sh(half(0.04, 480), 'pyrex', 0), { ...sh(half(0.01, 240), 'copper', 0), fl: true, Qf: 1e-10 }], probes: [{ x: 0.02, y: 0.05 }], elec: { view: 'phi', rz: true } }; } },
   { id: 'microstrip', phys: 'elec', badge: null, title: 'Microstrip line', desc: 'A copper strip on an alumina circuit board over a ground plane: the field crowds under the strip and at its corners. No exact answer: estimate the grid error of its capacitance.',
     make: () => ({ W: 0.03, H: 0.015, N: 120, shapes: [{ pts: rect(0.03, 0.003), mat: 'alumina', T0: 20, edges: [E(0), E(0), E(0), E(0)] }, { pts: [[0.0135, 0.003], [0.0165, 0.003], [0.0165, 0.0035], [0.0135, 0.0035]], mat: 'copper', T0: 20, V: 1, edges: [E(0), E(0), E(0), E(0)] }],
       probes: [{ x: 0.015, y: 0.0015 }, { x: 0.015, y: 0.006 }], elec: { view: 'emag', sides: [{ t: 0, a: 0 }, { t: 0, a: 0 }, { t: 1, a: 0 }, { t: 0, a: 0 }] } }) },
@@ -4692,7 +4764,9 @@ const EXAMPLES = [
 ];
 function preset(id) {
   if (window.WSCircuit && WSCircuit.EXAMPLES.some(e => e.id === id)) { setCirc(true); WSCircuit.preset(id); saveHash(); return; }
+  if (window.WSCoupled && WSCoupled.EXAMPLES.some(e => e.id === id)) { setCpl(true); WSCoupled.preset(id); saveHash(); return; }
   if (circMode) setCirc(false);
+  if (cplMode) setCpl(false);
   const ex = EXAMPLES.find(e => e.id === id) || (id === 'blank' ? { id, phys: S.physics, make: () => ({ W: 0.1, H: 0.1, shapes: [], probes: [] }) } : null);
   if (!ex) return;
   const p = ex.make();
@@ -4726,9 +4800,10 @@ function autoSpeed(name) {
 }
 function openExamples() {
   const card = e => `<button class="ex" data-ex="${e.id}"><b>${e.title}</b><span class="small muted">${e.desc}</span>
-    <span class="tags"><span class="tag ${e.phys}">${physName(e.phys)}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : e.phys === 'flow' ? 'reference data' : 'reference formula'}</span>` : `<span class="tag">${e.phys === 'circ' ? 'step-error estimate' : 'explore'}</span>`}</span></button>`;
+    <span class="tags"><span class="tag ${e.phys}">${physName(e.phys)}</span>${e.badge ? `<span class="badge ${e.badge === 'exact' ? 'ok' : 'ref'}">${e.badge === 'exact' ? 'exact solution' : e.phys === 'flow' ? 'reference data' : 'reference formula'}</span>` : `<span class="tag">${e.phys === 'circ' ? 'step-error estimate' : e.phys === 'cpl' ? 'energy balance' : 'explore'}</span>`}</span></button>`;
   const cex = window.WSCircuit ? WSCircuit.EXAMPLES.map(e => ({ ...e, phys: 'circ' })) : [];
-  $('exGrid').innerHTML = EXAMPLES.map(card).join('') + cex.map(card).join('') + `<button class="ex" data-ex="blank"><b>Empty canvas</b><span class="small muted">Draw your own part.</span></button>`;
+  const kex = window.WSCoupled ? WSCoupled.EXAMPLES.map(e => ({ ...e, phys: 'cpl' })) : [];
+  $('exGrid').innerHTML = EXAMPLES.map(card).join('') + cex.map(card).join('') + kex.map(card).join('') + `<button class="ex" data-ex="blank"><b>Empty canvas</b><span class="small muted">Draw your own part.</span></button>`;
   $('exGrid').querySelectorAll('[data-ex]').forEach(b => b.onclick = () => { $('exDlg').close(); preset(b.dataset.ex); });
   if (!$('exDlg').open) $('exDlg').showModal();
 }
@@ -4745,13 +4820,14 @@ function syncRes() {
 }
 function stateObj() {
   if (circMode) return { v: 3, ph: 'circ', circ: WSCircuit.state() };
+  if (cplMode) return { v: 3, ph: 'cpl', cpl: WSCoupled.state() };
   return JSON.parse(JSON.stringify({ v: 3, ph: S.physics, W: S.W, H: S.H, N: S.N, sp: S.speed, so: S.solid, ov: [S.iso ? 1 : 0, S.hflux ? 1 : 0], kT: S.kT ? 1 : 0, fl: S.flow, el: S.elec, mg: S.mag, gw: S.gw,
-    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.rq ? { r: s.rq } : {}), ...(s.I ? { I: s.I } : {}), ...(s.md != null && s.md !== 90 ? { md: s.md } : {}),
+    sh: S.shapes.map(s => ({ p: s.pts.map(q => q.map(v => +v.toPrecision(6))), m: s.mat, T: s.T0, q: s.q || 0, c: s.cond ? 1 : 0, ...(s.V ? { V: s.V } : {}), ...(s.fl ? { fl: 1, Qf: s.Qf || 0 } : {}), ...(s.rq ? { r: s.rq } : {}), ...(s.I ? { I: s.I } : {}), ...(s.md != null && s.md !== 90 ? { md: s.md } : {}),
       ...(s.soil ? { g: s.soil } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), e: s.edges.map(e => e.c ? [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b, e.c] : [e.t, e.a, e.b, e.m.t, e.m.a, e.m.b]) })), pr: S.probes.map(p => [p.x, p.y]), ln: (S.lines || []).map(l => [...l.a, ...l.b].map(v => +v.toPrecision(6))) }));
 }
 function saveHash() {
   const st = stateObj();
-  if (!circMode) recordUndo(st);
+  if (!ownPage()) recordUndo(st);
   history.replaceState(null, '', location.search + '#s=' + btoa(unescape(encodeURIComponent(JSON.stringify(st)))));
 }
 function loadHash() {
@@ -4760,11 +4836,13 @@ function loadHash() {
 }
 function loadState(st) {
   if (st && st.ph === 'circ') { setCirc(true); WSCircuit.load(st.circ); return; }
+  if (st && st.ph === 'cpl') { setCpl(true); WSCoupled.load(st.cpl); return; }
   if (circMode) setCirc(false);
+  if (cplMode) setCpl(false);
   {
     S.kT = !!st.kT; $('ktChk').checked = S.kT;
     if (st.ov) { S.iso = !!st.ov[0]; S.hflux = !!st.ov[1]; $('isoChk').checked = S.iso; $('fluxChk').checked = S.hflux; }
-    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, V: s.V || 0, rq: s.r || 0, I: s.I || 0, ...(s.md != null ? { md: s.md } : {}), ...(SOIL[s.g] ? { soil: s.g } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
+    Object.assign(S, { W: st.W, H: st.H, N: st.N, shapes: st.sh.map(s => ({ pts: s.p, mat: MAT[s.m] ? s.m : 'steel', T0: s.T, q: s.q, cond: !!s.c, V: s.V || 0, ...(s.fl ? { fl: true, Qf: s.Qf || 0 } : {}), rq: s.r || 0, I: s.I || 0, ...(s.md != null ? { md: s.md } : {}), ...(SOIL[s.g] ? { soil: s.g } : {}), ...(s.hd != null ? { hd: s.hd } : {}), ...(s.rc != null ? { rc: s.rc } : {}), edges: s.e.map(([t, a, b, mt = 0, ma = 0, mb = 0, c = 0]) => ({ t, a, b, c, m: { t: mt, a: ma, b: mb } })) })), probes: st.pr.map(([x, y]) => ({ x, y })), lines: (st.ln || []).map(([ax, ay, bx, by]) => ({ a: [ax, ay], b: [bx, by] })) });
     if (st.so) S.solid = { ...S.solid, ...st.so };
     S.flow = { ...defaultFlow(), ...(st.fl || {}) };
     S.elec = { ...defaultElec(), ...(st.el || {}) };
@@ -4780,8 +4858,8 @@ function loadState(st) {
 const PROJ_KEY = 'worldsim.projects.v1';
 function listProjects() { try { const a = JSON.parse(localStorage.getItem(PROJ_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } }
 function storeProjects(a) { try { localStorage.setItem(PROJ_KEY, JSON.stringify(a)); return true; } catch { flash('Could not save: the browser storage is full or turned off. Download a file instead.'); return false; } }
-const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field', mag: 'Magnetism', gw: 'Groundwater', circ: 'Circuits' }[ph] || ph);
-function defaultProjName() { if (circMode) return WSCircuit.C.title || 'Circuit'; const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
+const physName = ph => ({ heat: 'Heat', solid: 'Deformation', flow: 'Air flow', elec: 'Electric field', mag: 'Magnetism', gw: 'Groundwater', circ: 'Circuits', cpl: 'Coupled' }[ph] || ph);
+function defaultProjName() { if (circMode) return WSCircuit.C.title || 'Circuit'; if (cplMode) return WSCoupled.K.title || 'Coupled chain'; const ex = EXAMPLES.find(e => e.id === S.preset); return ex ? ex.title : `${physName(S.physics)} setup`; }
 function saveProject(name) {
   name = (name || '').trim() || defaultProjName();
   const a = listProjects().filter(p => p.name !== name);
@@ -4847,6 +4925,7 @@ if (+q.get('t') > 0 && cur && cur.nb && S.physics === 'heat') {
 }
 if (['solid', 'flow', 'elec', 'mag', 'gw'].includes(q.get('phys')) && S.physics !== q.get('phys')) setPhysics(q.get('phys'));
 if (q.get('phys') === 'circ' && !circMode) { setCirc(true); if (!WSCircuit.C.parts.length) WSCircuit.preset('ckt-rc'); }
+if (q.get('phys') === 'cpl' && !cplMode) { setCpl(true); if (!WSCoupled.K.preset) WSCoupled.preset('cpl-busbar'); }
 if (q.get('gwrun') && S.physics === 'gw') await gwRunTest();
 if (q.get('line')) { const v = q.get('line').split(',').map(Number); if (v.length === 4 && v.every(Number.isFinite)) S.lines = [{ a: [v[0], v[1]], b: [v[2], v[3]] }]; }
 if (q.get('plot')) S.plot = q.get('plot');
@@ -4865,6 +4944,7 @@ renderAll();
 requestAnimationFrame(frame);
 window.WorldSim = {
   circ: () => window.WSCircuit, circMode: () => circMode, setCirc,
+  cpl: () => window.WSCoupled, cplMode: () => cplMode, setCpl,
   S, W, get, apply, preset, setTool, importSvg, saveHash, loadHash, toPx, runStudy, runEstimate, gci, cancelJob, jobBusy, jobStat: () => ({ ...jobStat }), saveProject, openProject, deleteProject, listProjects, projectFile, readProjectFile, setPhysics, armBrush, openExamples, paintEdge, paintSide, setFlowSide, flowAdvanceTo,
   lineData, csvText, csvRows, bodyForces, plotChoices, plotNow, addLine, removeLine, MAT, FLUIDS, SRC, flowCheck: () => flowCheck(),
   undo, redo, set3D, scene3D, renderStatus, view3D: () => ({ on: is3D, gl: !!v3, tris: v3 ? v3.stats.tris : 0, floor: v3 ? v3.stats.floor : 0, particles: v3 ? v3.stats.particles : 0, sway: !!(v3 && v3.sway) }), stepP3,

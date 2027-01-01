@@ -11,6 +11,10 @@
 //! x = r from the axis (the left side), y = z. Every cell is a ring, so the same equation is solved with
 //! ring volumes and areas; charges, side charges and energy are then totals for the whole body (C, J),
 //! and a sphere or a disc on the axis is modelled as itself rather than as an endless cylinder or slab.
+//!
+//! Floating conductors (`Electro::set_floating`): an isolated piece of metal carries a fixed charge
+//! (0 for an uncharged one) and takes whatever potential that charge gives it; the elliptic solver's
+//! floating groups find it.
 
 use crate::elliptic::{Geometry, Problem, Side, Solution};
 
@@ -54,12 +58,28 @@ impl Electro {
         self.p.f[c] = 0.0;
     }
 
+    /// Conductor `k` floats: its potential is unknown and its charge is `q` (C/m, or C in round mode).
+    /// Its cells are set with `set_conductor` as usual (the potential given there is ignored).
+    pub fn set_floating(&mut self, k: i32, q: f64) {
+        match self.p.floating.iter_mut().find(|f| f.0 == k) {
+            Some(f) => f.1 = q,
+            None => self.p.floating.push((k, q)),
+        }
+    }
+
     pub fn solve(&self) -> ElectroResult {
         // (axisymmetric: the left side is the axis, a ring of zero area, so its condition never enters)
         let sol = self.p.solve();
         let d = sol.flux_density(&self.p);
         let e = d.iter().zip(&self.er).map(|(dv, &er)| [dv[0] / (EPS0 * er), dv[1] / (EPS0 * er)]).collect();
-        ElectroResult { sol, d, e }
+        // the potential of each conductor (fixed, or found for a floating one)
+        let mut v = vec![f64::NAN; sol.group_out.len()];
+        for (c, &g) in self.p.group.iter().enumerate() {
+            if g >= 0 && self.p.held[c].is_finite() && v[g as usize].is_nan() {
+                v[g as usize] = sol.u[c];
+            }
+        }
+        ElectroResult { sol, d, e, v }
     }
 }
 
@@ -69,12 +89,18 @@ pub struct ElectroResult {
     pub d: Vec<[f64; 2]>,
     /// electric field E = −∇φ per cell (V/m), NaN in conductors
     pub e: Vec<[f64; 2]>,
+    /// potential of each conductor (V): the one it is held at, or the one found for a floating conductor
+    pub v: Vec<f64>,
 }
 
 impl ElectroResult {
     /// Charge on conductor k per metre of depth (C/m).
     pub fn charge(&self, k: usize) -> f64 {
         self.sol.group_out.get(k).copied().unwrap_or(f64::NAN)
+    }
+    /// Potential of conductor k (V).
+    pub fn potential(&self, k: usize) -> f64 {
+        self.v.get(k).copied().unwrap_or(f64::NAN)
     }
     /// Charge on box side s per metre (C/m): the flux into the box through it, i.e. the charge that
     /// a grounded (or charged) side carries.
@@ -177,4 +203,27 @@ pub fn sphere_capacitance(a: f64, b: f64, er: f64) -> f64 {
     } else {
         k * a
     }
+}
+
+/// A floating slab (an uncharged or charged metal plate across the whole width) in a plane capacitor:
+/// plates at s = 0 (potential `v0`) and s = `h` (`v1`), the slab from s = `a` to `a + t`, ε_r `er` in both
+/// gaps, carrying charge `q` per unit plate area (C/m²). The slab's potential: the two gaps are capacitors
+/// ε/a and ε/b (b = h − a − t) meeting at the slab, so q = (ε/a)(V − v0) + (ε/b)(V − v1).
+pub fn floating_slab_v(a: f64, t: f64, h: f64, v0: f64, v1: f64, q: f64, er: f64) -> f64 {
+    let (eps, b) = (EPS0 * er, h - a - t);
+    (q + eps * v0 / a + eps * v1 / b) / (eps / a + eps / b)
+}
+
+/// A floating metal tube (radii c < d) between the conductors of a coaxial capacitor (inner radius a at
+/// `va`, outer radius b at `vb`), ε_r `er` throughout, carrying charge `q` per metre: its potential from the
+/// two coaxial gaps in series, q = C₁(V − va) + C₂(V − vb), C₁ = 2πε/ln(c/a), C₂ = 2πε/ln(b/d).
+pub fn floating_tube_v(a: f64, c: f64, d: f64, b: f64, va: f64, vb: f64, q: f64, er: f64) -> f64 {
+    let (c1, c2) = (coax_capacitance(a, c, er), coax_capacitance(d, b, er));
+    (q + c1 * va + c2 * vb) / (c1 + c2)
+}
+
+/// A floating metal sphere of radius a carrying charge `q` (C), centred inside a grounded sphere of
+/// radius b: V = q/(4πε)·(1/a − 1/b), i.e. q over the spherical capacitance.
+pub fn floating_sphere_v(a: f64, b: f64, q: f64, er: f64) -> f64 {
+    q / sphere_capacitance(a, b, er)
 }

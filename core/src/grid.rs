@@ -104,11 +104,8 @@ pub struct KVar {
     pub b0: Vec<f64>,
 }
 
-/// Face directions: -x, +x, -y, +y.
-pub const XM: usize = 0;
-pub const XP: usize = 1;
-pub const YM: usize = 2;
-pub const YP: usize = 3;
+/// Face directions: -x, +x, -y, +y (the shared numbering, `cells`).
+pub use crate::cells::{XM, XP, YM, YP};
 
 #[derive(Clone, Debug)]
 pub struct Grid {

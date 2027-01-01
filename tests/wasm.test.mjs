@@ -430,6 +430,22 @@ test('round (r-z) mode: disc capacitor exact, uniform axial field exact, loop on
   assert.ok(L.info[0] === 1 && L.info[4] < 1e-9 && Math.abs(bc / Bex - 1) < 5e-3, `loop B ${bc} vs ${Bex}`);
 });
 
+test('floating conductor: an uncharged then a charged slab between plates, potential found exactly (ws_es_solve_f, ws_es_potential)', () => {
+  const eps0 = W.ws_eps0(), nx = 4, ny = 50, n = nx * ny, h = 0.01, w = 0.02, dy = h / ny;
+  const cv = new Float64Array(n).fill(NaN), cid = new Float64Array(n).fill(-1);
+  for (let c = 0; c < n; c++) { const y = (Math.floor(c / nx) + 0.5) * dy; if (y > 0.003 && y < 0.005) { cv[c] = 0; cid[c] = 0; } }
+  const job = q => J.electro(W, { g: { nx, ny, dx: w / nx, dy }, er: new Float64Array(n).fill(1), rho: new Float64Array(n), cv, cid, wall: null,
+    st: Float64Array.from([0, 0, 1, 1]), sa: Float64Array.from([0, 0, 0, 100]), nc: 1, fq: Float64Array.from([q]) }, () => {});
+  const U = job(0);
+  assert.ok(U.info[0] === 1 && Math.abs(U.Vc[0] - 37.5) < 1e-8 && Math.abs(U.Q[0]) < 1e-15, `V ${U.Vc[0]} Q ${U.Q[0]}`);
+  const q = 1e-9, C = job(q), Vex = (q / w + eps0 * 100 / 0.005) / (eps0 / 0.003 + eps0 / 0.005);
+  assert.ok(C.info[0] === 1 && Math.abs(C.Vc[0] / Vex - 1) < 1e-9 && Math.abs(C.Q[0] / q - 1) < 1e-9 && C.info[4] < 1e-9, `V ${C.Vc[0]} vs ${Vex}`);
+  // held (no fq): the slab stays at 0 V and the potentials come back as set
+  const H = J.electro(W, { g: { nx, ny, dx: w / nx, dy }, er: new Float64Array(n).fill(1), rho: new Float64Array(n), cv, cid, wall: null,
+    st: Float64Array.from([0, 0, 1, 1]), sa: Float64Array.from([0, 0, 0, 100]), nc: 1 }, () => {});
+  assert.ok(H.info[0] === 1 && H.Vc[0] === 0 && H.Q[0] < 0);
+});
+
 test('groundwater: Thiem steady well, Theis drawdown, layers in series, water balance (shared elliptic solver)', () => {
   const run = (g, X) => J.groundwater(W, { g, ...X }, () => {});
   // layers in series between two fixed heads: exact
@@ -489,6 +505,30 @@ test('circuits: a netlist through ws_ckt_run, RC exact, RLC resonance, diode by 
   // errors come back as text with the line
   h = run('bad\nR1 a 0 1k\nQ1 c b e npn\n');
   assert.equal(W.ws_ckt_get(h, 0), 0); assert.match(text(h, 0), /line 3.*bipolar/); W.ws_ckt_free(h);
+});
+
+test('coupled chain: I²R-heated bar, current → heat → stress against the closed forms', () => {
+  const [L, H, V, sig, k, rc, E, nu, al, T0] = [0.1, 0.01, 0.01, 5.96e7, 401, 8933 * 385, 115e9, 0.34, 17e-6, 20];
+  const nx = 40, ny = 4, n = nx * ny, q = sig * (V / L) ** 2;
+  const buf = a => { const p = W.ws_alloc(a.length); f64(p, a.length).set(a); return p; };
+  const fill = v => new Float64Array(n).fill(v);
+  const run = (mech, tEnd) => {
+    const cfg = new Float64Array(28); cfg.set([V, 0, NaN, NaN], 0); cfg.set(mech, 20); cfg[24] = mech[0] === 2 ? 0 : 2; cfg[25] = T0; cfg[26] = tEnd; cfg[27] = 5;
+    const ps = [fill(1), fill(sig), fill(k), fill(rc), fill(E), fill(nu), fill(al), cfg].map(buf);
+    const h = W.ws_chain_run(nx, ny, L / nx, H / ny, ...ps);
+    const out = W.ws_alloc((nx + 1) * (ny + 1)), field = w => Array.from(f64(out, W.ws_chain_field(h, w, out)));
+    const r = { ok: W.ws_chain_get(h, 0), P: W.ws_chain_get(h, 1), I: W.ws_chain_get(h, 2), t: W.ws_chain_get(h, 6), frames: W.ws_chain_hist(h, 0, 0), q: field(3), T: field(4), sx: field(5), ux: field(9) };
+    W.ws_free(out, (nx + 1) * (ny + 1)); W.ws_chain_free(h);
+    return r;
+  };
+  const near = (a, b, tol) => Math.abs(a - b) <= tol * Math.abs(b);
+  const free = run([0, 0, 0, 0], 10), dT = q * 10 / rc;
+  assert.equal(free.ok, 1);
+  assert.ok(near(free.I, sig * V * H / L, 1e-9) && near(free.P, V * free.I, 1e-9), `I ${free.I}`);
+  assert.ok(free.q.every(v => near(v, q, 1e-9)) && free.T.every(t => near(t - T0, dT, 1e-9)), `ΔT ${free.T[0] - T0} vs ${dT}`);
+  assert.ok(near(free.ux[nx] - free.ux[0], al * dT * L, 1e-6) && free.frames === 6 && near(free.t, 10, 1e-12));
+  const walls = run([2, 2, 2, 0], 10);
+  assert.ok(walls.sx.every(s => near(s, -E * al * dT, 1e-6)), `σx ${walls.sx[0]} vs ${-E * al * dT}`);
 });
 
 test('cross-check with the Heat Transfer JS core', { skip: !existsSync(physics) && 'Heat Transfer project not found' }, () => {
